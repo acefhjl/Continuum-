@@ -129,7 +129,14 @@ pub struct Ppu {
     /// state (gb.rs), because it was added after that layout was.
     #[serde(skip)]
     pub(crate) clock: Clock,
+    /// What the STAT interrupt goes by (stat.rs). Carried after that layout too.
+    #[serde(skip)]
+    pub(crate) asks: Asks,
 }
+
+/// The dot of line 0 on which WY is compared with it, and the same in double speed.
+const LINE_0_WY: u16 = 7;
+const LINE_0_WY_DOUBLE: u16 = 8;
 
 /// The picture hardware's line state machine, to the dot: what each part of the console is told,
 /// and when. STAT's mode bits, the mode the interrupt line looks at, the LY the CPU reads and the
@@ -145,10 +152,9 @@ pub(crate) struct Clock {
     pub ly: u8,
     /// The LY compared with LYC, or -1 while LY is changing and nothing matches.
     cmp: i16,
-    /// The mode the STAT interrupt line looks at, 3 when there is none to look at.
-    irq_mode: u8,
-    /// The LY=LYC input of the interrupt line, which holds through the dots nothing matches.
-    lyc_line: bool,
+    /// These two did the work of `Asks` in build 261, whose save states hold them.
+    was_irq_mode: u8,
+    was_lyc_line: bool,
     /// The dot mode 3 ended on this line, 0 until it has.
     end: u16,
     /// The next dot something happens on (nothing does before it, but for mode 3's drawing).
@@ -224,8 +230,8 @@ impl Default for Clock {
         Clock {
             ly: 0,
             cmp: 0,
-            irq_mode: 1,
-            lyc_line: false,
+            was_irq_mode: 1,
+            was_lyc_line: false,
             end: 0,
             next: LINE,
             oam_r: false,
@@ -259,7 +265,6 @@ const DRAW: u16 = 89;
 /// The same on the first line after the LCD is switched on.
 const DRAW_FIRST: u16 = 91;
 /// Neither HBlank, VBlank nor the object scan, for the interrupt line.
-const NO_MODE: u8 = 3;
 
 fn all_layers() -> u8 {
     7
@@ -310,6 +315,9 @@ struct Landed {
 
 #[path = "fifo.rs"]
 mod fifo;
+#[path = "stat.rs"]
+mod stat;
+pub(crate) use stat::Asks;
 
 impl Default for Ppu {
     fn default() -> Self {
@@ -350,6 +358,7 @@ impl Default for Ppu {
             fifo: Default::default(),
             landed: Landed::default(),
             clock: Clock::default(),
+            asks: Asks::default(),
             shade: blank_bytes(),
             source: blank_bytes(),
             obj_pal: vec![0xFF; 64],
@@ -405,10 +414,11 @@ impl Ppu {
     /// dots were counted from the object scan's start then, eight later than they are now, and
     /// the rest of the line is worked out from there.
     pub fn adopt_old_state(&mut self) {
-        let (mode, eq) = (self.mode, self.lyc_eq);
+        let mode = self.mode;
         self.clock = Clock::default();
         if !self.on() {
             self.clock.next = LINE;
+            self.asks_reset(true);
             return;
         }
         self.fifo.active = false;
@@ -421,8 +431,6 @@ impl Ppu {
         let c = &mut self.clock;
         c.ly = if self.ly == 153 && dot >= 8 { 0 } else { self.ly };
         c.cmp = i16::from(c.ly);
-        c.lyc_line = eq;
-        c.irq_mode = if self.ly >= 144 { 1 } else { NO_MODE };
         // A line under way goes on from its HBlank: its picture is already drawn.
         c.next = LINE;
         if self.ly < 144 && dot < DRAW {
@@ -433,13 +441,13 @@ impl Ppu {
             c.next = c.end + 1;
             if dot >= c.next {
                 c.next = LINE;
-                c.irq_mode = 0;
             } else {
                 (c.oam_r, c.oam_w, c.vram_r, c.vram_w) = (true, true, true, true);
             }
         } else if self.ly == 144 && dot < 5 {
             c.next = 5;
         }
+        self.adopt_asks();
     }
 
     /// Where the picture is as the start-up code hands over, in the VBlank line `ly`.
@@ -448,7 +456,7 @@ impl Ppu {
         self.clock.ly = if ly == 153 { 0 } else { ly };
         self.clock.cmp = i16::from(self.clock.ly);
         self.lyc_eq = self.clock.ly == self.lyc;
-        self.clock.lyc_line = self.lyc_eq;
+        self.asks_reset(true);
     }
 
     /// The picture's registers from another emulator's save state (BESS). It says which line and
@@ -476,7 +484,6 @@ impl Ppu {
         };
         self.mode = if mode == 3 { 0 } else { mode };
         self.lyc_eq = self.on() && io[0x44] == self.lyc;
-        self.stat_line = self.lyc_eq && self.stat_enable & 0x40 != 0;
     }
 
     /// The row of OAM the object scan is reading on a Game Boy, for the OAM corruption bug: 0 as
@@ -550,97 +557,35 @@ impl Ppu {
         self.cgb_hardware && self.cgb_rev != CgbRev::C
     }
 
-    /// The STAT interrupt line after anything it looks at has changed; true when it rises, which
-    /// is what asks for the interrupt.
-    pub fn restat(&mut self) -> bool {
+    /// STAT's LY=LYC bit, and the mode a copy into OAM hides, after anything they go by changed.
+    pub fn restat(&mut self) {
         if !self.on() {
-            return false;
+            return;
         }
         if self.clock.dma.on() && self.mode == 2 {
             self.mode = 0;
         }
         // While LY changes the comparison matches nothing. A Color from revision D, and any in
-        // double speed, leaves STAT's bit as it was; the others clear it, but the interrupt line
-        // still sees the last answer.
+        // double speed, leaves the bit as it was; the others clear it.
         if self.clock.cmp >= 0 || !(self.rev_d() || self.clock.double) {
             self.lyc_eq = self.clock.cmp == i16::from(self.lyc);
-            if self.clock.cmp >= 0 {
-                self.clock.lyc_line = self.lyc_eq;
-            }
-        }
-        let was = self.stat_line;
-        self.stat_line = self.asked_by_mode() || (self.stat_enable & 0x40 != 0 && self.clock.lyc_line);
-        self.stat_line && !was
-    }
-
-    /// Whether a STAT interrupt asked for on this dot outlives a CPU write to IF on the same one:
-    /// LY=LYC and the first line's mode 2 ask a moment later in the dot than the others. (In
-    /// double speed the comparison with 153 does not.)
-    pub fn asked_late(&self) -> bool {
-        if self.asked_by_mode() {
-            self.clock.irq_mode == 2 && self.ly == 0
-        } else {
-            !(self.clock.double && self.clock.cmp == 153)
-        }
-    }
-
-    fn asked_by_mode(&self) -> bool {
-        match self.clock.irq_mode {
-            0 => self.stat_enable & 0x08 != 0,
-            1 => self.stat_enable & 0x10 != 0,
-            2 => self.stat_enable & 0x20 != 0,
-            _ => false,
         }
     }
 
     /// LYC written. On a Color the line's own comparison is under way for a few dots around each
-    /// change of LY and takes the new value by itself, and line 153, whose LY becomes 0 partway,
-    /// is compared both ways.
-    pub fn write_lyc(&mut self, v: u8) -> bool {
-        let mut rise = false;
-        let dot = self.dot;
-        if self.cgb_hardware && self.on() && self.ly == 153 && (13..=24).contains(&dot) {
-            self.clock.cmp = 153;
-            rise |= self.restat();
-            self.clock.cmp = 0;
-        }
+    /// change of LY and takes the new value by itself.
+    pub fn write_lyc(&mut self, v: u8) {
         self.lyc = v;
         if self.cgb_hardware && self.on() {
-            if self.ly == 153 {
-                let (early, late) = if self.rev_d() { (5, 12) } else { (7, 12) };
-                if (early..=late).contains(&dot) {
-                    return rise;
-                }
-                if (3..early).contains(&dot) {
-                    self.clock.cmp = 153;
-                    rise |= self.restat();
-                    self.clock.cmp = -1;
-                    return rise;
-                }
-            } else if (1..=2).contains(&dot) && !self.first_line {
-                return rise;
+            let early = if self.rev_d() { 5 } else { 7 };
+            match self.dot {
+                3..=12 if self.ly == 153 && self.dot >= early => return,
+                3..=6 if self.ly == 153 => self.clock.cmp = -1,
+                1..=2 if self.ly != 153 && !self.first_line => return,
+                _ => {}
             }
         }
-        rise | self.restat()
-    }
-
-    /// Writes STAT. Returns true when the write itself raises the LCD interrupt.
-    pub fn write_stat(&mut self, v: u8) -> bool {
-        self.stat_enable = v & 0x78;
-        if self.clock.double && self.on() && self.ly < 144 && self.dot == 6 && !self.first_line && v & 0x20 != 0 {
-            // In double speed the object scan's interrupt is still there two dots on.
-            self.clock.irq_mode = 2;
-            let rise = self.restat();
-            self.clock.irq_mode = NO_MODE;
-            return rise;
-        }
-        self.restat()
-    }
-
-    /// The M-cycle of a STAT write on a Game Boy has every enable on for a dot. The scan's own is
-    /// left out on the dot HBlank gives way to it, when HBlank's is already on.
-    pub fn stat_glitch(&self) -> u8 {
-        if self.ly < 144 && self.dot == 4 && self.stat_enable & 0x28 == 0x08 { !0x20 } else { 0xFF }
+        self.restat();
     }
 
     /// HBlank as an HBlank copy into video memory sees it, for a CPU going to sleep (`sleep`) or
@@ -690,8 +635,12 @@ impl Ppu {
             self.skip_frame = true;
             let c = &mut self.clock;
             c.found.clear();
-            (c.ly, c.cmp, c.irq_mode, c.end, c.next) = (0, 0, NO_MODE, 0, MODE_3);
-            return self.restat();
+            (c.ly, c.cmp, c.end, c.next) = (0, 0, 0, MODE_3);
+            // LY=LYC asks if the bit was not already set when the picture stopped.
+            let held = self.lyc_eq;
+            self.asks_reset(false);
+            self.restat();
+            return self.stat_enable & 0x40 != 0 && self.lyc == 0 && !held;
         }
         false
     }
@@ -699,8 +648,12 @@ impl Ppu {
     /// The window's Y comparison. The match is sticky for the rest of the frame, but it is only
     /// made while LCDC bit 5 has the window switched on, so a game that switches the window on
     /// after the line WY names has gone by gets no window until the next frame. It runs as a line
-    /// begins and again shortly after WY or LCDC is written.
+    /// begins and again shortly after WY or LCDC is written. The first line's is later than the
+    /// others'.
     fn wy_check(&mut self) {
+        if self.ly == 0 && self.dot < LINE_0_WY {
+            return;
+        }
         let line = if self.cgb_hardware && !self.clock.double { i16::from(self.ly) } else { self.clock.cmp & 0xFF };
         if self.lcdc & 0x20 != 0 && i16::from(self.wy) == line {
             self.wy_hit = true;
@@ -718,12 +671,11 @@ impl Ppu {
     }
 
     /// The copy into OAM is over during the object scan, whose mode shows again.
-    pub fn dma_over_in_scan(&mut self) -> bool {
+    pub fn dma_over_in_scan(&mut self) {
         if self.on() && self.ly < 144 && !self.first_line && (5..=MODE_3).contains(&self.dot) {
             self.mode |= 2;
-            return self.restat();
+            self.restat();
         }
-        false
     }
 
     /// A byte of OAM as the picture hardware gets it: while a copy is moving, the copy's own.
@@ -815,7 +767,9 @@ impl Ppu {
     #[inline]
     pub fn run(&mut self, n: u16) -> PpuIrq {
         let to = self.dot + n;
-        if !self.fifo.active && self.lcdc & 0x80 != 0 && to <= self.clock.next && to < LINE && !self.clock.wy_due {
+        if !self.fifo.active && self.lcdc & 0x80 != 0 && to <= self.clock.next && to < LINE && !self.clock.wy_due
+            && !self.asks_waiting()
+        {
             self.dot = to;
             self.landed.wx_fresh = false;
             self.landed.tile_sel_glitch = false;
@@ -840,8 +794,7 @@ impl Ppu {
             }
             if self.fifo.active {
                 if std::mem::take(&mut self.clock.wx_166) {
-                    self.clock.irq_mode = 0;
-                    irq.stat |= self.restat();
+                    irq.stat |= self.hblank_asks();
                 }
                 self.fifo_dot();
                 self.clock.wy_fresh = false;
@@ -856,6 +809,7 @@ impl Ppu {
             if self.dot == LINE {
                 self.next_line(&mut irq);
             }
+            irq.stat |= self.asks_soon();
         }
         // A write's one-dot effects last for the dot after it lands, and no longer.
         self.landed.wx_fresh = false;
@@ -883,9 +837,9 @@ impl Ppu {
             // The line ran out before its pixels did.
             self.fifo_finish();
             self.mode = 0;
-            self.clock.irq_mode = 0;
-            irq.stat |= self.restat();
+            irq.stat |= self.hblank_asks();
         }
+        self.asks_new_line();
         self.ly += 1;
         self.clock.end = 0;
         self.clock.next = 0;
@@ -899,13 +853,12 @@ impl Ppu {
     }
 
     /// The last pixel is out. STAT shows it on this dot (on the next one in double speed), and
-    /// the interrupt line sees it a dot later.
+    /// the interrupt is asked for on the next.
     fn mode_3_over(&mut self) {
         self.clock.end = self.dot;
         self.clock.next = self.dot + 1;
         if !self.clock.double {
             self.mode = 0;
-            self.clock.irq_mode = 0;
             self.clock.oam_r = self.rev_d();
             (self.clock.oam_w, self.clock.vram_r, self.clock.vram_w) = (false, false, false);
         }
@@ -921,10 +874,9 @@ impl Ppu {
                 match dot - c.end {
                     1 => {
                         self.mode = 0;
-                        c.irq_mode = 0;
                         (c.oam_r, c.oam_w, c.vram_r, c.vram_w) = (false, false, false, false);
                         c.next = c.end + 2;
-                        irq.stat |= self.restat();
+                        irq.stat |= self.hblank_asks();
                     }
                     2 => {
                         c.hdma_go = true;
@@ -949,12 +901,10 @@ impl Ppu {
                 0 => {
                     c.oam_w = colour && !double;
                     c.next = 2;
-                    // The object scan's interrupt is on its way: a STAT write now can already
-                    // raise it.
-                    if self.ly != 0 {
-                        c.irq_mode = 2;
+                    // A Color at its single speed compares WY with the new line on dot 3 only.
+                    if !colour || double {
+                        self.wy_check();
                     }
-                    self.wy_check();
                 }
                 2 => {
                     // LY is part old and part new on this dot. Only a Color whose picture a
@@ -970,26 +920,34 @@ impl Ppu {
                     c.next = 4;
                     c.oam_r = !double || (colour && self.cgb_rev != CgbRev::C);
                     c.cmp = if self.ly == 0 { 0 } else { -1 };
-                    if self.ly != 0 {
-                        c.irq_mode = 2;
-                    }
                     if self.ly != 0 || !colour {
                         self.mode = 0;
                     }
-                    irq.stat |= self.restat();
+                    self.restat();
+                    if colour && !double {
+                        self.wy_check();
+                    }
+                    if self.ly != 0 {
+                        irq.stat |= self.scan_asks(self.ly);
+                    }
                 }
                 4 => {
                     (c.oam_r, c.oam_w) = (true, true);
-                    c.irq_mode = 2;
                     c.cmp = i16::from(self.ly);
-                    c.next = 80;
+                    c.next = 5;
                     c.scanned = 0;
                     c.found.clear();
                     self.mode = 2;
                     self.wy_check();
-                    irq.stat |= self.restat();
-                    self.clock.irq_mode = NO_MODE;
-                    irq.stat |= self.restat();
+                    self.restat();
+                }
+                5 => {
+                    c.next = if self.ly == 0 { LINE_0_WY + u16::from(double) } else { 80 };
+                    irq.stat |= if self.ly == 0 { self.scan_asks(0) } else { self.lyc_asks(self.ly) };
+                }
+                LINE_0_WY | LINE_0_WY_DOUBLE => {
+                    c.next = 80;
+                    self.wy_check();
                 }
                 80 => {
                     (c.vram_r, c.vram_w, c.oam_w) = (!colour, false, colour);
@@ -998,25 +956,20 @@ impl Ppu {
                 MODE_3 if self.first_line => {
                     c.oam_w = true;
                     c.next = 86;
-                    irq.stat |= self.restat();
                 }
                 MODE_3 => {
                     self.scan_to(MODE_3 + 1);
                     self.mode = 3;
                     let c = &mut self.clock;
-                    c.irq_mode = NO_MODE;
                     (c.oam_r, c.oam_w, c.vram_r, c.vram_w) = (true, true, true, true);
                     c.next = 87;
-                    irq.stat |= self.restat();
                 }
                 86 => {
                     self.mode = 3;
-                    c.irq_mode = NO_MODE;
                     (c.oam_r, c.oam_w) = (true, true);
                     c.vram_r = !colour || double;
                     c.vram_w = c.vram_r;
                     c.next = 88;
-                    irq.stat |= self.restat();
                 }
                 87 | 88 => {
                     c.pal = colour;
@@ -1044,30 +997,34 @@ impl Ppu {
                 0 => {
                     c.cmp = -1;
                     c.next = 2;
-                    irq.stat |= self.restat();
+                    self.restat();
                 }
                 2 => {
                     c.ly = if colour { self.ly & (self.ly - 1) } else { self.ly };
-                    c.next = if colour { 3 } else { 4 };
-                    irq.stat |= self.ly == 144 && !self.stat_line && self.stat_enable & 0x20 != 0;
+                    c.next = 3;
                 }
                 3 => {
                     c.ly = self.ly;
                     c.next = 4;
-                    return;
+                    // The scan's request comes for the line after the last one too.
+                    if self.ly == 144 {
+                        irq.stat |= self.scan_asks(144);
+                    }
                 }
                 4 => {
                     c.cmp = i16::from(self.ly);
-                    c.next = if self.ly == 144 { 5 } else { LINE };
-                    irq.stat |= self.restat();
+                    c.next = 5;
+                    self.restat();
                 }
                 _ => {
-                    c.irq_mode = 1;
                     c.next = LINE;
+                    irq.stat |= self.lyc_asks(self.ly);
+                    if self.ly != 144 {
+                        return;
+                    }
                     self.mode = 1;
                     irq.vblank = true;
-                    irq.stat |= !self.stat_line && self.stat_enable & 0x20 != 0;
-                    irq.stat |= self.restat();
+                    irq.stat |= self.vblank_asks();
                     if self.skip_frame {
                         self.skip_frame = false;
                         self.frame.iter_mut().for_each(|p| *p = 0x00FF_FFFF);
@@ -1086,12 +1043,17 @@ impl Ppu {
             }
             2 => {
                 c.ly = if colour { 153 & 152 } else { 153 };
-                c.next = if colour { 3 } else { 6 };
+                c.next = if colour { 3 } else { 5 };
+                return;
+            }
+            5 => {
+                c.next = if newer { 8 } else { 6 };
+                irq.stat |= self.lyc_asks(153);
                 return;
             }
             3 => {
                 c.ly = 153;
-                c.next = if newer { 4 } else { 6 };
+                c.next = if newer { 4 } else { 5 };
                 return;
             }
             4 | 6 => {
@@ -1099,19 +1061,24 @@ impl Ppu {
                     c.ly = 0;
                 }
                 c.cmp = 153;
-                c.next = 8;
+                c.next = if dot == 4 { 5 } else { 8 };
             }
             8 => {
                 c.ly = 0;
                 c.cmp = if newer || double { 153 } else { -1 };
                 c.next = 12;
             }
-            _ => {
+            12 => {
                 c.cmp = 0;
+                c.next = 13;
+            }
+            _ => {
                 c.next = LINE;
+                irq.stat |= self.lyc_asks(0);
+                return;
             }
         }
-        irq.stat |= self.restat();
+        self.restat();
     }
 
     /// BCPD/OCPD reads and writes, with the auto-increment of BCPS/OCPS.
@@ -1564,9 +1531,8 @@ mod tests {
     }
 
     /// Line 144's mode 2 STAT interrupt against VBlank: the scan that will not happen is still
-    /// asked for as the line starts, three dots ahead of VBlank and so in the M-cycle before it,
-    /// and again with VBlank itself, long before the CPU could have answered the first. Nothing
-    /// else asks for it from line 143's own to the end of line 144. (Mooneye's vblank_stat_intr-GS
+    /// asked for as the line starts, two dots ahead of VBlank and so in the M-cycle before it.
+    /// Nothing else asks for it from line 143's own to the end of line 144. (Mooneye's vblank_stat_intr-GS
     /// and -C time the same thing from the CPU's side.)
     #[test]
     fn line_144s_mode_2_interrupt_comes_just_before_vblank_and_only_there() {
@@ -1587,7 +1553,7 @@ mod tests {
                     vblank.push(at);
                 }
             }
-            assert_eq!(stat, [(144, 2), (144, 5)], "Color {cgb_hardware}");
+            assert_eq!(stat, [(144, 3)], "Color {cgb_hardware}");
             assert_eq!(vblank, [(144, 5)], "Color {cgb_hardware}");
         }
     }

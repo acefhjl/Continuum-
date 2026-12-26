@@ -62,6 +62,8 @@ pub struct WaitLoop {
 const TIMING_MAGIC: &[u8; 4] = b"TIME";
 /// Starts an unlicensed board's registers, after that.
 const UNLICENSED_MAGIC: &[u8; 4] = b"UNLB";
+/// What the STAT interrupt goes by (stat.rs), after those.
+const ASKS_MAGIC: &[u8; 4] = b"ASKS";
 
 /// The longest loop watched, in instructions.
 const WAIT_LOOP_MAX: usize = 16;
@@ -436,6 +438,9 @@ impl GameBoy {
             out.extend(UNLICENSED_MAGIC);
             out.extend(bincode::serialize(&self.bus.cart.unlicensed).unwrap_or_default());
         }
+        // And what the STAT interrupt goes by.
+        out.extend(ASKS_MAGIC);
+        out.extend(bincode::serialize(&self.bus.ppu.asks).unwrap_or_default());
         // A BESS footer, so another BESS-compliant emulator can read this state as a
         // portable best-effort state (its CORE block points at the raw buffers above).
         // The native decoder ignores trailing bytes, so an older cBoy loads it too.
@@ -474,13 +479,20 @@ impl GameBoy {
         }
         let board = self.bus.cart.unlicensed.board;
         let mut unlicensed = Unlicensed::new(board);
-        if let (true, Some(t)) = (board != Board::Licensed, timing) {
+        let mut asks: Option<crate::ppu::Asks> = None;
+        if let Some(t) = timing {
             type Timing = (crate::ppu::Clock, crate::bus::Clocking, crate::cpu::Pause);
             let clock: Timing = crate::state_decode(t)?;
             let used = bincode::serialized_size(&clock).map_err(|e| e.to_string())? as usize;
-            if let Some(rest) = t.get(used..).and_then(|r| r.strip_prefix(&UNLICENSED_MAGIC[..])) {
-                unlicensed = crate::state_decode(rest)?;
+            let mut rest = t.get(used..).unwrap_or_default();
+            if let (true, Some(r)) = (board != Board::Licensed, rest.strip_prefix(&UNLICENSED_MAGIC[..])) {
+                unlicensed = crate::state_decode(r)?;
                 unlicensed.board = board;
+                let used = bincode::serialized_size(&unlicensed).map_err(|e| e.to_string())? as usize;
+                rest = r.get(used..).unwrap_or_default();
+            }
+            if let Some(r) = rest.strip_prefix(&ASKS_MAGIC[..]) {
+                asks = Some(crate::state_decode(r)?);
             }
         }
         next.bus.cart.unlicensed = unlicensed;
@@ -507,7 +519,13 @@ impl GameBoy {
         next.bus.ppu.layers = self.bus.ppu.layers;
         next.bus.boot_buttons = self.bus.boot_buttons;
         match timing {
-            Some(t) => (next.bus.ppu.clock, next.bus.clocking, next.cpu.pause) = crate::state_decode(t)?,
+            Some(t) => {
+                (next.bus.ppu.clock, next.bus.clocking, next.cpu.pause) = crate::state_decode(t)?;
+                match asks {
+                    Some(asks) => next.bus.ppu.asks = asks,
+                    None => next.bus.ppu.adopt_asks(),
+                }
+            }
             None => next.bus.adopt_old_state(),
         }
         next.compat = self.compat;

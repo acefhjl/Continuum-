@@ -568,31 +568,17 @@ impl Bus {
     /// A register the whole console sees change a tick late, and what it holds until then.
     /// Returns false when the write is an ordinary one.
     fn write_late(&mut self, addr: u16, v: u8) -> bool {
-        let first = match addr {
+        match addr {
             // The CPU and whatever is asking for an interrupt write IF at once: the CPU's is last.
-            0xFF0F => None,
-            // The write that asks a Color for LY=LYC lands after the comparison on its dot.
-            0xFF45 if self.cgb_hardware && !self.double_speed => None,
-            // STAT on a Game Boy reads as all ones for a tick, so a write can ask for an
-            // interrupt no enable bit wants. A Color changes its LY=LYC enable a tick after the
-            // others, and in double speed its HBlank one.
-            0xFF41 if !self.cgb_hardware => Some(self.ppu.stat_glitch()),
-            0xFF41 => {
-                let old = self.ppu.stat_enable;
-                Some(if self.double_speed {
-                    old & 0x08 | v & !0x08
-                } else {
-                    // HBlank's and VBlank's stay on that tick too, so changing from one of them to
-                    // another does not make the line drop in between; HBlank's not when the object
-                    // scan's comes on instead.
-                    let held = if v & 0x20 != 0 { 0x50 } else { 0x58 };
-                    old & held | v & !0x40
-                })
+            0xFF0F => {}
+            // On a Color STAT's LY=LYC bit goes by the new LYC only after the comparison on the
+            // write's own dot. What the interrupt makes of the write counts from now.
+            0xFF45 if self.cgb_hardware && !self.double_speed => {
+                if self.ppu.lyc_write_asks(v) {
+                    self.iflag |= INT_STAT;
+                }
             }
             _ => return false,
-        };
-        if let Some(first) = first {
-            self.raw_write(addr, first);
         }
         self.clocking.write_next = Some((addr, v));
         true
@@ -651,14 +637,9 @@ impl Bus {
         } else {
             for tick in 1..=if single { 2u8 } else { 1 } {
                 let irq = self.ppu.tick();
-                let late = irq.stat && self.ppu.asked_late();
                 self.note_ppu_irq(irq);
                 if tick == 1 && !second {
                     self.land_late();
-                    // Some requests come just after a CPU's write to IF on their tick, not before it.
-                    if late {
-                        self.iflag |= INT_STAT;
-                    }
                 }
                 // The CPU's ticks this dot covers: one, or both of the half in double speed.
                 let base = if second { 2 } else { 0 };
@@ -799,8 +780,8 @@ impl Bus {
         }
         self.tell_ppu_dma();
         self.ppu.clock.dma.fresh = true;
-        if !self.dma_active && self.ppu.dma_over_in_scan() {
-            self.iflag |= INT_STAT;
+        if !self.dma_active {
+            self.ppu.dma_over_in_scan();
         }
     }
 
@@ -1119,6 +1100,8 @@ impl Bus {
             self.half_tick(reg, steps);
             self.half_tick(reg, steps);
             #[cfg(feature = "trace")]
+            eprintln!("W{addr:04X} {v:02X} ly {} dot {}", self.ppu.ly, self.ppu.dot);
+            #[cfg(feature = "trace")]
             if steps[0].is_none() {
                 self.ppu.trace_land(reg, v, self.raw_read(addr));
             }
@@ -1338,9 +1321,10 @@ impl Bus {
             0xFF42 => self.ppu.scy = v,
             0xFF43 => self.ppu.scx = v,
             0xFF45 => {
-                if self.ppu.write_lyc(v) {
+                if self.ppu.lyc_write_asks(v) {
                     self.iflag |= INT_STAT;
                 }
+                self.ppu.write_lyc(v);
             }
             0xFF46 => {
                 self.ppu.before_oam_changes();
@@ -1350,9 +1334,7 @@ impl Bus {
                 self.dma_pos = 0xFF;
                 self.dma_active = true;
                 self.tell_ppu_dma();
-                if self.ppu.restat() {
-                    self.iflag |= INT_STAT;
-                }
+                self.ppu.restat();
             }
             0xFF47 => self.ppu.write_bgp(v),
             0xFF48 => self.ppu.obp0 = v,
