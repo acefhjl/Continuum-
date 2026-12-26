@@ -74,6 +74,7 @@ jobs:
         continue-on-error: true
         run: mkdir -p out/results && tools/verify/harness/target/release/verify run out/cores-261 out/fixtures out/results/linux-261.json
       - name: Checks on this commit
+        continue-on-error: true # the table decides
         run: mkdir -p out/results && tools/verify/harness/target/release/verify run out/cores-now out/fixtures out/results/linux-now.json
       - uses: actions/upload-artifact@v7
         if: always()
@@ -82,7 +83,7 @@ jobs:
           path: out/results
 
   mac:
-    name: Apple Silicon and the simulator (${{ matrix.build }})
+    name: Apple Silicon and the simulator
     needs: linux
     runs-on: macos-latest
     timeout-minutes: 120

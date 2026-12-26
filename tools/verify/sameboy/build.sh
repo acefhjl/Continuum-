@@ -22,7 +22,7 @@ boot="$work/sameboy/build/bin/BootROMs"
 for game in libbet.gb adjustris.gb ucity.gbc petris.gbc; do
     model=cgb
     [ "$game" = adjustris.gb ] && model=dmg # the one with no Color side
-    "$work/sbtool" blanks $model "$boot/${model}_boot.bin" "$games/$game" >"$out/$game.blanks"
+    "$work/sbtool" blanks $model "$boot/${model}_boot.bin" "$games/$game" | tail -1 >"$out/$game.blanks"
     echo "$game: $(cat "$out/$game.blanks") empty frames of its own"
 done
 echo "SameBoy $tag"
