@@ -314,6 +314,7 @@ impl GameBoy {
     pub fn run_frame(&mut self) {
         let start = self.bus.cycles;
         self.bus.ppu.frame_ready = false;
+        self.bus.ppu.on_tv = self.bus.sgb.is_some();
         while !self.bus.ppu.frame_ready && self.bus.cycles - start < FRAME_CYCLES * 2 {
             if self.wait.on {
                 self.step_watching(start);
@@ -324,6 +325,7 @@ impl GameBoy {
                 break;
             }
         }
+        self.bus.ppu.frame_off();
         // The blank has started: a GameShark writes its codes now.
         self.bus.apply_cheat_pokes();
     }

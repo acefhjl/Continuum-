@@ -296,10 +296,7 @@ final class RumblePlayer {
         }
 
         guard active, feel.rumbleEnabled else {
-            if lastActive {
-                stopAll()
-                lastActive = false
-            }
+            stop()
             return
         }
         let phoneReading = engine.rumbleState(port: 0)
@@ -336,7 +333,11 @@ final class RumblePlayer {
         }
     }
 
-    func stopAll() {
+    /// Every motor off. Also called when the frame loop stops (`MetalCanvas.stop`): `poll` is only
+    /// called from that loop, so a game closed while it was rumbling left the motors running.
+    func stop() {
+        guard lastActive else { return }
+        lastActive = false
         phone.stop()
         for motor in pads.values { motor.stop() }
     }

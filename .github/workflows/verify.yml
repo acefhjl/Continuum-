@@ -1,0 +1,181 @@
+name: Checks on a test build
+
+# Runs the test checklist of build 261 without a phone: the project's own cores through the app's
+# real engine on Linux and Apple Silicon, and the real app in the iOS Simulator. Makes no .ipa.
+# Each check runs twice, on build 261's own code and on this commit. tools/verify/README.md.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - "tools/verify/**"
+      - ".github/workflows/verify.yml"
+      - "cores/**"
+      - "crates/**"
+      - "native/ios/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BUILD_260: b33ba98
+  BUILD_261: 1d6574b
+
+jobs:
+  linux:
+    name: Linux, and the test games
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Tools
+        run: |
+          rustup toolchain install
+          sudo apt-get update -q
+          sudo apt-get install -yq gcc-arm-none-eabi libnewlib-arm-none-eabi z80asm binutils-powerpc-linux-gnu
+          mkdir "$RUNNER_TEMP/rgbds"
+          curl -fsSL --retry 5 https://github.com/gbdev/rgbds/releases/download/v1.0.4/rgbds-linux-x86_64.tar.xz | tar xJ -C "$RUNNER_TEMP/rgbds"
+          dirname "$(find "$RUNNER_TEMP/rgbds" -name rgbasm -type f)" >> "$GITHUB_PATH"
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cargo/registry
+          key: verify-linux-${{ hashFiles('tools/verify/harness/Cargo.lock') }}
+      - name: Headers
+        run: scripts/fetch-libretro-headers.sh
+      - name: Build 260, 261 and this commit
+        run: |
+          git worktree add ../b260 "$BUILD_260"
+          git worktree add ../b261 "$BUILD_261"
+          tools/verify/cores.sh ../b260 out/cores-260 gb sms
+          tools/verify/cores.sh ../b261 out/cores-261 gb sms atari mini gc
+          tools/verify/cores.sh . out/cores-now gb sms atari mini gc
+          cd tools/verify/harness && cargo build --release --locked
+      - name: The test games, build 260's states and SameBoy's
+        run: |
+          verify=tools/verify/harness/target/release/verify
+          fx=out/fixtures
+          tools/verify/fetch-homebrew.sh "$fx/homebrew"
+          tools/verify/roms/build.sh "$fx/roms"
+          $verify roms "$fx/roms"
+          tools/verify/sameboy/build.sh "$RUNNER_TEMP/sameboy" "$fx/homebrew" "$fx/bess"
+          $verify old-states out/cores-260 "$fx"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: fixtures
+          path: out/fixtures
+          retention-days: 7
+      - name: Checks on build 261
+        continue-on-error: true
+        run: mkdir -p out/results && tools/verify/harness/target/release/verify run out/cores-261 out/fixtures out/results/linux-261.json
+      - name: Checks on this commit
+        run: mkdir -p out/results && tools/verify/harness/target/release/verify run out/cores-now out/fixtures out/results/linux-now.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results-linux
+          path: out/results
+
+  mac:
+    name: Apple Silicon and the simulator (${{ matrix.build }})
+    needs: linux
+    runs-on: macos-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        build: ["261", "now"]
+    env:
+      OUT: ${{ github.workspace }}/out
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v7
+        with:
+          name: fixtures
+          path: out/fixtures
+      - name: The code to check
+        run: |
+          mkdir -p out/results
+          if [ "${{ matrix.build }}" = now ]; then
+            echo "TREE=$PWD" >> "$GITHUB_ENV"
+          else
+            git worktree add "$RUNNER_TEMP/tree" "$BUILD_261"
+            # Build 261's app, engine and cores, with today's checks.
+            cp -R tools/verify "$RUNNER_TEMP/tree/tools/"
+            echo "TREE=$RUNNER_TEMP/tree" >> "$GITHUB_ENV"
+          fi
+      - name: Versions
+        run: |
+          sysctl -n machdep.cpu.brand_string
+          uname -m
+          xcodebuild -version
+          rustup toolchain install
+          command -v xcodegen || brew install xcodegen
+          command -v cmake || brew install cmake
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: verify-mac-${{ hashFiles('Cargo.lock') }}
+      - name: Engine checks on Apple Silicon
+        continue-on-error: true
+        run: |
+          cd "$TREE"
+          scripts/fetch-libretro-headers.sh
+          tools/verify/cores.sh . "$OUT/cores" gb sms atari mini gc
+          (cd tools/verify/harness && cargo build --release --locked)
+          tools/verify/harness/target/release/verify run "$OUT/cores" "$OUT/fixtures" "$OUT/results/mac-${{ matrix.build }}.json"
+      - name: Radar Scope
+        if: matrix.build == 'now'
+        continue-on-error: true
+        run: tools/verify/arcade.sh "$OUT/results/mac-now-arcade.json"
+      - name: The app in the iOS Simulator
+        continue-on-error: true
+        run: |
+          cd "$TREE"
+          set -o pipefail
+          tools/verify/sim/build.sh "$OUT/fixtures" "$OUT/results/sim-${{ matrix.build }}.json" 2>&1 | tee "$OUT/sim.log" \
+            | grep -E --line-buffered '^==>|error:|@@|Test Case|TEST|iPhone|warning: could not' 
+      - name: What the simulator said
+        if: always()
+        run: grep -nE 'error:|fatal|crash|FAILED' "$OUT/sim.log" | head -60 || true
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: results-mac-${{ matrix.build }}
+          path: |
+            out/results
+            out/sim.log
+
+  report:
+    name: The table
+    needs: [linux, mac]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: results-*
+          path: results
+      - name: Table
+        run: |
+          status=0
+          python3 tools/verify/report.py results table.md || status=1
+          cat table.md >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: table
+          path: |
+            table.md
+            results

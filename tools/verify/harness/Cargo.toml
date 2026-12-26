@@ -1,0 +1,20 @@
+[package]
+name = "continuum-verify"
+description = "Runs Continuum's own cores through the app's real core loader and judges what they do."
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+
+[[bin]]
+name = "verify"
+path = "src/main.rs"
+
+[dependencies]
+emulator-bridge = { path = "../../../crates/emulator-bridge", features = ["native-core"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 2
+
+[workspace]

@@ -253,4 +253,36 @@ mod tests {
         let at = |x: usize| frames.iter().filter(|f| f.iter().enumerate().any(|(i, &d)| d == Dot::Grid && i % 256 == x)).count();
         assert!(at(40) > 0 && at(200) > 0, "{} and {}", at(40), at(200));
     }
+
+    /// Switched off, the grid sweeps away: it holds the whole screen at first and lets go of more
+    /// and more lines, the same way every time.
+    #[test]
+    fn the_grid_sweeps_away_when_it_goes_off() {
+        let lines = |f: &Vec<Dot>| f.chunks(256).filter(|l| l[40] == Dot::Grid).count();
+        let play = || {
+            let mut r = Radar { grid_on: true, ..Radar::default() };
+            run(&mut r, &table(), 300, false);
+            r.grid_on = false;
+            run(&mut r, &table(), 200, false).iter().map(lines).collect::<Vec<_>>()
+        };
+        let sweep = play();
+        assert_eq!(sweep, play());
+        let whole = sweep[0];
+        assert!(whole > 200, "{sweep:?}");
+        let gone = sweep.iter().position(|&n| n == 0).expect("the grid never goes");
+        let on_the_way = &sweep[sweep.iter().position(|&n| n < whole).unwrap()..gone];
+        assert!(on_the_way.len() >= 5 && on_the_way.windows(2).all(|w| w[1] <= w[0]), "{on_the_way:?}");
+    }
+
+    /// A star is never a grid point, and shows with the grid off too.
+    #[test]
+    fn stars_blink_with_the_grid_off() {
+        let stars: Vec<u8> = [0x80 | 20, 0x7F].repeat(TABLE / 2);
+        let frames = run(&mut Radar::default(), &stars, 120, false);
+        let lit = frames.iter().filter(|f| f.contains(&Dot::Star)).count();
+        assert!(lit > 0);
+        assert!(frames.iter().flatten().any(|&d| d != Dot::Star));
+        assert!(frames.iter().all(|f| !f.contains(&Dot::Grid)));
+        assert!(frames.iter().all(|f| f.iter().enumerate().all(|(i, &d)| d != Dot::Star || i % 256 == 80)));
+    }
 }

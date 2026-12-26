@@ -1,0 +1,199 @@
+; A Game Gear baseball cartridge's save chip (a 93C46 behind $8000 and $FFFC), used the way those
+; games do: the first start writes 64 words, a later one reads them back. $C100: $A5 when done.
+; $C101: 1 wrote them, 2 found them all. $C180 on: the 128 bytes read.
+; The checker sets the file's last four bytes so that its CRC-32 is a known baseball cartridge's.
+        org 0
+        di
+        im 1
+        ld sp,0xDFF0
+        jp main
+        ds 0x38-$
+        reti
+        ds 0x66-$
+        retn
+
+; Lines at $8000: bit 0 data, bit 1 clock, bit 2 select.
+; bit: sends A, 0 or 1.
+bit:    or 4
+        ld (0x8000),a
+        or 2
+        ld (0x8000),a
+        and 5
+        ld (0x8000),a
+        ret
+; send: the top B bits of DE, first the highest.
+send:   xor a
+        sla e
+        rl d
+        adc a,0
+        push bc
+        call bit
+        pop bc
+        djnz send
+        ret
+drop:   xor a
+        ld (0x8000),a
+        ret
+; read word C of the chip into DE
+rword:                  ; 110aaaaaa: nine bits at the top of DE
+        ld a,c
+        and 0x3E
+        srl a
+        or 0xC0
+        ld d,a
+        ld a,c
+        and 1
+        rrca
+        ld e,a
+        ld b,9
+        call send
+        ld de,0
+        ld b,16
+r1:     push bc
+        xor a
+        call bit
+        ld a,(0x8000)
+        rrca            ; the answer into carry
+        rl e
+        rl d
+        pop bc
+        djnz r1
+        jp drop
+; write DE to word C
+wword:  push de
+        ld a,c
+        and 0x3E
+        srl a
+        or 0xA0         ; start bit and "write": 101
+        ld d,a
+        ld a,c
+        and 1
+        rrca
+        ld e,a
+        ld b,9
+        call send
+        pop de
+        ld b,16
+        call send
+        call drop
+        ld a,4          ; wait for "ready"
+        ld (0x8000),a
+w1:     ld a,(0x8000)
+        rrca
+        jr nc,w1
+        jp drop
+; the pattern for word C in DE
+want:   ld a,c
+        add a,a
+        add a,a
+        add a,c
+        xor 0x5A
+        ld e,a
+        cpl
+        add a,c
+        ld d,a
+        ret
+
+readall: ld ix,0xC180
+        ld c,0
+ra1:    call rword
+        ld (ix+0),e
+        ld (ix+1),d
+        inc ix
+        inc ix
+        inc c
+        ld a,c
+        cp 64
+        jr nz,ra1
+        ret
+; Z set when all 64 words are the pattern
+check:  ld ix,0xC180
+        ld c,0
+ck1:    call want
+        ld a,(ix+0)
+        cp e
+        ret nz
+        ld a,(ix+1)
+        cp d
+        ret nz
+        inc ix
+        inc ix
+        inc c
+        ld a,c
+        cp 64
+        jr nz,ck1
+        ret
+
+main:   ld a,0x88       ; reset the chip and switch it in
+        ld (0xFFFC),a
+        ld a,0x08
+        ld (0xFFFC),a
+        call readall
+        call check
+        ld a,2
+        jr z,known
+        ld de,0x9800    ; 1 00 11xxxx: writing allowed
+        ld b,9
+        call send
+        call drop
+        ld c,0
+m1:     call want
+        call wword
+        inc c
+        ld a,c
+        cp 64
+        jr nz,m1
+        ld de,0x8000    ; 1 00 00xxxx: writing locked again
+        ld b,9
+        call send
+        call drop
+        call readall
+        call check
+        ld a,1
+        jr z,known
+        ld a,3
+known:  ld (0xC101),a
+        ; A picture: tile 1 solid, all over, in a colour that says which.
+        ld hl,regs
+        ld bc,0x16BF
+        otir
+        ld a,0x20       ; tile 1
+        out (0xBF),a
+        ld a,0x40
+        out (0xBF),a
+        ld b,32
+        ld a,0xF0
+v1:     out (0xBE),a
+        nop
+        nop
+        djnz v1
+        xor a           ; the map at $3800
+        out (0xBF),a
+        ld a,0x78
+        out (0xBF),a
+        ld bc,0x0300
+v2:     ld a,1
+        out (0xBE),a
+        nop
+        xor a
+        out (0xBE),a
+        dec bc
+        ld a,b
+        or c
+        jr nz,v2
+        ld a,30         ; colour 15
+        out (0xBF),a
+        ld a,0xC0
+        out (0xBF),a
+        ld a,0xF0
+        out (0xBE),a
+        ld a,0x0F
+        out (0xBE),a
+        ld a,0xE0       ; the display on
+        out (0xBF),a
+        ld a,0x81
+        out (0xBF),a
+        ld a,0xA5
+        ld (0xC100),a
+stop:   jr stop
+regs:   db 0x06,0x80,0xA0,0x81,0xFF,0x82,0xFF,0x83,0xFF,0x84,0xFF,0x85,0xFB,0x86,0x00,0x87,0x00,0x88,0x00,0x89,0xFF,0x8A

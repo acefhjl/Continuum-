@@ -1849,6 +1849,23 @@ mod tests {
         }
     }
 
+    /// Radar Scope's grid comes in the eight colours of three guns, each off when its bit is set.
+    /// Its glow goes from full blue to dark as the level rises, and its stars are red.
+    #[test]
+    fn radar_scopes_grid_glow_and_star_colours() {
+        let pal = radar_palette(&[0; 0x300]);
+        assert_eq!(pal.len(), STAR + 1);
+        let rgb = |i: usize| [pal[i] >> 16 & 0xFF, pal[i] >> 8 & 0xFF, pal[i] & 0xFF];
+        for i in 0..8 {
+            for (gun, &v) in rgb(GRID + i).iter().enumerate() {
+                assert!(if i >> gun & 1 == 0 { v > 150 } else { v < 90 }, "colour {i}: {:?}", rgb(GRID + i));
+            }
+        }
+        assert!((1..256).all(|i| rgb(GLOW + i)[2] <= rgb(GLOW + i - 1)[2]));
+        assert!(rgb(GLOW)[2] > 250 && rgb(GLOW + 255)[2] < 50);
+        assert!(rgb(STAR)[0] > 100 && rgb(STAR)[1..] == [0, 0]);
+    }
+
     #[test]
     fn braze_crossed_address_and_data_pins() {
         let mut encrypted = vec![0; 0x10000];
