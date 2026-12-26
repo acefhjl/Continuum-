@@ -57,4 +57,5 @@ rm -rf "$ios/build/checks.xcresult"
 TEST_RUNNER_FIXTURES="$fixtures" TEST_RUNNER_OUT="$out" xcodebuild test \
     -project "$ios/Continuum.xcodeproj" -scheme Continuum -configuration Release \
     -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$ios/build/DerivedChecks" \
-    -resultBundlePath "$ios/build/checks.xcresult" -parallel-testing-enabled NO
+    -resultBundlePath "$ios/build/checks.xcresult" -parallel-testing-enabled NO \
+    -test-timeouts-enabled YES -default-test-execution-time-allowance 240 -maximum-test-execution-time-allowance 240

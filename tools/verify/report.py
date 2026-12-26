@@ -46,7 +46,8 @@ def tell(row, m):
     if row == 3:
         return ", ".join(f"{s['kind'].removeprefix('save_')} {s['bytes'] // 1024} KB" for s in m["saves"]) + " kept to the byte"
     if row in (4, 6):
-        return (f"{ms(m)} ms median/p99; {m['underruns']} underruns ({m['silent_frames']} silent samples), "
+        return (f"{ms(m)} ms median/p99; {m['underruns']} underruns ({m['silent_frames']} silent samples, {m['underruns_unexplained']} "
+                f"without a stall of the test machine, which had {m['stalls']}), "
                 f"{m['overflow_frames'] + m['engine_overruns']} overflows; stretch {m['stretch_low_percent']:+.3f}% to "
                 f"{m['stretch_high_percent']:+.3f}%; queue {m['queue_low_ms']:.0f} to {m['queue_high_ms']:.0f} ms; "
                 f"{m['sound_seconds_played']:.1f} s played")
@@ -72,11 +73,12 @@ def tell(row, m):
     if row == 15:
         return f"{m['words_kept']} of 64 words kept"
     if row == 16:
-        return f"{m['tests']} tests, one of them every frame against MAME's recording"
+        return f"{m['tests']} tests, one of them every frame against MAME's recording" + "".join(
+            f"; {k}: {v} frames a shade off (rounding)" for k, v in m["frames_unlike_mame"].items())
     if row == 17:
         return f"{m['drawn']} of {m['frames']} frames drawn, sound {m['rms']:.0f}, {m['median_ms']:.2f} ms"
     if row == 18:
-        return f"{m['kept']} test bytes kept in {m['save_bytes']} bytes"
+        return f"{m['kept']} test bytes kept in {m['save_bytes']} bytes" + (", over Restart both ways and closing" if "restarts" in m else "")
     if row == 19:
         return ", ".join(f"{s['blocks']}: {s['card_id']}" for s in m["sizes"])
     if row == 20:

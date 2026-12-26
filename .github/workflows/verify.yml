@@ -76,6 +76,9 @@ jobs:
       - name: Checks on this commit
         continue-on-error: true # the table decides
         run: mkdir -p out/results && tools/verify/harness/target/release/verify run out/cores-now out/fixtures out/results/linux-now.json
+      - name: Radar Scope
+        continue-on-error: true
+        run: tools/verify/arcade.sh out/results/linux-now-arcade.json
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -89,6 +92,7 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
+      max-parallel: 1 # a second Mac asked for at once is often dropped from the queue
       matrix:
         build: ["now", "261"]
     env:
@@ -140,6 +144,7 @@ jobs:
         run: tools/verify/arcade.sh "$OUT/results/mac-now-arcade.json"
       - name: The app in the iOS Simulator
         continue-on-error: true
+        timeout-minutes: 45
         run: |
           cd "$TREE"
           set -o pipefail
