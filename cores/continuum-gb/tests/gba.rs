@@ -503,6 +503,17 @@ fn bios_sound_driver() {
 /// tests of the prefetch buffer, wait states, DMA, timers, interrupts and serial, each written
 /// against a real console. Like jsmolka's, a test ends in `B .` with r12 = 0 when it passed
 /// (or a failed test's number, or the time it measured). All pass but these.
+///
+/// Two of them are not to be "fixed", because the console does not do what they ask:
+/// - `fifo_dma/fifo` expects a DMA from one fixed cartridge address to read it non-sequentially
+///   every time (6 cycles more over its 4 words). Its author took that back a day after building
+///   it (gba-tests 3b40bb3: "gives unexpected results on hardware"; `DMA/readme.txt` says such
+///   reads are only non-sequential next to a 128 KiB boundary, which `DMA_ROM_Fixed` checks) but
+///   never built the ROM again. Doing it breaks `DMA_pause_timing_ROM_to_IWRAM`.
+/// - `unsafe/prefetcher_branch_thumb_arm_2` locks a console up (`unsafe/README.md`), so the time
+///   it asks for was never measured on one.
+///
+/// The three `halt_pc` ones need the console's own BIOS, and the three pictures never report.
 const ALYOSHA_FAIL: &[&str] = &[
     "fifo_dma/fifo.gba",
     "irq/halt_pc_2.gba",
@@ -830,9 +841,8 @@ fn hw_test_report() {
     }
 }
 
-/// The hw-test ROMs that fully pass on cBoy. This list only ever grows. The one text ROM not on
-/// it is `exact-timing`, 6 of its 7: a DMA3 transfer in it reads two cycles long. The 10 no-text
-/// ROMs are visual-only (mode2/3/4, bgpd, bgx, dispcnt-latch, greenswap, sprite-hmosaic) or
+/// The hw-test ROMs that fully pass on cBoy: every one that reports in text. This list only
+/// ever grows. The 10 no-text ROMs are visual-only (mode2/3/4, bgpd, bgx, dispcnt-latch, greenswap, sprite-hmosaic) or
 /// menu-driven timing sweeps that dump a table to SRAM (ram-access-timing, status-irq-dma), not
 /// pass/fail tests.
 const HW_TEST_PASSING: &[&str] = &[
@@ -840,6 +850,7 @@ const HW_TEST_PASSING: &[&str] = &[
     "archive/irq/cancel-irq-if/cancel-irq-if.gba",
     "archive/irq/cancel-irq-ime/cancel-irq-ime.gba",
     "archive/ppu/basic-timing/basic-timing.gba",
+    "archive/ppu/exact-timing/exact-timing.gba",
     "bus/128kb-boundary/128kb-boundary.gba",
     "dma/burst-into-tears/burst-into-tears.gba",
     "dma/force-nseq-access/force-nseq-access.gba",

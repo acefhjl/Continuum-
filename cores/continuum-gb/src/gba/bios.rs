@@ -31,6 +31,17 @@ const INTR_WAIT_END: u32 = 34;
 const CPU_SET_BEGIN: u32 = 26;
 const CPU_SET_END: u32 = 25;
 
+/// CpuFastSet the same way, counted from the instructions the console's BIOS runs for it: saving
+/// registers and checking the source, then either one word read into eight registers (a fill) or
+/// the branch to the copying loop, and the way out. Getting into a call and out again is 44 cycles
+/// that way, two more than `swi` charges (`CPU_SET_BEGIN` and `CPU_SET_END` have those two in them
+/// as well), so they are in the first of these. The hw-test program `exact-timing` starts from a
+/// fill of the screen, and only finds the console's figure when that fill has the right length.
+const FAST_BEGIN: u32 = 28;
+const FAST_FILL: u32 = 10;
+const FAST_COPY: u32 = 3;
+const FAST_END: u32 = 13;
+
 pub fn swi(cpu: &mut Cpu, bus: &mut Bus, n: u32) {
     bus.bios_latch = 0xE3A0_2004;
     if matches!(n, 0x04 | 0x05) && cpu.r[3] == WAITING {
@@ -831,8 +842,15 @@ fn cpu_fast_set(bus: &mut Bus, src: u32, dst: u32, ctl: u32) {
         return;
     }
     let (mut s, mut d) = (src, dst);
-    let mut words = [if fixed && blocks > 0 { bus.read32(s) } else { 0 }; 8];
-    bus.idle(16);
+    bus.idle(FAST_BEGIN);
+    let mut words = [0; 8];
+    if fixed {
+        // One word read, and copied into the other seven registers of the block.
+        words = [bus.read32(s); 8];
+        bus.idle(FAST_FILL);
+    } else {
+        bus.idle(FAST_COPY);
+    }
     for _ in 0..blocks {
         if !fixed {
             for (i, w) in words.iter_mut().enumerate() {
@@ -844,8 +862,10 @@ fn cpu_fast_set(bus: &mut Bus, src: u32, dst: u32, ctl: u32) {
             bus.write32_seq(d, *w, i > 0);
             d = d.wrapping_add(4);
         }
-        bus.idle(8);
+        // The loop around the block: compare, (load,) store, branch.
+        bus.bios_busy(if fixed { 5 } else { 7 });
     }
+    bus.idle(FAST_END + if fixed { 3 + 3 } else { 4 });
 }
 
 fn sin_cos(angle: u32) -> (i32, i32) {
