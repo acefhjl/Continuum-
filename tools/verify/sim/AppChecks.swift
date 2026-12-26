@@ -5,6 +5,7 @@
 // games the Linux half made and OUT the file the rows go to, both on the Mac (a simulator app can
 // read and write there); xcodebuild passes them on from TEST_RUNNER_FIXTURES and TEST_RUNNER_OUT.
 
+import AVFAudio
 import Combine
 import QuartzCore
 import XCTest
@@ -90,6 +91,12 @@ private final class Loop: NSObject {
     private(set) var frames = 0
     private(set) var steps = 0
 
+    /// The engine's clock moves by one of the game's frames a tick, whatever the screen does, so
+    /// that every frame is seen: a slow test machine otherwise has two run in one tick, and three
+    /// frames a game leaves empty look like one or two.
+    var frameByFrame = false
+    private var clock = 0.0
+
     init(_ engine: ContinuumEngine) { self.engine = engine }
 
     /// Runs until `body`, called after each tick, returns false.
@@ -106,7 +113,8 @@ private final class Loop: NSObject {
 
     @objc private func tick(_ link: CADisplayLink) {
         let start = CACurrentMediaTime()
-        let telemetry = engine.tick(nowMillis: link.timestamp * 1000)
+        clock = frameByFrame && clock > 0 ? clock + 1000 / 59.74 : link.timestamp * 1000
+        let telemetry = engine.tick(nowMillis: clock)
         let spent = (CACurrentMediaTime() - start) * 1000
         steps = Int(telemetry.steps)
         frames += steps
@@ -310,6 +318,7 @@ final class AppChecks: XCTestCase {
                     .trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
                 try open("homebrew/\(game)", on: "continuum_gb")
                 let loop = try await takeOver()
+                loop.frameByFrame = true
                 var blank: [Bool] = [], sound: [Float] = [], trouble: String?
                 await loop.run { loop in
                     // Start and A in turn, a few frames each, to get past the title.
@@ -317,6 +326,7 @@ final class AppChecks: XCTestCase {
                     if (20..<26).contains(loop.frames % 60) { buttons[loop.frames / 60 % 2 == 0 ? 9 : 1] = true }
                     self.engine.applyGamepadFrom(port: 0, source: .gamepad, buttons: buttons, axes: [0, 0, 0, 0])
                     sound += self.engine.drainAudio(maxFrames: 4096)
+                    if loop.steps > 1, loop.frames > loop.steps { trouble = "\(loop.steps) frames in one tick" }
                     if loop.steps > 0 {
                         do { blank.append(try self.picture(160, 144).blank) } catch { trouble = "\(error)" }
                     }
@@ -369,6 +379,9 @@ final class AppChecks: XCTestCase {
     private static let saveSizes: [String: UInt64] =
         ["sram": 0x8000, "flash64": 0x10000, "flash128": 0x20000, "eeprom": 0x2000]
 
+    /// The same minute before anything else, not a row of the table: a simulator that has just
+    /// started is still busy with itself, and its figures say how much that matters.
+    func test01Settling() async { await soak("0", steady: true) }
     func test04SteadySoundOn() async { await soak("4", steady: true) }
     func test06SteadySoundOff() async { await soak("6", steady: false) }
 
@@ -389,6 +402,9 @@ final class AppChecks: XCTestCase {
             // within half a second of one is put down to it; any other is the app's own.
             var stalls = 0, stalled = 0.0, unexplained = 0
             var last: (at: Double, asked: Int, gaps: Int)?
+            // Every ten seconds, for the log.
+            var tens: [String] = []
+            var ten = (at: start, ticks: 0, gaps: 0, stalls: 0, played: 0)
             await loop.run { loop in
                 audio.pump()
                 let now = CACurrentMediaTime()
@@ -405,6 +421,15 @@ final class AppChecks: XCTestCase {
                     if ring.underruns > last.gaps, now - stalled > 0.5 { unexplained += ring.underruns - last.gaps }
                 }
                 last = (now, asked, ring.underruns)
+                if ten.played == 0 { ten = (now, depth.count, ring.underruns, stalls, ring.renderedFrames) }
+                if now >= ten.at + 10 {
+                    let part = depth[ten.ticks...], pulled = stretch[ten.ticks...]
+                    tens.append(String(format: "%d gaps, %d stalls, queue %.0f ms, stretch %+.2f%%, %.2f s played",
+                                       ring.underruns - ten.gaps, stalls - ten.stalls, part.reduce(0, +) / Double(part.count),
+                                       pulled.reduce(0, +) / Double(pulled.count),
+                                       Double(ring.renderedFrames - ten.played) / audio.sampleRate))
+                    ten = (now, depth.count, ring.underruns, stalls, ring.renderedFrames)
+                }
                 stretch.append(self.engine.audioStretchPercent())
                 depth.append(Double(ring.bufferedFrames) / audio.sampleRate * 1000)
                 return now < start + 60
@@ -424,6 +449,7 @@ final class AppChecks: XCTestCase {
                 "queue_low_ms": depth.min()!, "queue_high_ms": depth.max()!, "rate": audio.sampleRate,
             ]
             print("@@SOAK \(metrics)")
+            print("@@SOAK io \(AVAudioSession.sharedInstance().ioBufferDuration * 1000) ms, tens: \(tens)")
             try need(played > 55, "only \(played) s of sound played: \(metrics)")
             try need(steady ? low < high && low >= -2 && high <= 2 : low == 0 && high == 0,
                      "the stretch was \(low) to \(high)%: \(metrics)")

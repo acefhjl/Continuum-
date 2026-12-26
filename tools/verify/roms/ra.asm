@@ -1,6 +1,7 @@
 ; Memory an achievement can watch. $C123 counts frames up to 60; $FF85 turns to $5A at frame 90.
 ; Built for the Color (-D COLOR), $D040 in work memory banks 2 to 7 turns to $10 + the bank, one
-; bank a frame from frame 100.
+; bank a frame from frame 100. Every 200 frames it all starts again from nothing: an achievement
+; only counts once it has been seen not to hold, and the app may get its list well after that.
 SECTION "start", ROM0[$100]
     nop
     jp Main
@@ -59,7 +60,7 @@ Loop:
     jr nz, Loop
     ld a, [$C000]           ; the frame, up to 200
     cp 200
-    jr z, .wait
+    jp z, Main
     inc a
     ld [$C000], a
     cp 61

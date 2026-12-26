@@ -271,6 +271,7 @@ int main(void) {
 
 #if defined(ROM_RA)
 // Memory an achievement can watch: $03000120 counts frames, $02000240 turns to $77 at frame 90.
+// Every 200 frames both start again from nothing, as in ra.asm.
 int main(void) {
     vu8 *iwram = (vu8 *)0x03006120, *ewram = (vu8 *)0x02031240;
     *iwram = 0; *ewram = 0;
@@ -280,6 +281,7 @@ int main(void) {
         vblank();
         if (f <= 60) *iwram = (u8)f;
         if (f == 90) *ewram = 0x77;
+        if (f == 200) { *iwram = 0; *ewram = 0; f = 0; }
         VRAM[f % (240 * 160)] = 0x7FFF;
     }
 }
