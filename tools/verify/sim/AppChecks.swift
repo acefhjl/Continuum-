@@ -44,17 +44,21 @@ struct Picture {
         width = Int(frame.width)
         height = Int(frame.height)
         let b = [UInt8](frame.rgba)
-        dots = (0..<width * height).map {
-            UInt32(b[$0 * 4]) << 16 | UInt32(b[$0 * 4 + 1]) << 8 | UInt32(b[$0 * 4 + 2])
-        }
+        dots = Self.dots(b, width * height, step: 4)
     }
 
     init(rgb file: URL, width: Int, height: Int) throws {
         let b = [UInt8](try Data(contentsOf: file))
         try need(b.count == width * height * 3, "\(file.lastPathComponent) is \(b.count) bytes")
         (self.width, self.height) = (width, height)
-        dots = (0..<width * height).map {
-            UInt32(b[$0 * 3]) << 16 | UInt32(b[$0 * 3 + 1]) << 8 | UInt32(b[$0 * 3 + 2])
+        dots = Self.dots(b, width * height, step: 3)
+    }
+
+    private static func dots(_ bytes: [UInt8], _ count: Int, step: Int) -> [UInt32] {
+        (0..<count).map { (i: Int) -> UInt32 in
+            let at = i * step
+            let red = UInt32(bytes[at]), green = UInt32(bytes[at + 1]), blue = UInt32(bytes[at + 2])
+            return red << 16 | green << 8 | blue
         }
     }
 
@@ -205,7 +209,7 @@ final class AppChecks: XCTestCase {
 
     // MARK: Helpers
 
-    private func check(_ row: String, _ name: String, _ body: () async throws -> [String: Any]) async {
+    private func check(_ row: String, _ name: String, _ body: @MainActor () async throws -> [String: Any]) async {
         let ready = await until(60) { EngineHost.shared?.engine.rendererSummary() != nil }
         var result: [String: Any] = ["row": row, "name": name]
         do {
@@ -225,7 +229,7 @@ final class AppChecks: XCTestCase {
         Rows.add(result)
     }
 
-    private func until(_ seconds: Double, _ done: () -> Bool) async -> Bool {
+    private func until(_ seconds: Double, _ done: @MainActor () -> Bool) async -> Bool {
         let end = CACurrentMediaTime() + seconds
         while CACurrentMediaTime() < end {
             if done() { return true }
@@ -328,7 +332,7 @@ final class AppChecks: XCTestCase {
         await check("3", "GBA saves, through the app's own save files") {
             var saves: [[String: Any]] = []
             for kind in ["sram", "flash64", "flash128", "eeprom"] {
-                func now() throws -> Data {
+                @MainActor func now() throws -> Data {
                     try engine.readMemory(region: .saveRam, offset: 0, length: Self.saveSizes[kind]!)
                 }
                 let entry = try open("roms/save_\(kind).gba", on: "continuum_gb")
@@ -413,10 +417,10 @@ final class AppChecks: XCTestCase {
             for game in ["ra.gb", "ra.gbc", "ra_gba.gba"] {
                 let data = try Data(contentsOf: fixtures.appendingPathComponent("roms/\(game).json"))
                 let answers = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
-                Server.lock.lock()
-                Server.answers = answers
-                Server.asked = []
-                Server.lock.unlock()
+                Server.lock.withLock {
+                    Server.answers = answers
+                    Server.asked = []
+                }
                 if store.username == nil {
                     store.login(username: "verify", password: "verify")
                     let inside = await until(20) { store.username != nil }
@@ -452,7 +456,7 @@ final class AppChecks: XCTestCase {
             try option("continuum_gb", "cboy_printer", "on")
             defer { try? option("continuum_gb", "cboy_printer", "off") }
             try open("roms/printer.gb", on: "continuum_gb")
-            func files() -> [URL] {
+            @MainActor func files() -> [URL] {
                 ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
                     .filter { $0.pathExtension == "png" }
             }
@@ -529,7 +533,7 @@ final class AppChecks: XCTestCase {
         await check("18", "Pokemon Mini save across Restart") {
             // What the test game writes: one byte while it plays, one only as the console goes off.
             let bytes: [(Int, UInt8)] = [(0x0456, 0xA7), (0x0123, 0x5A)]
-            func save() throws -> Data { try engine.readMemory(region: .saveRam, offset: 0, length: 0x2000) }
+            @MainActor func save() throws -> Data { try engine.readMemory(region: .saveRam, offset: 0, length: 0x2000) }
             let entry = try open("roms/eeprom.min", on: "continuum_mini")
             try await play(240)
             try need([UInt8](try save())[bytes[0].0] == bytes[0].1, "the game saved nothing")
@@ -586,10 +590,10 @@ final class AppChecks: XCTestCase {
         await check("20", "GameCube rumble stops when the game closes") {
             // `RumblePlayer` is what turns the engine's rumble into haptics. The simulator has no
             // motors, so what is read is whether the player is playing, not a motor.
-            func playing() -> Bool {
+            @MainActor func playing() -> Bool {
                 Mirror(reflecting: RumblePlayer.shared).children.first { $0.label == "lastActive" }?.value as? Bool ?? false
             }
-            func asked() -> String {
+            @MainActor func asked() -> String {
                 let phone = Mirror(reflecting: RumblePlayer.shared).children.first { $0.label == "phone" }!.value
                 let said = Mirror(reflecting: phone).children.first { $0.label == "lastFailure" }?.value
                 return "\(said ?? "?")"

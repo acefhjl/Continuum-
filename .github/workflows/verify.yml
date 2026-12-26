@@ -90,7 +90,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: ["261", "now"]
+        build: ["now", "261"]
     env:
       OUT: ${{ github.workspace }}/out
     steps:
