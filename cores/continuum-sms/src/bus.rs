@@ -218,6 +218,9 @@ pub struct Bus {
     /// CPU cycles into the line at the start of the instruction now running (`Sms::run_line`).
     #[serde(skip)]
     pub line_cycle: u32,
+    /// Where that instruction is.
+    #[serde(skip)]
+    pub pc: u16,
     /// The H counter as port $7F reads it: latched when a TH pin goes from 0 to 1.
     #[serde(default)]
     pub hcount: u8,
@@ -232,9 +235,9 @@ pub struct Bus {
     pub cheats: Cheats,
 }
 
-/// How far into an IN or OUT instruction its port access comes, in CPU cycles: the end of its
-/// I/O cycle (T-state 11 of IN A,(n)). FluBBa's VDP test agrees: "Frame IRQ HCount" passes at
-/// 11 and at no other value from 8 to 11.
+/// How far into IN A,(n) and OUT (n),A the port access comes, in CPU cycles: the end of their I/O
+/// cycle. FluBBa's VDP test agrees: "Frame IRQ HCount" passes at 11 and at no other value from 8
+/// to 11. The other instructions' are a little later (`Bus::io_cycle`).
 const IO_OFFSET: u32 = 11;
 
 fn yes() -> bool {
@@ -285,6 +288,7 @@ impl Bus {
             io_ctrl: 0xFF,
             gg: false,
             line_cycle: 0,
+            pc: 0,
             hcount: 0,
             sg: false,
             gg_start: false,
@@ -328,11 +332,52 @@ impl Bus {
         self.sound_to = to;
     }
 
+    /// What the processor reads at `addr`: reading changes nothing on these consoles.
+    fn peek(&self, addr: u16) -> u8 {
+        if self.sc3000 && addr >= 0x8000 && !(addr < 0xC000 && self.rom.len() > 0x8000) {
+            // 2 KiB of work RAM at $C000, and the cartridge's 16 KiB at $8000 (kept with the save),
+            // which is the cartridge answering, so a Game Genie code sees it.
+            if addr >= 0xC000 {
+                return self.ram[usize::from(addr & 0x7FF)];
+            }
+            let v = self.cart_ram[usize::from(addr & 0x3FFF)];
+            return if self.cheats.genie.is_empty() { v } else { self.cheats.read(addr, v) };
+        }
+        if self.sg && addr >= 0xC000 {
+            return self.ram[usize::from(addr & self.sg_ram_mask())];
+        }
+        if addr >= 0xC000 {
+            if self.cart_ram_high() {
+                return self.cart_ram[usize::from(addr & 0x3FFF)];
+            }
+            if self.mem_ctrl & 0x10 != 0 {
+                return 0xFF;
+            }
+            return self.ram[usize::from(addr & 0x1FFF)];
+        }
+        self.cart_read(addr)
+    }
+
+    /// The cycle of the line at which the instruction now running reaches its port.
+    fn io_cycle(&self) -> u32 {
+        let at = |n: u16| self.peek(self.pc.wrapping_add(n));
+        self.line_cycle + match at(0) {
+            // IN r,(C) and OUT (C),r; INI and the like, which then write to memory; OUTI and the
+            // like, which read it first.
+            0xED => match at(1) {
+                0xA2 | 0xAA | 0xB2 | 0xBA => 13,
+                0xA3 | 0xAB | 0xB3 | 0xBB => 16,
+                _ => 12,
+            },
+            _ => IO_OFFSET,
+        }
+    }
+
     /// Port $DD: the second pad's buttons, then the two TH pins. An export console reads back
     /// what port $3F drives on a TH pin set to output, which is how games tell it from a
     /// Japanese one, whose pins read as their input level (SMS Power, "Region detection").
     pub fn now(&self) -> u64 {
-        self.clock + u64::from(self.line_cycle + IO_OFFSET)
+        self.clock + u64::from(self.io_cycle())
     }
 
     /// What the console drives on port `p`'s TH pin, when it does: an export Master System with
@@ -367,8 +412,8 @@ impl Bus {
         if line >= i32::from(self.vdp.height()) || (line - ay).abs() > peripherals::PHASER_LINES {
             return false;
         }
-        self.vdp.draw_up_to(self.line_cycle + IO_OFFSET);
-        let h = self.vdp.h_counter(self.line_cycle + IO_OFFSET);
+        self.vdp.draw_up_to(self.io_cycle());
+        let h = self.vdp.h_counter(self.io_cycle());
         let beam = 2 * i32::from(h);
         if h > 0x93 || beam < ax || beam > ax + peripherals::PHASER_WIDTH {
             return false;
@@ -638,28 +683,7 @@ impl Bus {
 
 impl z80::Bus for Bus {
     fn read(&mut self, addr: u16) -> u8 {
-        if self.sc3000 && addr >= 0x8000 && !(addr < 0xC000 && self.rom.len() > 0x8000) {
-            // 2 KiB of work RAM at $C000, and the cartridge's 16 KiB at $8000 (kept with the save),
-            // which is the cartridge answering, so a Game Genie code sees it.
-            if addr >= 0xC000 {
-                return self.ram[usize::from(addr & 0x7FF)];
-            }
-            let v = self.cart_ram[usize::from(addr & 0x3FFF)];
-            return if self.cheats.genie.is_empty() { v } else { self.cheats.read(addr, v) };
-        }
-        if self.sg && addr >= 0xC000 {
-            return self.ram[usize::from(addr & self.sg_ram_mask())];
-        }
-        if addr >= 0xC000 {
-            if self.cart_ram_high() {
-                return self.cart_ram[usize::from(addr & 0x3FFF)];
-            }
-            if self.mem_ctrl & 0x10 != 0 {
-                return 0xFF;
-            }
-            return self.ram[usize::from(addr & 0x1FFF)];
-        }
-        self.cart_read(addr)
+        self.peek(addr)
     }
 
     fn write(&mut self, addr: u16, v: u8) {
@@ -839,15 +863,19 @@ impl z80::Bus for Bus {
             0x40 => {
                 // The read comes partway through the instruction, and can already be in the
                 // next line.
-                if self.line_cycle + IO_OFFSET >= crate::vdp::LINE_CYCLES {
+                if self.io_cycle() >= crate::vdp::LINE_CYCLES {
                     self.vdp.v_counter_of((self.vdp.line + 1) % self.vdp.lines())
                 } else {
                     self.vdp.v_counter()
                 }
             }
             0x41 => self.hcount,
-            0x80 => self.vdp.read_data(),
-            0x81 => self.vdp.read_status_at(self.line_cycle + IO_OFFSET),
+            0x80 => {
+                let at = self.io_cycle();
+                self.vdp.draw_up_to(at);
+                self.vdp.read_data_at(at)
+            }
+            0x81 => self.vdp.read_status_at(self.io_cycle()),
             0xC0 => self.port_dc(),
             _ => self.port_dd(),
         }
@@ -870,7 +898,7 @@ impl z80::Bus for Bus {
             _ => {}
         }
         if self.has_fm && (0xF0..=0xF2).contains(&p) {
-            self.sound_up_to(self.line_cycle + IO_OFFSET);
+            self.sound_up_to(self.io_cycle());
             match p {
                 0xF0 => self.fm.write_addr(v),
                 0xF1 => self.fm.write_data(v),
@@ -886,7 +914,7 @@ impl z80::Bus for Bus {
         }
         if self.gg && p < 7 {
             if p == 6 {
-                self.sound_up_to(self.line_cycle + IO_OFFSET);
+                self.sound_up_to(self.io_cycle());
                 self.psg.stereo = v;
             } else if (1..=5).contains(&p) {
                 let now = self.now();
@@ -915,7 +943,7 @@ impl z80::Bus for Bus {
                 let (a0, b0) = th(self.io_ctrl);
                 let (a1, b1) = th(v);
                 if (!a0 && a1) || (!b0 && b1) {
-                    self.hcount = self.vdp.h_counter(self.line_cycle + IO_OFFSET);
+                    self.hcount = self.vdp.h_counter(self.io_cycle());
                 }
                 self.io_ctrl = v;
                 // A Sports Pad steps through its nibbles as the console drives TH.
@@ -927,16 +955,18 @@ impl z80::Bus for Bus {
                 }
             }
             0x40 | 0x41 => {
-                self.sound_up_to(self.line_cycle + IO_OFFSET);
+                self.sound_up_to(self.io_cycle());
                 self.psg.write(v);
             }
             0x80 => {
-                self.vdp.draw_up_to(self.line_cycle + IO_OFFSET);
-                self.vdp.write_data(v);
+                let at = self.io_cycle();
+                self.vdp.draw_up_to(at);
+                self.vdp.write_data_at(v, at);
             }
             0x81 => {
-                self.vdp.draw_up_to(self.line_cycle + IO_OFFSET);
-                self.vdp.write_control(v);
+                let at = self.io_cycle();
+                self.vdp.draw_up_to(at);
+                self.vdp.write_control_at(v, at);
             }
             _ => {}
         }

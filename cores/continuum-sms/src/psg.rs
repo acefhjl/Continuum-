@@ -4,8 +4,11 @@
 //! Each channel counts down at the CPU clock divided by 16 and flips its output when it reaches
 //! zero; the noise channel shifts a 16-bit register, fed back from bits 0 and 3 for white noise
 //! (Sega's taps) or from bit 0 alone for periodic noise, at one of three fixed rates or the third
-//! tone's. The SG-1000's own chip has a shorter register (`Psg::ti`). Volumes are 4-bit attenuations in 2 dB steps, 15 being silence. The Game Gear can send
-//! each channel left, right or both (port $06). From SMS Power's "SN76489" page by Maxim.
+//! tone's. The SG-1000's own chip has a shorter register, and a lowest note where Sega's has none
+//! (`Psg::ti`). Volumes are 4-bit attenuations in 2 dB steps, 15 being silence. A channel is either
+//! at its volume or at nothing, and the console's output lets no steady level through, which is
+//! how a held channel's volume can play speech. The Game Gear can send each channel left, right or
+//! both (port $06). From SMS Power's "SN76489" page by Maxim and the notes in MAME's sn76496.cpp.
 
 use serde::{Deserialize, Serialize};
 
@@ -17,6 +20,9 @@ fn level(att: u8) -> f32 {
         10f32.powf(-0.1 * f32::from(att))
     }
 }
+
+/// What the console's output takes for a steady level, Hz: below anything the chip can play.
+const STEADY_BELOW: f32 = 10.0;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Psg {
@@ -38,6 +44,9 @@ pub struct Psg {
     /// the state (sms.rs).
     #[serde(skip)]
     pub part: (f32, f32, u32),
+    /// The steady level of each side, which is taken off. Saved like `part`.
+    #[serde(skip)]
+    pub steady: (f32, f32),
     /// Each channel's volume and the whole chip's, percent (settings; not saved).
     #[serde(skip, default = "full")]
     pub chan_vol: [u8; 4],
@@ -47,7 +56,8 @@ pub struct Psg {
     #[serde(default)]
     pub muted: bool,
     /// An SG-1000's or SC-3000's chip, Texas Instruments' own SN76489AN: its noise register is 15
-    /// bits long and feeds back bits 0 and 1. Goes with the console, so not saved (sms.rs).
+    /// bits long and feeds back bits 0 and 1, and a tone's period of 0 is 1,024, the lowest note
+    /// there is. Goes with the console, so not saved (sms.rs).
     #[serde(skip)]
     ti: bool,
 }
@@ -62,7 +72,7 @@ fn hundred() -> u8 {
 
 impl Default for Psg {
     fn default() -> Psg {
-        Psg { tone: [0; 4], att: [15; 4], counter: [0; 4], out: [true; 4], lfsr: 0x8000, latched: 0, stereo: 0xFF, frac: 0.0, carry: 0.0, part: (0.0, 0.0, 0), chan_vol: [100; 4], volume: 100, muted: false, ti: false }
+        Psg { tone: [0; 4], att: [15; 4], counter: [0; 4], out: [true; 4], lfsr: 0x8000, latched: 0, stereo: 0xFF, frac: 0.0, carry: 0.0, part: (0.0, 0.0, 0), steady: (0.0, 0.0), chan_vol: [100; 4], volume: 100, muted: false, ti: false }
     }
 }
 
@@ -119,9 +129,9 @@ impl Psg {
                 self.counter[ch] -= 1;
             }
             if self.counter[ch] == 0 {
-                self.counter[ch] = self.tone[ch];
-                // A period of 0 or 1 holds the output high: games use it to play samples.
-                self.out[ch] = if self.tone[ch] <= 1 { true } else { !self.out[ch] };
+                self.counter[ch] = if self.ti && self.tone[ch] == 0 { 0x400 } else { self.tone[ch] };
+                // On Sega's a period of 0 or 1 holds the output high: games use it to play samples.
+                self.out[ch] = if self.tone[ch] <= 1 && !self.ti { true } else { !self.out[ch] };
                 if ch == 2 && self.tone[3] & 3 == 3 {
                     self.noise_edge();
                 }
@@ -152,8 +162,7 @@ impl Psg {
 
     fn channel(&self, ch: usize) -> f32 {
         let high = if ch == 3 { self.lfsr & 1 != 0 } else { self.out[ch] };
-        let v = level(self.att[ch]) * f32::from(self.chan_vol[ch]) / 100.0;
-        if high { v } else { -v }
+        if high { 2.0 * level(self.att[ch]) * f32::from(self.chan_vol[ch]) / 100.0 } else { 0.0 }
     }
 
     /// Runs `cpu_cycles` of the chip and appends the stereo samples they make at `rate`, for a
@@ -161,6 +170,8 @@ impl Psg {
     pub fn run(&mut self, cpu_cycles: u32, cpu_hz: f64, rate: u32, out: &mut Vec<i16>) {
         // How much of a sample one of the chip's steps covers.
         let step = f64::from(rate) * 16.0 / cpu_hz;
+        // How much of a new level counts as steady after one sample.
+        let settle = std::f32::consts::TAU * STEADY_BELOW / rate as f32;
         self.frac += f64::from(cpu_cycles) / 16.0;
         while self.frac >= 1.0 {
             self.frac -= 1.0;
@@ -182,8 +193,10 @@ impl Psg {
                 self.carry -= 1.0;
                 let (l, r, n) = std::mem::take(&mut self.part);
                 let k = if self.muted { 0.0 } else { 8191.0 / n as f32 * f32::from(self.volume) / 100.0 };
-                out.push((l * k) as i16);
-                out.push((r * k) as i16);
+                for (x, steady) in [(l * k, &mut self.steady.0), (r * k, &mut self.steady.1)] {
+                    *steady += (x - *steady) * settle;
+                    out.push((x - *steady) as i16);
+                }
             }
         }
     }
@@ -211,6 +224,47 @@ mod tests {
         p.write(0x90);
         let hz = crossings(&mut p);
         assert!((438..=442).contains(&hz), "{hz}");
+    }
+
+    #[test]
+    fn a_period_of_nothing_is_an_sg_1000s_lowest_note_and_holds_segas_chip() {
+        let lowest = |ti: bool, low: u8| {
+            let mut p = Psg::default();
+            if ti {
+                p.set_ti();
+            }
+            p.write(0x80 | low);
+            p.write(0x00);
+            p.write(0x90);
+            crossings(&mut p)
+        };
+        // 3579545 / (32 * 1024) = 109 Hz.
+        assert!((108..=110).contains(&lowest(true, 0)), "{}", lowest(true, 0));
+        assert_eq!((lowest(false, 0), lowest(false, 1)), (0, 0));
+    }
+
+    #[test]
+    fn a_held_channel_plays_what_is_done_with_its_volume_as_loud_as_a_tone() {
+        let mut p = Psg::default();
+        p.write(0x81);
+        p.write(0x00); // period 1: held
+        let mut out = Vec::new();
+        // Full volume and none in turn, about 500 times a second, as speech is played.
+        for i in 0..400 {
+            p.write(0x90 | if i % 2 == 0 { 0 } else { 15 });
+            p.run(3580, NTSC, 48_000, &mut out);
+        }
+        let span = |s: &[i16]| i32::from(*s.iter().max().unwrap()) - i32::from(*s.iter().min().unwrap());
+        let speech = span(&out[out.len() - 9600..]);
+        let mut p = Psg::default();
+        p.write(0x80);
+        p.write(0x0E);
+        p.write(0x90);
+        let mut out = Vec::new();
+        p.run(NTSC as u32, NTSC, 48_000, &mut out);
+        let tone = span(&out[out.len() - 9600..]);
+        assert!((speech - tone).abs() * 20 < tone, "{speech} {tone}");
+        assert!((15_000..18_000).contains(&tone), "a channel is a quarter of the whole range: {tone}");
     }
 
     #[test]

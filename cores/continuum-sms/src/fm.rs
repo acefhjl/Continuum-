@@ -450,7 +450,7 @@ impl Fm {
                 }
                 let bend = if p[o] & 0x40 != 0 { PM[(fnum >> 6) as usize][vibrato] } else { 0 };
                 let pitch = (2 * fnum as i32 + bend) as u32;
-                op.phase = op.phase.wrapping_add((pitch << block >> 1) * MUL2[usize::from(p[o] & 15)] >> 1);
+                op.phase = op.phase.wrapping_add((((pitch << block) >> 1) * MUL2[usize::from(p[o] & 15)]) >> 1);
                 if o == 0 && !alone {
                     op.out = [op.out[1], v];
                     modulation = (v & 0x1FF) << 1;

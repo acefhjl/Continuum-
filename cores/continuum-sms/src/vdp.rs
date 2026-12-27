@@ -52,6 +52,19 @@ pub const TMS_RGB: [u32; 16] = [
 /// and uses these fixed ones, so SG-1000 games look different on it (SMS Power, "Palette").
 const SMS_TMS: [u8; 16] = [0x00, 0x00, 0x08, 0x0C, 0x10, 0x30, 0x01, 0x3C, 0x02, 0x03, 0x05, 0x0F, 0x04, 0x33, 0x15, 0x3F];
 
+/// How bright each of the four steps of red, green and blue comes out: evenly apart, or as
+/// measured. TmEE's voltages at a Master System II's and a first Master System's picture chip
+/// (SpritesMind, "SMS and SMS mode output levels"), the brightest taken as full; the first model's
+/// darkest blue comes out about 22% higher (bfbiii and furrtek, SMS Power, "Nonlinear blue").
+pub type Levels = [[u8; 4]; 3];
+pub const EVEN: Levels = [[0, 85, 170, 255]; 3];
+const MEASURED: Levels = [[0, 89, 174, 255]; 3];
+const MEASURED_FIRST: Levels = [[0, 90, 173, 255], [0, 90, 173, 255], [0, 110, 173, 255]];
+
+fn even() -> Levels {
+    EVEN
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Vdp {
     pub vram: Vec<u8>,
@@ -96,6 +109,9 @@ pub struct Vdp {
     /// own (a setting; Auto has them on a Master System, as the real one).
     #[serde(skip)]
     pub sms_tms_colours: bool,
+    /// A Master System's colours (a setting; not saved).
+    #[serde(skip, default = "even")]
+    pub levels: Levels,
     /// A Game Gear in the TMS9918 modes: each colour number is a colour memory entry, which the
     /// game has to set itself (black otherwise), as on the real one (SMS Power, "Palette").
     #[serde(skip)]
@@ -128,7 +144,42 @@ pub struct Vdp {
     /// end of a frame, so not in a save state.
     #[serde(skip)]
     beam: Option<Box<Beam>>,
+    /// The game's writes and reads wait for the chip to have a moment for them, as on the console
+    /// (`Request`; a setting).
+    #[serde(skip)]
+    pub slots: bool,
+    /// The one waiting. Saved after the rest of the state (sms.rs).
+    #[serde(skip)]
+    pub waiting: Option<Request>,
 }
+
+/// Something the game asked of the picture memory while the chip was busy drawing. The chip has
+/// room for one: another that comes before its turn takes its place (`Vdp::ask`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Request {
+    /// The byte to write, or none for a read.
+    write: Option<u8>,
+    /// Into colour memory.
+    colour: bool,
+    addr: u16,
+    /// The cycle of the line now running in which it is done.
+    due: u32,
+}
+
+/// When the chip has a moment for the game while it draws a line: 171 steps of two pixels, given
+/// here in half pixels from the first of the picture. One in each four columns of tiles (their
+/// names, patterns and the sprites' heights take the other fifteen), and a few in the border.
+/// Mode 4's are from Nemesis's logic analyser on a Mega Drive in that mode (SMS Power, "Genesis
+/// Mode 4 VRAM Timing"); the TMS9918's graphics modes' from openMSX's measurements.
+const SLOTS_MODE4: [i32; 20] = [-64, -60, -20, 44, 108, 172, 236, 300, 364, 428, 488, 492, 496, 500, 552, 556, 560, 564, 568, 620];
+const SLOTS_TMS: [i32; 20] = [-71, -67, -63, -59, -19, 45, 109, 173, 237, 301, 365, 429, 489, 493, 553, 557, 561, 565, 569, 613];
+/// How long before its turn the chip needs to have been asked, in the same half pixels: seven
+/// pixels. With 32 pixels between turns that makes 26 cycles always enough and 25 not, as measured
+/// on a Master System II (SMS Power, "VDP Timing Constraints").
+const SLOT_NOTICE: i32 = 14;
+/// The chip is asked three cycles before the end of the processor's I/O cycle, which is what is
+/// timed here, so its turns come this much later by the same clock.
+const SLOT_LATE: i32 = 9;
 
 /// A line part-way through being drawn: what the chip takes at its start, and how far it is.
 #[derive(Clone)]
@@ -169,6 +220,7 @@ impl Default for Vdp {
             gg: false,
             gg_full: false,
             sms_tms_colours: false,
+            levels: EVEN,
             tms_from_cram: false,
             sms1: false,
             borders: 0,
@@ -179,6 +231,8 @@ impl Default for Vdp {
             vscroll: 0,
             frame: vec![0; WIDTH * 240],
             beam: None,
+            slots: false,
+            waiting: None,
         }
     }
 }
@@ -274,7 +328,70 @@ impl Vdp {
         }
     }
 
+    /// Whether the chip is drawing, and in a mode that leaves the game only so many moments. With
+    /// the screen off, above and below the picture, and in the other two modes there is always one
+    /// before the processor can ask again.
+    fn busy(&self) -> bool {
+        self.slots && self.line < self.height() && self.regs[1] & 0x40 != 0 && (!self.tms && self.regs[0] & 4 != 0 || self.regs[1] & 0x18 == 0)
+    }
+
+    /// The game asks for picture or colour memory at `cycle` of the line. A write that comes
+    /// while another is still waiting puts its byte in that one's place and is itself lost, though
+    /// the address has moved on for both (measured on a TMS9928A by openMSX's authors; Charles
+    /// MacDonald says the same of the address on a Master System).
+    fn ask(&mut self, write: Option<u8>, colour: bool, cycle: u32) {
+        let addr = self.addr;
+        self.addr = (self.addr + 1) & 0x3FFF;
+        if !self.busy() || colour && self.gg {
+            if let Some(r) = self.waiting.take_if(|_| !colour) {
+                self.serve(r);
+            }
+            self.serve(Request { write, colour, addr, due: cycle });
+            return;
+        }
+        if let Some(w) = self.waiting.as_mut() {
+            if write.is_some() && w.write.is_some() {
+                w.write = write;
+                return;
+            }
+        }
+        // Three half pixels a cycle.
+        let from = (cycle as i32 - FIRST_PIXEL as i32) * 3 - SLOT_LATE + SLOT_NOTICE;
+        let slots = if !self.tms && self.regs[0] & 4 != 0 { &SLOTS_MODE4 } else { &SLOTS_TMS };
+        // The first of the next line comes 684 half pixels after this one's.
+        let slot = slots.iter().chain(&[slots[0] + 684, slots[1] + 684, slots[2] + 684]).find(|s| **s >= from).copied().unwrap_or(from);
+        let due = ((slot + SLOT_LATE + FIRST_PIXEL as i32 * 3).max(0) as u32).div_ceil(3);
+        self.waiting = Some(Request { write, colour, addr, due });
+    }
+
+    fn serve(&mut self, r: Request) {
+        let at = usize::from(r.addr);
+        match r.write {
+            None => self.buffer = self.vram[at],
+            Some(v) if !r.colour => self.vram[at] = v,
+            Some(v) if self.gg => {
+                // The even byte waits; the odd one writes the pair.
+                let a = at & 0x3F;
+                if a & 1 == 0 {
+                    self.cram_latch = v;
+                } else {
+                    self.cram[a - 1] = self.cram_latch;
+                    self.cram[a] = v & 0x0F;
+                }
+            }
+            Some(v) => {
+                let n = self.cram.len();
+                self.cram[at % n] = v;
+            }
+        }
+    }
+
     pub fn write_control(&mut self, v: u8) {
+        self.write_control_at(v, 0);
+    }
+
+    /// The control port written `cycle` cycles into the line.
+    pub fn write_control_at(&mut self, v: u8, cycle: u32) {
         if !self.latch {
             self.first = v;
             self.addr = (self.addr & 0x3F00) | u16::from(v);
@@ -285,11 +402,8 @@ impl Vdp {
         self.addr = u16::from(v & 0x3F) << 8 | u16::from(self.first);
         self.code = v >> 6;
         match self.code {
-            0 => {
-                // A read: the first byte is fetched straight away.
-                self.buffer = self.vram[usize::from(self.addr)];
-                self.addr = (self.addr + 1) & 0x3FFF;
-            }
+            // A read: the first byte is fetched straight away.
+            0 => self.ask(None, false, cycle),
             2 => {
                 let r = usize::from(v & 0x0F);
                 self.regs[r] = self.first;
@@ -299,32 +413,27 @@ impl Vdp {
     }
 
     pub fn write_data(&mut self, v: u8) {
+        self.write_data_at(v, 0);
+    }
+
+    /// The data port written `cycle` cycles into the line.
+    pub fn write_data_at(&mut self, v: u8, cycle: u32) {
         self.latch = false;
-        if self.code == 3 && self.gg {
-            // The even byte waits; the odd one writes the pair.
-            let a = usize::from(self.addr) & 0x3F;
-            if a & 1 == 0 {
-                self.cram_latch = v;
-            } else {
-                self.cram[a - 1] = self.cram_latch;
-                self.cram[a] = v & 0x0F;
-            }
-        } else if self.code == 3 {
-            let n = self.cram.len();
-            self.cram[usize::from(self.addr) % n] = v;
-        } else {
-            self.vram[usize::from(self.addr)] = v;
-        }
+        self.ask(Some(v), self.code == 3, cycle);
         // Writing the data port also leaves the byte in the read buffer.
         self.buffer = v;
-        self.addr = (self.addr + 1) & 0x3FFF;
     }
 
     pub fn read_data(&mut self) -> u8 {
+        self.read_data_at(0)
+    }
+
+    /// The data port read `cycle` cycles into the line: the byte fetched last, and the next asked
+    /// for.
+    pub fn read_data_at(&mut self, cycle: u32) -> u8 {
         self.latch = false;
         let v = self.buffer;
-        self.buffer = self.vram[usize::from(self.addr)];
-        self.addr = (self.addr + 1) & 0x3FFF;
+        self.ask(None, false, cycle);
         v
     }
 
@@ -420,6 +529,9 @@ impl Vdp {
     /// line after the last of the picture.
     pub fn start_line(&mut self, line: u16) {
         self.draw_up_to(LINE_CYCLES);
+        if let Some(r) = self.waiting.as_mut() {
+            r.due -= LINE_CYCLES;
+        }
         self.line = line;
         let h = self.height();
         if line <= h {
@@ -473,9 +585,7 @@ impl Vdp {
         if self.tms_from_cram {
             self.colour(i)
         } else if self.sms_tms_colours {
-            let level = |v: u8| u32::from(v & 3) * 85;
-            let c = SMS_TMS[i];
-            level(c) << 16 | level(c >> 2) << 8 | level(c >> 4)
+            self.six_bits(SMS_TMS[i])
         } else {
             TMS_RGB[i]
         }
@@ -498,6 +608,21 @@ impl Vdp {
     /// Dots of border left and right of the picture.
     pub const SIDE_BORDERS: (usize, usize) = (13, 15);
 
+    /// The colours as this model of Master System puts them out, or evenly spaced.
+    pub fn set_measured_colours(&mut self, on: bool) {
+        self.levels = match (on, self.sms1) {
+            (false, _) => EVEN,
+            (true, false) => MEASURED,
+            (true, true) => MEASURED_FIRST,
+        };
+    }
+
+    /// Six bits of colour, two each of blue, green and red, as they show.
+    fn six_bits(&self, c: u8) -> u32 {
+        let level = |gun: usize| u32::from(self.levels[gun][usize::from(c >> (2 * gun) & 3)]);
+        level(0) << 16 | level(1) << 8 | level(2)
+    }
+
     /// A colour from colour memory: the Master System's six bits, two each of blue, green and red.
     fn colour(&self, index: usize) -> u32 {
         if self.gg {
@@ -506,9 +631,7 @@ impl Vdp {
             let level = |v: u8| u32::from(v & 15) * 17;
             return level(lo) << 16 | level(lo >> 4) << 8 | level(hi);
         }
-        let c = self.cram[index & 31];
-        let level = |v: u8| u32::from(v & 3) * 85;
-        level(c) << 16 | level(c >> 2) << 8 | level(c >> 4)
+        self.six_bits(self.cram[index & 31])
     }
 
     /// Starts a line of the picture. The Master System's own mode (mode 4) is drawn as the beam
@@ -525,8 +648,18 @@ impl Vdp {
     }
 
     /// Draws the line now running as far as the beam has come `cycle` cycles into it. Called
-    /// before anything a game can change mid-line changes.
+    /// before anything a game can change mid-line changes. What the game has asked of the memory
+    /// is done on the way there, in its turn.
     pub fn draw_up_to(&mut self, cycle: u32) {
+        if let Some(r) = self.waiting.filter(|r| r.due <= cycle) {
+            self.draw_to(r.due);
+            self.waiting = None;
+            self.serve(r);
+        }
+        self.draw_to(cycle);
+    }
+
+    fn draw_to(&mut self, cycle: u32) {
         let Some(mut beam) = self.beam.take() else { return };
         let to = if cycle >= LINE_CYCLES { WIDTH } else { (cycle.saturating_sub(FIRST_PIXEL) as usize * 3 / 2).min(WIDTH) };
         if to > beam.x {
@@ -753,9 +886,7 @@ impl Vdp {
             row[x] = if self.tms_from_cram {
                 self.colour(i)
             } else if self.sms_tms_colours {
-                let level = |v: u8| u32::from(v & 3) * 85;
-                let c = SMS_TMS[i];
-                level(c) << 16 | level(c >> 2) << 8 | level(c >> 4)
+                self.six_bits(SMS_TMS[i])
             } else {
                 TMS_RGB[i]
             };
@@ -901,6 +1032,66 @@ mod tests {
         v.draw_up_to(LINE_CYCLES);
     }
 
+    /// Two bytes, $11 and $22, written `gap` cycles apart from cycle `at` of a line on.
+    fn two_writes(mut v: Vdp, colour: bool, at: u32, gap: u32) -> Vdp {
+        v.slots = true;
+        v.start_line(50);
+        v.code = if colour { 3 } else { 1 };
+        v.addr = 0x1000;
+        for (t, b) in [(at, 0x11), (at + gap, 0x22)] {
+            v.draw_up_to(t);
+            v.write_data_at(b, t);
+        }
+        v.start_line(51);
+        v.start_line(52);
+        assert_eq!(v.addr, 0x1002, "the address moves on for both, whatever becomes of them");
+        v
+    }
+
+    #[test]
+    fn while_the_picture_is_drawn_writes_need_26_cycles_between_them() {
+        let both = |v: &Vdp| v.vram[0x1000..0x1002] == [0x11, 0x22];
+        let sg = || Vdp { tms: true, regs: [0x02, 0x40, 0x0E, 0xFF, 0x03, 0x76, 0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0], ..Vdp::default() };
+        for make in [dotted as fn() -> Vdp, sg] {
+            let fine = |gap: u32| (0..190).filter(|at| both(&two_writes(make(), false, *at, gap))).count();
+            assert_eq!(fine(26), 190);
+            assert!((1..190).contains(&fine(25)), "a cycle less is not always enough: {}", fine(25));
+            assert!(fine(16) < 120, "OUTI after OUTI loses many: {}", fine(16));
+            // The late byte goes where the first should have, and its own place is left as it was.
+            let v = (0..190).map(|at| two_writes(make(), false, at, 11)).find(|v| !both(v)).unwrap();
+            assert_eq!(v.vram[0x1000..0x1002], [0x22, 0x00]);
+            // With the screen off nothing is lost.
+            let off = || { let mut v = make(); v.regs[1] &= !0x40; v };
+            assert!((0..190).all(|at| both(&two_writes(off(), false, at, 11))));
+        }
+    }
+
+    #[test]
+    fn colours_wait_their_turn_too_except_on_a_game_gear() {
+        let lost = |make: &dyn Fn() -> Vdp| (0..190).filter(|at| {
+            let v = two_writes(make(), true, *at, 11);
+            if v.gg { v.cram[..2] != [0x11, 0x02] } else { v.cram[..2] != [0x11, 0x22] }
+        }).count();
+        assert!(lost(&dotted) > 0);
+        assert_eq!(lost(&|| { let mut v = dotted(); v.set_game_gear(); v }), 0);
+    }
+
+    #[test]
+    fn a_byte_read_too_soon_after_its_address_is_the_one_before() {
+        let read = |wait: u32| {
+            let mut v = dotted();
+            v.slots = true;
+            v.vram[0x1000] = 0x77;
+            v.buffer = 0x55;
+            v.start_line(50);
+            v.write_control_at(0x00, 40);
+            v.write_control_at(0x10, 51);
+            v.draw_up_to(51 + wait);
+            v.read_data_at(51 + wait)
+        };
+        assert_eq!((read(1), read(26)), (0x55, 0x77));
+    }
+
     #[test]
     fn the_background_draws_and_scrolls() {
         let mut v = dotted();
@@ -986,6 +1177,19 @@ mod tests {
         v.sms_tms_colours = true;
         line(&mut v, 0);
         assert_eq!(px(&v, 0, 0), 0x000055, "the Master System's: palette entry $10, blue at level 1 of 3");
+    }
+
+    #[test]
+    fn measured_colours_are_the_models_own() {
+        let mut v = dotted();
+        let mut shades = |sms1: bool, on: bool| {
+            v.sms1 = sms1;
+            v.set_measured_colours(on);
+            (v.six_bits(0x15), v.six_bits(0x2A), v.six_bits(0x3F))
+        };
+        assert_eq!(shades(false, false), (0x555555, 0xAAAAAA, 0xFFFFFF));
+        assert_eq!(shades(false, true), (0x595959, 0xAEAEAE, 0xFFFFFF));
+        assert_eq!(shades(true, true), (0x5A5A6E, 0xADADAD, 0xFFFFFF), "the first model's dark grey is bluish");
     }
 
     #[test]

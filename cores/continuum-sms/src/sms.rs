@@ -58,6 +58,8 @@ const EXTRA_MAGIC: &[u8; 8] = b"CGEAREX1";
 #[derive(Default, Serialize, Deserialize)]
 struct Extra2 {
     fm: crate::fm::Run,
+    waiting: Option<crate::vdp::Request>,
+    psg_steady: (f32, f32),
 }
 
 const EXTRA2_MAGIC: &[u8; 8] = b"CGEAREX2";
@@ -102,6 +104,7 @@ impl Sms {
         let mut spent = self.over;
         while spent < budget {
             self.bus.line_cycle = spent * 100 / k;
+            self.bus.pc = self.cpu.pc;
             self.cpu.set_irq(self.bus.vdp.irq_at(self.bus.line_cycle));
             spent += self.cpu.step(&mut self.bus);
             if self.bus.ext.nmi {
@@ -133,7 +136,7 @@ impl Sms {
         out.extend(EXTRA_MAGIC);
         out.extend(bincode::serialize(&self.extra()).unwrap_or_default());
         out.extend(EXTRA2_MAGIC);
-        out.extend(bincode::serialize(&Extra2 { fm: self.bus.fm.run.clone() }).unwrap_or_default());
+        out.extend(bincode::serialize(&Extra2 { fm: self.bus.fm.run.clone(), waiting: self.bus.vdp.waiting, psg_steady: self.bus.psg.steady }).unwrap_or_default());
         out
     }
 
@@ -156,6 +159,10 @@ impl Sms {
             None => Extra2::default(),
         };
         next.bus.fm.run = extra2.fm;
+        next.bus.vdp.waiting = extra2.waiting;
+        next.bus.psg.steady = extra2.psg_steady;
+        next.bus.vdp.slots = self.bus.vdp.slots;
+        next.bus.vdp.levels = self.bus.vdp.levels;
         next.bus.fm.keep_filter(&mut self.bus.fm);
         next.bus.eeprom = extra.eeprom;
         next.bus.pak = extra.pak;

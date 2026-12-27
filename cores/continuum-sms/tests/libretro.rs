@@ -198,8 +198,8 @@ fn a_3d_glasses_game_shows_one_eye_when_asked() {
         frames[4..].iter().map(|(_, _, px)| px[100 * 256 + 100]).collect()
     };
     let both = colours(&[]);
-    assert!(both.contains(&0x550000) && both.contains(&0x000000), "both eyes take turns: {both:x?}");
-    assert!(colours(&[("cgear_3d", "left")]).iter().all(|c| *c == 0x550000), "only the left eye's");
+    assert!(both.contains(&0x590000) && both.contains(&0x000000), "both eyes take turns: {both:x?}");
+    assert!(colours(&[("cgear_3d", "left")]).iter().all(|c| *c == 0x590000), "only the left eye's");
     assert!(colours(&[("cgear_3d", "right")]).iter().all(|c| *c == 0x000000), "only the right eye's");
 }
 

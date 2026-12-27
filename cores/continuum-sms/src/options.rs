@@ -87,6 +87,9 @@ const SPECS: &[Spec] = &[
     (c"system", c"cgear_refresh", c"Refresh rate",
      c"European games want 50 Hz; Auto picks it for them; changes apply at the next start.",
      &[(c"60", c"60 Hz"), (c"50", c"50 Hz"), (c"auto", c"Auto")], c"auto"),
+    (c"system", c"cgear_vram_slots", c"Picture memory speed",
+     c"Real loses what a game writes too fast while the console draws; some homemade games break with it.",
+     &[(c"fast", c"No limit"), (c"real", c"Real")], c"fast"),
     (c"system", c"cgear_mapper", c"Cartridge wiring",
      c"Auto works for nearly every game; changes apply at the next start.",
      &[(c"auto", c"Auto"), (c"sega", c"Sega"), (c"codemasters", c"Codemasters"), (c"korean", c"Korean"),
@@ -100,6 +103,9 @@ const SPECS: &[Spec] = &[
     (c"video", c"cgear_tv", c"TV picture",
      c"Softens the picture sideways the way a TV's cable did; Composite also lets colours run.",
      &[(c"off", c"Off (sharp)"), (c"soft", c"S-Video (soft)"), (c"composite", c"Composite")], c"off"),
+    (c"video", c"cgear_colours", c"Master System colours",
+     c"Real has the brightness measured on a console, a touch lighter in the dark colours.",
+     &[(c"real", c"Real"), (c"even", c"Even steps")], c"real"),
     (c"video", c"cgear_tms_colours", c"Colours in SG-1000 modes",
      c"A Master System shows SG-1000 games in its own darker colours; Auto matches the console being played.",
      &[(c"auto", c"Auto"), (c"sms", c"Master System's"), (c"sg", c"SG-1000's")], c"auto"),
@@ -209,6 +215,8 @@ pub struct Settings {
     pub pal: bool,
     pub mapper: Option<crate::bus::Mapper>,
     pub sprite_limit: bool,
+    /// The picture chip takes the game's writes only when it has a moment for them.
+    pub vram_slots: bool,
     /// Cut the Master System's leftmost eight pixels off the picture.
     pub hide_left: bool,
     /// The right-hand eight pixels too (with `hide_left`).
@@ -228,6 +236,8 @@ pub struct Settings {
     pub chan_vol: [u8; 4],
     pub mono: bool,
     pub opposing: bool,
+    /// A Master System's colours as measured on one.
+    pub real_colours: bool,
     /// The TMS9918 modes' colours: None for Auto (the console's own), or the Master System's.
     pub tms_colours_sms: Option<bool>,
     /// 3-D glasses games: None shows both eyes' pictures, Some(true) only the left's.
@@ -265,7 +275,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
-            console: Console::Auto, japan: false, region_auto: true, refresh_auto: true, pal: false, mapper: None, sprite_limit: true, hide_left: false, hide_right: false, tv: 0, sound_rate: 48_000,
+            console: Console::Auto, japan: false, region_auto: true, refresh_auto: true, pal: false, mapper: None, sprite_limit: true, vram_slots: false, real_colours: true, hide_left: false, hide_right: false, tv: 0, sound_rate: 48_000,
             gg_ghosting: 0, gg_full: false, fm_chan_vol: [100; 9], lowpass: 0, volume: 100, chan_vol: [100; 4], mono: false, opposing: false, fm: None, fm_volume: 100, cpu_percent: 100, bios: false, tms_colours_sms: None, borders: 0, glasses_eye: None, eq: [100; 3], ports: [crate::peripherals::Device::Pad; 2], crosshair: true, crosshair_square: false, crosshair_colour: 0xFFFFFF, phaser_offset: (0, 0), device_speed: 5, gg_link: false, gg_link_side: true, gg_link_show: 0, gg_link_swap: false, gg_link_audio: 0, gg_link_controls_second: false,
         }
     }
@@ -300,6 +310,7 @@ pub fn parse(get: impl Fn(&CStr) -> Option<String>) -> Settings {
         _ => None,
     };
     s.sprite_limit = on(c"cgear_sprite_limit", true);
+    s.vram_slots = get(c"cgear_vram_slots").is_some_and(|v| v == "real");
     s.hide_left = get(c"cgear_hide_left").is_some_and(|v| v == "on" || v == "both");
     s.hide_right = get(c"cgear_hide_left").is_some_and(|v| v == "both");
     s.tv = match get(c"cgear_tv").as_deref() {
@@ -337,6 +348,7 @@ pub fn parse(get: impl Fn(&CStr) -> Option<String>) -> Settings {
         _ => None,
     };
     s.fm_volume = pct(c"cgear_fm_volume");
+    s.real_colours = get(c"cgear_colours").is_none_or(|v| v != "even");
     s.tms_colours_sms = match get(c"cgear_tms_colours").as_deref() {
         Some("sms") => Some(true),
         Some("sg") => Some(false),

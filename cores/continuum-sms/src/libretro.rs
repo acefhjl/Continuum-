@@ -320,6 +320,9 @@ impl Core {
     fn apply(&mut self) {
         let s = self.s.clone();
         self.m.bus.vdp.sprite_limit = s.sprite_limit;
+        // A processor made faster would outrun the chip in every game.
+        let slots = s.vram_slots && s.cpu_percent == 100;
+        self.m.bus.vdp.slots = slots;
         self.m.bus.psg.chan_vol = s.chan_vol;
         self.m.bus.psg.volume = s.volume;
         self.m.bus.fm.volume = s.fm_volume;
@@ -329,6 +332,7 @@ impl Core {
             port.device = device;
             port.speed = s.device_speed;
         }
+        self.m.bus.vdp.set_measured_colours(s.real_colours);
         self.m.bus.vdp.sms_tms_colours = s.tms_colours_sms.unwrap_or(!self.m.bus.sg);
         self.m.bus.vdp.tms_from_cram = s.tms_colours_sms.is_none() && self.m.bus.gg;
         self.m.bus.vdp.gg_full = self.at_start.gg_full;
@@ -336,6 +340,7 @@ impl Core {
         if let Some(two) = self.second.as_mut() {
             let b = &mut two.m.bus;
             b.vdp.sprite_limit = s.sprite_limit;
+            b.vdp.slots = slots;
             b.psg.chan_vol = s.chan_vol;
             b.psg.volume = s.volume;
             b.vdp.tms_from_cram = s.tms_colours_sms.is_none();

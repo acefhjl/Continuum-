@@ -68,8 +68,9 @@ fn vdptest_screens() {
 }
 
 /// The pages of the test as a pad would walk them: button 1 on the menu, then once a page.
-fn pages(rom: Vec<u8>) -> Vec<String> {
+fn pages(rom: Vec<u8>, slots: bool) -> Vec<String> {
     let mut m = Sms::new(rom);
+    m.bus.vdp.slots = slots;
     let presses = [300u64, 1500, 2700];
     let mut out = Vec::new();
     for f in 0..3900u64 {
@@ -92,8 +93,14 @@ fn vdptest_results() {
         eprintln!("SKIPPED: {} not found (run scripts/fetch-test-roms.sh)", path.display());
         return;
     };
-    let pages = pages(rom);
-    let all: String = pages.concat();
+    // With the picture memory's real speed and without: the test was made on consoles, so it keeps
+    // to it.
+    for slots in [false, true] {
+        check(&pages(rom.clone(), slots).concat());
+    }
+}
+
+fn check(all: &str) {
     eprintln!("{all}");
     let must = [
         "Normal read/write:", "Read after code1 wr:", "Read after code2 wr:", "Read after code3 wr:",
