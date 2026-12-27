@@ -45,9 +45,10 @@
     },
     {
       "id": "B1",
-      "done": false,
+      "done": true,
       "title": "Fujitsu MB88 4-bit processor (Namco's 50xx/51xx/53xx/54xx)",
-      "detail": "Proved instruction for instruction against MAME's trace."
+      "detail": "Proved instruction for instruction against MAME's trace.",
+      "result": "27 December: src/mb88.rs matches MAME 0.289's trace on 6 runs of 65,536 instructions (three made-up programs of our own on Dig Dug's 51xx and 53xx), every opcode run: tests/mb88_mame.rs, made by tests/mb88/mame_trace.py. Not covered: the serial port's clock, which no Namco chip here switches on."
     },
     {
       "id": "B2",
