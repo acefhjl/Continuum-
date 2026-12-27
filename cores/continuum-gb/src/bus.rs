@@ -35,6 +35,10 @@ const SERIAL_CLOCK_PHASE: u16 = 4;
 /// after a switch to double speed: the frame sequencer then runs an M-cycle behind DIV.
 const HELD: u8 = 0x0F;
 const APU_LAG: u8 = 0x80;
+/// Whether it does so is the sound chip's phase against the CPU's clock, which each switch back
+/// to normal speed turns over (Gambatte's `speedchange3` to `5`) and switching the chip on lines
+/// up again. Up: no lag the next time.
+const APU_EVEN: u8 = 0x40;
 
 /// Where the M-cycle's own work stands, and what is on its way into the next one. None of it was
 /// in a save state when their layout was fixed, so it is carried after that layout (gb.rs).
@@ -106,6 +110,10 @@ pub struct Bus {
     /// A restarted OAM DMA: the previous transfer keeps OAM blocked until the new one starts.
     #[serde(default)]
     dma_prev_block: bool,
+    /// Where the copy a new one took over from had got to: it goes on for the M-cycle the new one
+    /// starts in, and reads through the new one's page. Not worth a save state's room.
+    #[serde(skip)]
+    dma_taken_over: Option<u8>,
     /// The PPU shuts the CPU out of OAM and VRAM while it uses them (off only for the tests that
     /// predate it; not saved).
     #[serde(skip, default = "yes")]
@@ -121,12 +129,13 @@ pub struct Bus {
     /// save, so it is set when the machine starts and kept across a loaded state.
     #[serde(skip)]
     pub cgb_hardware: bool,
-    /// The Color's own scratch bytes $FF72, $FF73 and $FF75 (that one keeps only bits 4-6).
+    /// The Color's own scratch bytes $FF72, $FF73, $FF75 (that one keeps only bits 4-6) and $FF74
+    /// (which only colour mode has).
     /// Not in a save state: adding a field to one would stop every state players already have
     /// from loading, and nothing reads these back across a save. They ride in the BESS
     /// footer's CBOY block instead, so a state round trip still comes back exact.
     #[serde(skip)]
-    pub(crate) scratch: [u8; 3],
+    pub(crate) scratch: [u8; 4],
     pub double_speed: bool,
     pub speed_prepare: bool,
     pub vbk: u8,
@@ -198,6 +207,9 @@ pub struct Bus {
     /// double speed. Two Game Boys on one phone are kept in step by it (`dual.rs`).
     #[serde(skip)]
     pub dots: u64,
+    /// The infrared lamps and eyes. In a save state after the main layout (`gb.rs`).
+    #[serde(skip)]
+    pub ir: crate::ir::Infrared,
     last_mode: u8,
     /// Set by the CPU before each instruction so a hardware event can name where it came from.
     #[serde(skip)]
@@ -253,18 +265,20 @@ impl Bus {
             serial_rx: 0xFF,
             serial_waiting: false,
             dots: 0,
+            ir: crate::ir::Infrared::default(),
             dma_src: 0,
             dma_pos: u16::from(DMA_OFF),
             dma_active: false,
             dma_delay: 0,
             dma_reg: 0xFF,
             dma_prev_block: false,
+            dma_taken_over: None,
             ppu_locks: true,
             apu_div_bit: false,
             cycles: 0,
             cgb: false,
             cgb_hardware: false,
-            scratch: [0; 3],
+            scratch: [0; 4],
             double_speed: false,
             speed_prepare: false,
             vbk: 0,
@@ -558,6 +572,7 @@ impl Bus {
             0xFF42 | 0xFF43 => [Some((2, Land::Value(v))), None],
             // A Game Boy palette register reads as the old value OR the new one for a dot, two
             // dots before the end, then as the new one.
+            0xFF47..=0xFF49 if self.ppu.palette_at_once => [Some((2, Land::Value(v))), None],
             0xFF47..=0xFF49 => [Some((2, Land::Or(v))), Some((3, Land::Value(v)))],
             // WX at the end, and the window's one-pixel-late start is not taken on the next dot.
             0xFF4B => [Some((4, Land::Wx(v))), None],
@@ -653,7 +668,13 @@ impl Bus {
         if second {
             self.end_m_cycle();
         } else {
-            self.iflag &= !std::mem::take(&mut self.clocking.ack);
+            let ack = std::mem::take(&mut self.clocking.ack);
+            self.iflag &= !ack;
+            // A Color holds the acknowledgement long enough to swallow the timer or the link
+            // port asking again at the end of the same M-cycle (Gambatte's `late_retrigger`).
+            if self.cgb_hardware {
+                self.clocking.due &= !ack;
+            }
             if self.dma_active {
                 self.dma_step();
             }
@@ -718,7 +739,9 @@ impl Bus {
             self.clocking.hold_div -= 1;
             if self.clocking.hold_div & HELD == 0 {
                 // The sound chip's channels stand still for less of it.
-                self.apu.tick(if self.clocking.hold_div & APU_LAG != 0 { 4 } else { 2 });
+                let up = self.double_speed || self.clocking.switch_in > 0;
+                let even = self.clocking.hold_div & APU_EVEN != 0;
+                self.apu.tick(if up || even || self.speed_prepare { 2 } else { 0 });
             }
             return;
         }
@@ -739,7 +762,13 @@ impl Bus {
             self.apu.frame_rise();
         }
         self.apu_div_bit = bit;
-        self.apu.div_high = bit;
+        // The sound chip's switch looks at the bit as it will be an M-cycle on (Gambatte's
+        // late_reset_nr52).
+        let at = self.timer.counter.wrapping_sub(lag);
+        self.apu.div_high = self.timer.counter.wrapping_add(4) & mask != 0;
+        self.apu.div_odd = self.timer.counter & 4 != 0;
+        // How many M-cycles until the sequencer's next step.
+        self.apu.step_in = ((mask * 2 - (at & (mask * 2 - 1))) / 4) as u16;
         self.apu.tick(dots);
     }
 
@@ -793,11 +822,47 @@ impl Bus {
         d.clash = None;
     }
 
+    /// Work RAM and high RAM as the console's chips come up with them, instead of all zero: long
+    /// stripes of $00 and $FF with the odd bit the other way (Gambatte's authors read a Game
+    /// Boy's and a Color's out; the stripes are theirs, the odd bits are ours). The same every
+    /// time, so a run can be repeated.
+    pub(crate) fn power_on_ram(&mut self) {
+        let mut noise = 0x2545_F491u32;
+        let mut next = || {
+            noise ^= noise << 13;
+            noise ^= noise >> 17;
+            noise ^= noise << 5;
+            noise
+        };
+        for (i, byte) in self.wram.iter_mut().enumerate() {
+            let high = if self.cgb_hardware { (i >> 3 ^ i >> 11) & 1 == 0 } else { (i >> 8 ^ i >> 11) & 1 != 0 };
+            let plain = if high { 0xFF } else { 0 };
+            // On a Game Boy only every other byte strays: the even ones of a $00 stripe, the odd
+            // ones of an $FF one.
+            let strays = next() & 7 == 0 && (self.cgb_hardware || (i & 1 != 0) == high);
+            *byte = if strays { plain ^ 1 << (next() & 7) } else { plain };
+        }
+        for byte in &mut self.hram {
+            *byte = next() as u8;
+        }
+    }
+
     /// HALT starts or ends (or STOP): OAM DMA holds still meanwhile.
     pub fn set_idle(&mut self, idle: bool) {
         self.ppu.before_oam_changes();
         self.clocking.idle = idle;
         self.ppu.clock.dma.held = idle;
+    }
+
+    /// HALT with OAM DMA's last byte already moved: there is nothing left to hold still, so the
+    /// copy is over.
+    pub fn end_dma_at_halt(&mut self) {
+        if self.dma_active && self.dma_pos == 0xA0 {
+            self.dma_pos = u16::from(DMA_OFF);
+            self.dma_active = false;
+            self.tell_ppu_dma();
+            self.ppu.dma_over_in_scan();
+        }
     }
 
     /// The CPU wakes. An HBlank copy that came due while it slept starts now, if the CPU went to
@@ -818,7 +883,8 @@ impl Bus {
     /// A Game Boy has two sets of lines, video memory's and everything else's. A Color has work
     /// RAM on a third set.
     fn dma_in_the_way(&self, addr: u16) -> bool {
-        if !self.dma_active || addr >= 0xFE00 || self.dma_pos == 0 || self.dma_pos == 0xFF {
+        let started = self.dma_pos != 0 || self.dma_taken_over.is_some();
+        if !self.dma_active || addr >= 0xFE00 || !started || self.dma_pos == 0xFF {
             return false;
         }
         let video = |a: u16| (0x8000..0xA000).contains(&a);
@@ -837,7 +903,10 @@ impl Bus {
     /// Where a CPU access that meets OAM DMA on its lines goes: to the copy's address, or, on a
     /// Color's work RAM, to the CPU's own offset in the copy's bank. None is nowhere at all.
     fn dma_address(&self, addr: u16) -> Option<u16> {
-        let theirs = self.dma_src.wrapping_sub(1);
+        let theirs = match self.dma_taken_over {
+            Some(at) if self.dma_pos == 0 => self.dma_src | u16::from(at),
+            _ => self.dma_src.wrapping_sub(1),
+        };
         if self.cgb_hardware {
             if addr < 0xC000 && self.dma_src >= 0xE000 {
                 return None;
@@ -890,7 +959,7 @@ impl Bus {
 
     /// A Color's CPU reading video memory while OAM DMA copies from there spoils the byte.
     fn dma_spoiled_by_read(&mut self, theirs: u16) {
-        if self.cgb_hardware && (0x8000..0xA000).contains(&theirs) {
+        if self.cgb_hardware && self.dma_pos != 0 && (0x8000..0xA000).contains(&theirs) {
             self.ppu.before_oam_changes();
             self.ppu.oam[usize::from(self.dma_pos) - 1] = 0;
         }
@@ -1009,7 +1078,7 @@ impl Bus {
     pub fn stop(&mut self, hold: u8) {
         self.log(format!("STOP (KEY1 armed: {})", self.speed_prepare));
         self.reset_div(self.cgb && self.speed_prepare);
-        self.clocking.hold_div = hold;
+        self.clocking.hold_div |= hold;
     }
 
     fn reset_div(&mut self, speed_switch: bool) {
@@ -1020,13 +1089,13 @@ impl Bus {
                 self.apu_div_bit = true;
             }
         }
-        self.clocking.hold_div = 0;
+        self.clocking.hold_div &= !HELD;
         if self.timer.counter & self.serial_tap() != 0 {
             self.serial_edge();
             self.serial_interrupt_now();
         }
         if speed_switch {
-            self.timer.speed_switch_reset();
+            self.timer.speed_switch_reset(self.ppu.cgb_rev == CgbRev::E);
         } else {
             self.timer.write_div();
         }
@@ -1046,11 +1115,14 @@ impl Bus {
         self.clocking.odd = false;
         if self.double_speed {
             self.clocking.freeze = if interrupt_waiting { 0 } else { 5 };
+            self.clocking.hold_div = (self.clocking.hold_div & !APU_LAG) ^ APU_EVEN;
             self.set_speed(false);
         } else {
             self.clocking.freeze = if interrupt_waiting { 1 } else { 5 };
             self.clocking.switch_in = 6;
-            self.clocking.hold_div |= APU_LAG;
+            if self.clocking.hold_div & APU_EVEN == 0 {
+                self.clocking.hold_div |= APU_LAG;
+            }
         }
     }
 
@@ -1095,6 +1167,7 @@ impl Bus {
         if (0xFF40..=0xFF4B).contains(&addr) {
             // A picture register: the picture hardware sees the write on the dots `landing`
             // gives, and the register itself changes at the end of the M-cycle as before.
+            self.ppu.leftover = false;
             let steps = self.landing(addr, v);
             let reg = addr as u8;
             self.half_tick(reg, steps);
@@ -1123,7 +1196,7 @@ impl Bus {
             return;
         }
         let mut addr = addr;
-        if self.dma_in_the_way(addr) && self.dma_takes_write(&mut addr, v) {
+        if self.dma_pos != 0 && self.dma_in_the_way(addr) && self.dma_takes_write(&mut addr, v) {
             return;
         }
         if self.ppu_locks && ((0xFE00..self.oam_end()).contains(&addr) && self.ppu.oam_write_blocked()
@@ -1172,7 +1245,10 @@ impl Bus {
                 if self.cheats.genie.is_empty() { v } else { self.cheats.read(addr, v) }
             }
             0x8000..=0x9FFF => self.ppu.vram[self.vram_index(addr)],
-            0xA000..=0xBFFF => self.cart.read_ram(addr),
+            0xA000..=0xBFFF => match self.cart.infrared() {
+                Some(rest) => rest | u8::from(self.ir.cart_sees(self.dots)),
+                None => self.cart.read_ram(addr),
+            },
             0xC000..=0xFDFF => self.wram[self.wram_index(addr)],
             0xFE00..=0xFE9F => self.ppu.oam[(addr - 0xFE00) as usize],
             0xFEA0..=0xFEFF => self.read_gap(addr),
@@ -1209,6 +1285,9 @@ impl Bus {
             0xFF55 if self.cgb => {
                 (self.hdma_blocks.wrapping_sub(1) & 0x7F) | if self.hdma_active || self.clocking.hdma_on { 0 } else { 0x80 }
             }
+            0xFF56 if self.cgb => {
+                self.ir.read_rp(self.dots, self.ppu.cgb_rev == crate::ppu::CgbRev::E && !self.apu.advance, self.apu.advance)
+            }
             // The two palette pointers are the console's, so a Game Boy game on a Color reads
             // them back as its start-up code left them; the palettes behind them are not.
             0xFF68 if self.cgb_hardware => self.ppu.bcps | 0x40,
@@ -1219,6 +1298,7 @@ impl Bus {
             0xFF70 if self.cgb => 0xF8 | self.svbk,
             0xFF72 if self.cgb_hardware => self.scratch[0],
             0xFF73 if self.cgb_hardware => self.scratch[1],
+            0xFF74 if self.cgb => self.scratch[3],
             0xFF75 if self.cgb_hardware => 0x8F | self.scratch[2],
             // The sound chip's current output, which only a Color can read.
             0xFF76 if self.cgb_hardware => self.apu.pcm12(),
@@ -1231,11 +1311,18 @@ impl Bus {
 
     pub fn raw_write(&mut self, addr: u16, v: u8) {
         match addr {
-            0x0000..=0x7FFF => self.cart.write_rom(addr, v),
+            0x0000..=0x7FFF => {
+                self.cart.write_rom(addr, v);
+                if self.cart.has_infrared() {
+                    self.ir.cart_eye(self.dots, self.cart.infrared().is_some());
+                }
+            }
             0x8000..=0x9FFF => {
                 let i = self.vram_index(addr);
+                self.ppu.leftover = false;
                 self.ppu.vram[i] = v;
             }
+            0xA000..=0xBFFF if self.cart.infrared().is_some() => self.ir.cart_lamp(self.dots, v & 1 != 0),
             0xA000..=0xBFFF => self.cart.write_ram(addr, v),
             0xC000..=0xFDFF => {
                 let i = self.wram_index(addr);
@@ -1303,6 +1390,13 @@ impl Bus {
             0xFF07 => self.timer.write_tac(v),
             0xFF0F => self.iflag = v & 0x1F,
             0xFF10..=0xFF3F => {
+                if addr == 0xFF26 && v & !self.apu.read(0xFF26) & 0x80 != 0 {
+                    // Switching the sound chip on lines its count up with DIV again.
+                    self.clocking.hold_div &= HELD;
+                    if self.double_speed {
+                        self.clocking.hold_div |= APU_EVEN;
+                    }
+                }
                 self.apu.addr_bus = addr;
                 self.apu.write(addr, v);
             }
@@ -1329,6 +1423,7 @@ impl Bus {
                 self.dma_reg = v;
                 self.dma_src = u16::from(v) << 8;
                 self.dma_prev_block = self.dma_active && self.dma_pos != 0xA0;
+                self.dma_taken_over = (self.dma_prev_block && self.dma_pos < 0xA0).then_some(self.dma_pos as u8);
                 self.dma_pos = 0xFF;
                 self.dma_active = true;
                 self.tell_ppu_dma();
@@ -1390,6 +1485,7 @@ impl Bus {
                         self.trace_bank, self.trace_pc));
                 }
             }
+            0xFF56 if self.cgb => self.ir.write_rp(self.dots, v),
             // A Color's start-up code still reaches the palettes and the object order after it has
             // put the console into Game Boy mode, for as long as it is mapped: that is when it
             // writes a black-and-white game's colours (Pan Docs, "Power Up Sequence").
@@ -1401,6 +1497,7 @@ impl Bus {
             0xFF70 if self.cgb => self.svbk = v & 7,
             0xFF72 if self.cgb_hardware => self.scratch[0] = v,
             0xFF73 if self.cgb_hardware => self.scratch[1] = v,
+            0xFF74 if self.cgb => self.scratch[3] = v,
             0xFF75 if self.cgb_hardware => self.scratch[2] = v & 0x70,
             0xFF80..=0xFFFE => self.hram[(addr - 0xFF80) as usize] = v,
             0xFFFF => self.ie = v,
@@ -1472,6 +1569,7 @@ impl Bus {
             self.speed_prepare = io[0x4D] & 1 != 0;
             self.vbk = io[0x4F] & 1;
             self.svbk = io[0x70] & 7;
+            self.ir.set_rp(io[0x56]);
             self.hdma_src = u16::from(io[0x51]) << 8 | u16::from(io[0x52] & 0xF0);
             self.hdma_dst = u16::from(io[0x53]) << 8 | u16::from(io[0x54] & 0xF0);
             self.hdma_blocks = (io[0x55] & 0x7F) + 1;

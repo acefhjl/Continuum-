@@ -1095,16 +1095,18 @@ const SAMESUITE_SOUND_PASS: &[&str] = &[
 /// SameSuite's sound tests written for a Color revision B or earlier, which cBoy runs with
 /// that revision's sound chip (`GameBoy::set_cgb_revision_b`): on those, writing NRx4 clocks
 /// the length counter whenever it was disabled before, whether or not the write enables it
-/// (fixed on revision C). Four of the five extra-length tests pass under revision B now (the
-/// wave channel's revision-B test needs revision B's wave channel loading one more length
-/// than revision 0 does, and still fails). Under the default revision E all five fail, as
+/// (fixed on revision C). The wave channel's has a version for revision 0 and one for B. Under the default revision E all five fail, as
 /// they do on SameBoy.
 const SAMESUITE_SOUND_REV_B_PASS: &[&str] = &[
     "channel_1_extra_length_clocking-cgb0B",
     "channel_2_extra_length_clocking-cgb0B",
     "channel_3_extra_length_clocking-cgb0",
     "channel_4_extra_length_clocking-cgb0B",
+    "channel_3_extra_length_clocking-cgbB",
 ];
+
+/// The one written for an Advance, which cBoy runs as an Advance.
+const SAMESUITE_SOUND_ADVANCE_PASS: &str = "channel_1_freq_change_timing-A";
 
 #[test]
 fn samesuite_sound_rev_b() {
@@ -1114,10 +1116,21 @@ fn samesuite_sound_rev_b() {
         return;
     }
     let mut failed = vec![];
-    for name in SAMESUITE_SOUND_REV_B_PASS {
+    for name in SAMESUITE_SOUND_REV_B_PASS.iter().chain([&SAMESUITE_SOUND_ADVANCE_PASS]) {
         let p = dir.join(format!("{name}.gb"));
-        let mut gb = GameBoy::new_mode(std::fs::read(&p).unwrap(), true).unwrap();
-        gb.set_cgb_revision_b();
+        let rom = std::fs::read(&p).unwrap();
+        let mut gb = if *name == SAMESUITE_SOUND_ADVANCE_PASS {
+            GameBoy::with_model(rom, Model::Agb, None).unwrap()
+        } else {
+            let mut gb = GameBoy::new_mode(rom, true).unwrap();
+            // The wave channel's test for revision 0 needs that one.
+            if name.ends_with("cgb0") {
+                gb.set_cgb_revision_0();
+            } else {
+                gb.set_cgb_revision_b();
+            }
+            gb
+        };
         let mut passed = false;
         for _ in 0..600 {
             gb.run_frame();
@@ -1132,6 +1145,38 @@ fn samesuite_sound_rev_b() {
         }
     }
     assert!(failed.is_empty(), "revision-B sound tests that no longer pass: {failed:?}");
+}
+
+/// The rest of SameSuite: copying into video memory, HALT after EI and the palette pointer on a
+/// Color, and the command that asks how many pads a Super Game Boy has.
+#[test]
+fn samesuite_rest() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test-roms/samesuite-rest");
+    if !dir.is_dir() {
+        common::skipped("SameSuite not built");
+        return;
+    }
+    let mut failed = vec![];
+    let mut total = 0;
+    for e in std::fs::read_dir(&dir).unwrap().flatten() {
+        let name = e.path().file_stem().unwrap().to_string_lossy().to_string();
+        let rom = std::fs::read(e.path()).unwrap();
+        let models: &[Model] = if name.starts_with("command_") { &[Model::Sgb, Model::Sgb2] } else { &[Model::Cgb] };
+        for model in models {
+            total += 1;
+            let mut gb = GameBoy::with_model(rom.clone(), *model, None).unwrap();
+            let done = (0..600).any(|_| {
+                gb.run_frame();
+                gb.cpu.ld_b_b
+            });
+            let c = &gb.cpu;
+            if !done || [c.b, c.c, c.d, c.e, c.h, c.l] != [3, 5, 8, 13, 21, 34] {
+                failed.push(format!("{name} on {model:?}"));
+            }
+        }
+    }
+    assert_eq!(total, 10, "SameSuite's other eight tests, two of them on two consoles");
+    assert!(failed.is_empty(), "{failed:?}");
 }
 
 #[test]
@@ -1429,7 +1474,11 @@ fn shot(name: &str, png: &str, frames: u32, mode: Shot, exact: bool) -> Option<(
     for _ in 0..frames {
         gb.run_frame();
     }
-    let wrong = gb.bus.ppu.frame.iter().zip(&want).filter(|(g, w)| g != w).count();
+    let mut wrong = gb.bus.ppu.frame.iter().zip(&want).filter(|(g, w)| g != w).count();
+    if wrong > 0 && RECOLOURED.contains(&png) && same_shapes(&gb.bus.ppu.frame, &want) {
+        eprintln!("shot {name}: every pixel's shade is right; {png} was taken with other colours");
+        wrong = 0;
+    }
     if wrong > 0 {
         let first: Vec<(usize, usize, u32, u32)> = gb.bus.ppu.frame.iter().zip(&want).enumerate()
             .filter(|(_, (g, w))| g != w).take(5)
@@ -1441,6 +1490,23 @@ fn shot(name: &str, png: &str, frames: u32, mode: Shot, exact: bool) -> Option<(
         h = (h ^ u64::from(*p)).wrapping_mul(0x100_0000_01b3);
     }
     Some((wrong, h))
+}
+
+/// References of black-and-white games on a Color that were not taken in the colours a Color gives
+/// them: scxly's is in an emulator's own greens, and mbc3-tester's second colour is a shade off the
+/// one the start-up code writes, which palettely's reference in the same collection shows.
+const RECOLOURED: &[&str] = &["scribbltests/scxly/scxly-cgb.png", "mbc3-tester/mbc3-tester-cgb.png"];
+
+/// Every colour of ours stands for one of the reference's and the other way round, pixel for
+/// pixel, and ours are the ones a Color's start-up code gives a game it does not know.
+fn same_shapes(got: &[u32], want: &[u32]) -> bool {
+    let pairs: std::collections::BTreeSet<(u32, u32)> = got.iter().copied().zip(want.iter().copied()).collect();
+    let ours: std::collections::BTreeSet<u32> = pairs.iter().map(|p| p.0).collect();
+    let theirs: std::collections::BTreeSet<u32> = pairs.iter().map(|p| p.1).collect();
+    ours.len() > 1
+        && ours.len() == pairs.len()
+        && theirs.len() == pairs.len()
+        && ours.iter().all(|c| [0xFF_FFFF, 0x7B_FF31, 0x00_63C6, 0].contains(c))
 }
 
 /// One screenshot case: label, ROM, reference PNG, frames, mode, drawer.
@@ -1558,11 +1624,9 @@ fn screenshot_suites_report() {
 /// and the AGE m3 pictures on the exact drawer (the standard drawer cannot do their
 /// mid-scanline palette/register changes: m3-bg-lcdc is 5120 px off there, m3-bg-bgp
 /// all white). Since 2026-12-25 also cgb-acid-hell, strikethrough and m3-bg-lcdc-ds, on the
-/// exact drawer. Not pinned: BullyGB ("Uninitialized RAM not randomized": cBoy starts work RAM
-/// the same way every time), cgb-acid-hell and strikethrough on the standard drawer (one line),
-/// scxly in CGB-compat mode (the game's own green palette is not reproduced there),
-/// mbc3-tester in CGB-compat mode (the picked compat palette's blue is 6 where the
-/// reference has 9), m3-bg-bgp on DMG exact (2 px on the left edge), and the m3
+/// exact drawer. Since 2026-12-27 also BullyGB, strikethrough on the standard drawer, and scxly and
+/// mbc3-tester on a Color (`RECOLOURED`). Not pinned: cgb-acid-hell on the standard drawer (one
+/// line), m3-bg-bgp on DMG exact (2 px on the left edge), and the m3
 /// standard-drawer runs.
 const SCREENSHOT_PASSING: &[&str] = &[
     "blargg:interrupt_time:dmg",
@@ -1596,6 +1660,14 @@ const SCREENSHOT_PASSING: &[&str] = &[
     "age:m3-bg-lcdc:ds:cgb:exact",
     "strikethrough:dmg:exact",
     "strikethrough:cgb:exact",
+    "strikethrough:dmg",
+    "strikethrough:cgb",
+    "bully:cgb",
+    "bully:ncm",
+    "bully:dmg",
+    "scribbl:scxly:cgb",
+    "scribbl:scxly:cgb:exact",
+    "mbc3-tester:cgb",
 ];
 
 /// AGE test ROMs (c-sp/game-boy-test-roms v7.0, age-test-roms/): Mooneye-style, ending in
@@ -1708,9 +1780,8 @@ fn age_report() {
 }
 
 /// The AGE (console, ROM) pairs that pass: every Color ROM runs on each revision its name claims
-/// ("cgb" and "ncm" a CGB C, with "-e" a CGB E). This list only ever grows. The five of 67 left
-/// (2026-12-27) are a DMG's OAM write, which AGE's own notes call unexplained, and four about
-/// interrupts, TIMA and the sound length around a speed switch.
+/// ("cgb" and "ncm" a CGB C, with "-e" a CGB E). This list only ever grows. The one of 67 left
+/// (2026-12-27) is a DMG's OAM write, which AGE's own notes call unexplained.
 const AGE_PASSING: &[&str] = &[
     "dmg:halt/ei-halt-dmgC-cgbBCE.gb",
     "cgb:halt/ei-halt-dmgC-cgbBCE.gb",
@@ -1774,6 +1845,10 @@ const AGE_PASSING: &[&str] = &[
     "dmg:vram/vram-read-dmgC.gb",
     "ncm:vram/vram-read-ncmBCE.gb",
     "ncm-e:vram/vram-read-ncmBCE.gb",
+    "cgb:speed-switch/caution/spsw-interrupts-cgbBC.gb",
+    "cgb:speed-switch/spsw-ch2-lc-delay-cgbBCE.gb",
+    "cgb-e:speed-switch/spsw-ch2-lc-delay-cgbBCE.gb",
+    "cgb-e:speed-switch/spsw-tima-cgbE.gb",
 ];
 
 /// Telling LYs (little-things-gb): the joypad interrupt must fire at varied LY values, or

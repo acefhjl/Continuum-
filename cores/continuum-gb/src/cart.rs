@@ -163,6 +163,20 @@ impl Default for HuC3 {
 }
 
 impl HuC3 {
+    /// The alarm, which lives in the clock's memory: minute of the day, day, and whether it is on.
+    pub(crate) fn alarm(&self) -> (u16, u16, bool) {
+        let at = |i: usize| (0..3).fold(0, |v, n| v | u16::from(self.mem[i + n] & 0xF) << (4 * n));
+        (at(0x58), at(0x5B), self.mem[0x5F] & 1 != 0)
+    }
+
+    pub(crate) fn set_alarm(&mut self, minutes: u16, days: u16, on: bool) {
+        for n in 0..3 {
+            self.mem[0x58 + n] = (minutes >> (4 * n)) as u8 & 0xF;
+            self.mem[0x5B + n] = (days >> (4 * n)) as u8 & 0xF;
+        }
+        self.mem[0x5F] = u8::from(on);
+    }
+
     fn execute(&mut self) {
         let command = self.cmd >> 4;
         let arg = self.cmd & 0x0F;
@@ -470,6 +484,10 @@ pub struct Cart {
     /// Game Boy Camera registers and the last picture from the phone. Unused otherwise.
     #[serde(default)]
     pub camera: Camera,
+    /// The time of day outside, in Unix seconds, as of the save state being made: 0 when nobody
+    /// said. Other emulators read it from the state (`bess.rs`).
+    #[serde(skip)]
+    pub wall_clock: u64,
     /// MMM01's registers. Unused for every other cartridge.
     #[serde(default)]
     pub mmm01: Mmm01,
@@ -699,6 +717,7 @@ impl Cart {
             tilt: (0.0, 0.0),
             huc3: HuC3::default(),
             camera: Camera::default(),
+            wall_clock: 0,
             mmm01: Mmm01::default(),
             mbc6: Mbc6::default(),
             tama5: Tama5 { regs: [1, 0, 0, 0, 0, 0, 0, 0], ..Tama5::default() },
@@ -792,8 +811,21 @@ impl Cart {
         match self.kind {
             MbcKind::Mbc1 => vec![(0, on), (0x2000, low), (0x4000, self.bank2), (0x6000, self.mode)],
             MbcKind::Mbc2 => vec![(0, on), (0x100, low)],
-            MbcKind::Mbc3 | MbcKind::Camera => vec![(0, on), (0x2000, low), (0x4000, self.ram_bank)],
-            MbcKind::Mbc5 => vec![(0, on), (0x2000, low), (0x3000, high), (0x4000, self.ram_bank)],
+            MbcKind::Mbc3 => vec![(0, on), (0x2000, low), (0x4000, self.ram_bank)],
+            // The motor is the bank register's fourth bit.
+            MbcKind::Mbc5 => {
+                vec![(0, on), (0x2000, low), (0x3000, high), (0x4000, self.ram_bank | u8::from(self.motor) << 3)]
+            }
+            // The camera's own registers go through the window at $A000, the one that takes a
+            // picture last: a picture that was being taken is taken again.
+            MbcKind::Camera => {
+                let regs = &self.camera.regs;
+                let mut w = vec![(0, 0x0A), (0x2000, low), (0x4000, 0x10)];
+                w.extend((1..regs.len()).chain([0]).map(|i| (0xA000 + i as u16, regs[i])));
+                w.extend([(0, on), (0x4000, self.ram_bank)]);
+                w
+            }
+            MbcKind::HuC3 => vec![(0, self.huc3.select), (0x2000, low), (0x4000, self.ram_bank)],
             MbcKind::HuC1 => vec![(0, if self.mode == 1 { 0x0E } else { on }), (0x2000, low), (0x4000, self.ram_bank)],
             _ => Vec::new(),
         }
@@ -1417,6 +1449,25 @@ impl Cart {
         self.kind == MbcKind::Camera && self.ram_bank & 0x10 != 0
     }
 
+    #[cfg(test)]
+    pub(crate) fn camera_registers(&self) -> &[u8] {
+        &self.camera.regs
+    }
+
+    /// The cartridge has an infrared part.
+    pub fn has_infrared(&self) -> bool {
+        matches!(self.kind, MbcKind::HuC1 | MbcKind::HuC3)
+    }
+
+    /// Its infrared part is what A000-BFFF reaches now: the other bits a read gives.
+    pub fn infrared(&self) -> Option<u8> {
+        match self.kind {
+            MbcKind::HuC1 if self.mode == 1 => Some(0xC0),
+            MbcKind::HuC3 if self.huc3.select == 0xE => Some(0x80),
+            _ => None,
+        }
+    }
+
     pub fn read_ram(&self, addr: u16) -> u8 {
         if self.kind != MbcKind::None
             && self.kind != MbcKind::HuC3
@@ -1447,7 +1498,7 @@ impl Cart {
             return 0x00;
         }
         if self.kind == MbcKind::HuC1 && self.mode == 1 {
-            return 0xC0; // infrared: no light received
+            return 0xC0; // infrared, which `bus.rs` answers for
         }
         if self.kind == MbcKind::Mbc2 {
             return self.ram_index(addr).map_or(0xFF, |i| self.ram[i] | 0xF0);
@@ -1497,7 +1548,7 @@ impl Cart {
             return;
         }
         if self.kind == MbcKind::HuC1 && self.mode == 1 {
-            return; // the infrared LED
+            return; // the infrared lamp (`bus.rs`)
         }
         let v = if self.kind == MbcKind::Mbc2 { v & 0x0F } else { v };
         if self.kind == MbcKind::Mbc3 && (0x08..=0x0C).contains(&self.ram_bank) {

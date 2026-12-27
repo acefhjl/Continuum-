@@ -202,7 +202,7 @@ impl Gba {
         // And the interrupts on their way to the processor.
         out.extend(bincode::serialize(&self.bus.lines).unwrap_or_default());
         // And what the exact drawer carries from one picture to the next.
-        out.extend(bincode::serialize(&(&self.bus.dots.kept, self.bus.lines.raised_before)).unwrap_or_default());
+        out.extend(bincode::serialize(&(&self.bus.dots.kept, self.bus.lines.raised_before, self.bus.apu.latches())).unwrap_or_default());
         out
     }
 
@@ -235,7 +235,7 @@ impl Gba {
         let used = 8 + bincode::serialized_size(&next).map_err(|e| e.to_string())? as usize;
         next.bus.hold_fifo_levels();
         let mut has_lines = false;
-        let mut kept: Option<(dots::Kept, (u16, u64))> = None;
+        let mut kept: Option<(dots::Kept, (u16, u64), ([bool; 2], u8))> = None;
         match data.get(used..).filter(|rest| !rest.is_empty()) {
             Some(rest) => {
                 let (pipe, tm, chip): (cpu::CpuPipe, bus::BusTiming, crate::apu::Chip) = crate::state_decode(rest)?;
@@ -291,7 +291,8 @@ impl Gba {
         next.bus.real_bios = next.bus.real_bios && self.bus.real_bios;
         next.bus.forget_cached_times();
         next.bus.dots.on = self.bus.dots.on;
-        let (kept, raised_before) = kept.map_or((None, (0, 0)), |(k, r)| (Some(k), r));
+        let (kept, raised_before, latches) = kept.map_or((None, (0, 0), None), |(k, r, l)| (Some(k), r, Some(l)));
+        next.bus.apu.set_latches(latches);
         next.bus.lines.raised_before = raised_before;
         next.bus.dots.restart(&next.bus.io, kept);
         crate::memory_map::replace_advance(self, next);
@@ -342,7 +343,7 @@ fn looks_like_current_layout(data: &[u8]) -> bool {
         Some(rest) => crate::state_decode::<fifo_filter::FifoFilter>(rest).is_ok_and(|f| {
             // And the interrupts on their way, in newer ones still.
             let lines = bincode::serialized_size(&bus::Lines::default()).unwrap_or(0);
-            let kept = bincode::serialized_size(&(dots::Kept::default(), (0u16, 0u64))).unwrap_or(0);
+            let kept = bincode::serialized_size(&(dots::Kept::default(), (0u16, 0u64), ([false; 2], 0u8))).unwrap_or(0);
             bincode::serialized_size(&f).is_ok_and(|n| [n, n + lines, n + lines + kept].contains(&(rest.len() as u64)))
         }),
         None => false,

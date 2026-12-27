@@ -1060,6 +1060,7 @@ fn two_game_boys_on_one_phone() {
     let code: &[u8] = &[
         0x3E, 0x0A, 0xEA, 0x00, 0x00, // LD A,$0A / LD ($0000),A: battery memory on
         0x3E, 0x5A, 0xEA, 0x00, 0xA0, // LD A,$5A / LD ($A000),A
+        0x3E, 0x50, 0xE0, 0x42, // LD A,$50 / LDH ($42),A: past the logo the start-up code leaves
         0x3E, 0x91, 0xE0, 0x40, // LD A,$91 / LDH ($40),A: screen on
         // loop:
         0x3E, 0x10, 0xE0, 0x00, // LD A,$10 / LDH ($00),A: read the buttons

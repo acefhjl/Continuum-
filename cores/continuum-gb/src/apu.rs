@@ -296,6 +296,14 @@ pub struct Apu {
     /// sets it from the revision at start-up, as it does `cgb`.
     #[serde(skip)]
     pub rev_b_length: bool,
+    /// A Color revision B (set by the machine): that extra clock takes the wave channel's length to
+    /// zero without silencing it, which the next one then does (SameSuite's
+    /// channel_3_extra_length_clocking-cgbB, against its -cgb0).
+    #[serde(skip)]
+    pub rev_b_wave: bool,
+    /// An Advance playing a Game Boy or Color game (set by the machine).
+    #[serde(skip)]
+    pub advance: bool,
     /// A Color revision C or earlier (set by the machine): its sound chip still has most of the
     /// Game Boy's odd ways, which revision D did away with.
     #[serde(skip)]
@@ -335,12 +343,26 @@ pub struct Apu {
     /// first DIV event.
     #[serde(skip)]
     pub div_high: bool,
+    /// DIV's count of M-cycles is odd (set by the machine): in double speed, the 1 MHz cycle.
+    #[serde(skip)]
+    pub div_odd: bool,
+    /// M-cycles until the sequencer's next step (set by the machine).
+    #[serde(skip)]
+    pub step_in: u16,
+    /// Channels triggered so close to the sequencer's next step that it does not count for
+    /// their envelope (bits 0, 1 and 3) or their sweep (bit 4).
+    #[serde(skip)]
+    step_missed: u8,
     /// The low address bits last on the bus, for the stray wave memory reads.
     #[serde(skip)]
     pub addr_bus: u16,
     /// A half tick left over (the Advance clocks it in odd amounts).
     #[serde(skip)]
     half: u32,
+    /// Each square channel's duty output, as its last step left it. Saved after the rest of the
+    /// machine (`gb::GameBoy::save_state`).
+    #[serde(skip)]
+    duty_high: [bool; 2],
 }
 
 fn default_rate() -> u32 {
@@ -412,6 +434,8 @@ impl Default for Apu {
             chip: Chip::default(),
             cgb: false,
             rev_b_length: false,
+            rev_b_wave: false,
+            advance: false,
             rev_c: false,
             div_written: false,
             trig_lf: 1,
@@ -419,8 +443,12 @@ impl Default for Apu {
             agb: false,
             double_speed: false,
             div_high: false,
+            div_odd: false,
+            step_in: u16::MAX,
+            step_missed: 0,
             addr_bus: 0,
             half: 0,
+            duty_high: [false; 2],
         };
         // The values the boot ROM leaves (channel 1 has just played the boot chime).
         let boot: [(u16, u8); 9] = [
@@ -484,6 +512,29 @@ impl Apu {
         c
     }
 
+    /// The chip as a Game Boy's or a Color's start-up code leaves it: channel 1 still running
+    /// through the end of its chime, silent by now, and the frame sequencer part-way round
+    /// (Gambatte's `ch1_init_pos` and `init_env_counter` tests).
+    pub fn after_the_chime(&mut self, colour: bool, countdown: u16) {
+        self.chip.divider = u8::from(!colour);
+        let p = &mut self.chip.sq[0];
+        p.period = 0x7C1;
+        p.length = 0x40;
+        p.stepped = true;
+        p.clock.locked = true;
+        p.index = if colour { 6 } else { 3 };
+        p.countdown = countdown;
+        self.chip.sq[1].length = 0x40;
+        self.chip.noise.length = 0x40;
+        self.latch_duties();
+    }
+
+    /// The chip as the power switch leaves it, for a start-up file to play the chime on.
+    pub fn before_the_chime(&mut self) {
+        self.chip = Self::fresh_chip();
+        self.duty_high = [false; 2];
+    }
+
     /// Carries a state saved before the chip was modelled tick by tick over to the new model:
     /// the registers are the same, the channels pick up where they were as near as they can.
     pub fn adopt_legacy(&mut self) {
@@ -521,6 +572,7 @@ impl Apu {
         c.noise.background = c.active[3];
         c.divider = self.seq_step;
         self.chip = c;
+        self.latch_duties();
         for i in 0..2 {
             self.pulse_amp(i);
         }
@@ -565,9 +617,34 @@ impl Apu {
         if p.quiet {
             return;
         }
-        let duty = usize::from(self.regs[sq_reg(i, 1)] >> 6);
-        let v = if DUTY[duty][usize::from(p.index & 7)] != 0 { p.volume } else { 0 };
+        let v = if self.duty_high[i] { p.volume } else { 0 };
         self.set_amp(i, v);
+    }
+
+    /// The channel's place in its duty cycle moved: whether it is high now. A new duty choice
+    /// (NRx1) is not looked at until then (Gambatte's `ch1_duty0_to_duty3_pos3`).
+    fn latch_duty(&mut self, i: usize) {
+        let duty = usize::from(self.regs[sq_reg(i, 1)] >> 6);
+        self.duty_high[i] = DUTY[duty][usize::from(self.chip.sq[i].index & 7)] != 0;
+    }
+
+    fn latch_duties(&mut self) {
+        self.latch_duty(0);
+        self.latch_duty(1);
+    }
+
+    /// What a state keeps of the chip besides `chip`: the duty outputs and the missed steps.
+    pub fn latches(&self) -> ([bool; 2], u8) {
+        (self.duty_high, self.step_missed)
+    }
+
+    /// The same from a state; an older one does not say, and the duties follow from the places
+    /// in their cycles.
+    pub fn set_latches(&mut self, saved: Option<([bool; 2], u8)>) {
+        match saved {
+            Some((duty, missed)) => (self.duty_high, self.step_missed) = (duty, missed),
+            None => self.latch_duties(),
+        }
     }
 
     fn wave_amp(&mut self) {
@@ -681,6 +758,7 @@ impl Apu {
     fn sweep_trigger(&mut self) {
         let nr10 = self.regs[NR10];
         let lw = self.lf_write();
+        let old = self.old_chip();
         let s = &mut self.chip.sweep;
         if nr10 & 0x70 == 0 || s.countdown != 7 {
             return;
@@ -696,7 +774,10 @@ impl Apu {
         s.unshifted = nr10 & 7 == 0;
         s.countdown = ((nr10 >> 4) & 7) ^ 7;
         if s.calc == 0 {
+            // With no shift the check for overflow follows at once; before revision D, an M-cycle
+            // after the sequencer's step (Gambatte's `sweep_counter_timing_nr52`).
             s.instant = true;
+            s.reload += u8::from(old);
         }
     }
 
@@ -761,14 +842,15 @@ impl Apu {
             }
         }
         let div = self.chip.divider;
+        let missed = std::mem::take(&mut self.step_missed);
         if div & 7 == 7 {
-            for p in &mut self.chip.sq {
-                if !p.clock.high {
+            for (i, p) in self.chip.sq.iter_mut().enumerate() {
+                if !p.clock.high && missed & (1 << i) == 0 {
                     p.env_count = p.env_count.wrapping_sub(1) & 7;
                 }
             }
             let n = &mut self.chip.noise;
-            if !n.clock.high {
+            if !n.clock.high && missed & 8 == 0 {
                 n.env_count = n.env_count.wrapping_sub(1) & 7;
             }
         }
@@ -802,7 +884,7 @@ impl Apu {
                 }
             }
         }
-        if div & 3 == 3 {
+        if div & 3 == 3 && missed & 0x10 == 0 {
             self.chip.sweep.countdown = (self.chip.sweep.countdown + 1) & 7;
             self.sweep_trigger();
         }
@@ -1189,6 +1271,7 @@ impl Apu {
                 p.index = (p.index + 1) & 7;
                 p.quiet = false;
                 p.stepped = true;
+                self.latch_duty(i);
                 self.pulse_amp(i);
             }
             let p = &mut self.chip.sq[i];
@@ -1326,6 +1409,7 @@ impl Apu {
                     // double-speed tests' phase alternation counts from).
                     self.trig_lf = if std::mem::take(&mut self.div_written) { 0 } else { 1 };
                     self.chip = Self::fresh_chip();
+                    self.duty_high = [false; 2];
                     self.chip.lf = 1;
                     if self.div_high {
                         self.chip.skip = 2;
@@ -1354,6 +1438,11 @@ impl Apu {
                 }
                 let old_neg = self.regs[NR10] & 8 != 0 || self.old_chip();
                 self.regs[NR10] = v;
+                if v & 0x70 == 0 && self.chip.sweep.instant && self.old_chip() {
+                    // The sweep switched off before that check landed: there is none.
+                    self.chip.sweep.instant = false;
+                    self.chip.sweep.reload = 0;
+                }
                 let s = &self.chip.sweep;
                 if s.shadow + s.completed + u16::from(old_neg) > 0x7FF && v & 8 == 0 {
                     self.silence(0);
@@ -1478,16 +1567,22 @@ impl Apu {
             let old_top = self.regs[reg] & 7;
             let p = &mut self.chip.sq[ch];
             // A period leaving $7xx right as it would reload steps back (the countdown reloads
-            // from the old period; the sample index must not move).
-            if v & 0x80 == 0 && was_active && old_top == 7 && v & 7 != 7 && (ce || p.countdown & 1 != 0)
+            // from the old period; the sample index must not move). An Advance, like a Game Boy,
+            // only does it on every other tick (SameSuite's channel_1_freq_change_timing-A).
+            if v & 0x80 == 0 && was_active && old_top == 7 && v & 7 != 7 && (ce && !self.advance || old && self.cgb || p.countdown & 1 != 0)
                 && p.stepped && p.countdown >> 1 == (p.period ^ 0x7FF) {
                 p.index = p.index.wrapping_sub(1) & 7;
                 p.quiet = false;
+                self.latch_duty(ch);
             }
         }
         let old_period = self.chip.sq[ch].period;
         let mut lf = self.trig_lf();
         let live_lf = self.lf_write();
+        // A Color's chip from before revision D starts on the 1 MHz cycle under way rather than
+        // the next (Gambatte's `pos6_to_pos7_timing_ds_6` and `speedchange` tests).
+        let early = old && self.cgb;
+        let phase = if self.double_speed { u8::from(!self.div_odd) } else { lf };
         {
             let p = &mut self.chip.sq[ch];
             p.period = (p.period & 0xFF) | (u16::from(v & 7) << 8);
@@ -1503,6 +1598,7 @@ impl Apu {
             let div_since_toggle = std::mem::take(&mut self.div_written);
             let nrx2 = self.regs[sq_reg(ch, 2)];
             let mut unquiet = false;
+            let before = self.chip.sq[ch].index;
             {
                 let p = &mut self.chip.sq[ch];
                 p.clock.locked = false;
@@ -1513,7 +1609,7 @@ impl Apu {
                         p.index = (p.index + 1) & 7;
                         unquiet = true;
                     }
-                    p.delay = 6 - lf;
+                    p.delay = if early { 5 - phase } else { 6 - lf };
                     p.countdown = (p.period ^ 0x7FF) * 2 + u16::from(p.delay);
                 } else {
                     // A restart after a DIV write since the switch-on follows the
@@ -1532,15 +1628,22 @@ impl Apu {
                         }
                     }
                     // Already playing, the sound starts two ticks sooner.
-                    p.delay = 4 - lf + extra;
+                    p.delay = if early { 3 - phase } else { 4 - lf } + extra;
                     p.countdown = (p.period ^ 0x7FF) * 2 + u16::from(p.delay);
                 }
                 p.volume = nrx2 >> 4;
+            }
+            if self.chip.sq[ch].index != before {
+                self.latch_duty(ch);
             }
             if self.chip.active[ch] {
                 self.pulse_amp(ch);
             }
             self.chip.sq[ch].env_count = nrx2 & 7;
+            self.step_missed &= !(1 << ch);
+            if self.step_in <= 1 {
+                self.step_missed |= 1 << ch;
+            }
             if nrx2 & 0xF8 != 0 && !self.chip.active[ch] {
                 self.chip.active[ch] = true;
                 self.set_amp(ch, 0);
@@ -1573,6 +1676,10 @@ impl Apu {
                 }
                 s.hold = 2 - lf + if cgb_hold { 2 } else { 0 };
                 s.countdown = ((nr10 >> 4) & 7) ^ 7;
+                self.step_missed &= !0x10;
+                if self.step_in <= if self.cgb { 2 } else { 1 } {
+                    self.step_missed |= 0x10;
+                }
             }
         }
         self.length_glitch_pulse(ch, v);
@@ -1641,10 +1748,15 @@ impl Apu {
         // the frame step in the boundary M-cycle (unlike the squares' and noise's
         // NRx4 writes), so the pre-step parity in `glitch_odd` is wrong for it.
         let odd = self.chip.divider & 1 == 1;
+        let late = self.rev_b_wave && v & 0xC0 == 0;
         let w = &mut self.chip.wave;
+        if late && !w.length_on && odd && w.length == 0 {
+            self.silence(2);
+            return;
+        }
         if (v & 0x40 != 0 || self.rev_b_length) && !w.length_on && odd && w.length != 0 {
             w.length -= 1;
-            if w.length == 0 {
+            if w.length == 0 && !late {
                 if v & 0x80 != 0 {
                     w.length = 0xFF;
                 } else {
@@ -1675,6 +1787,10 @@ impl Apu {
                 n.volume = nr42 >> 4;
                 n.out = false;
                 n.env_count = nr42 & 7;
+                self.step_missed &= !8;
+                if self.step_in <= 1 {
+                    self.step_missed |= 8;
+                }
                 n.stepped_counter = n.phase & 3 == 2;
                 if nr42 & 0xF8 != 0 {
                     self.chip.active[3] = true;

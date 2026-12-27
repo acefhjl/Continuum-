@@ -168,15 +168,16 @@ fi
 if [ ! -d alyosha ]; then
   fetch_repo alyosha-tas/gba-tests 66f5f1d60cd7030b600606886c76f5c821ecaf9d alyosha || echo "alyosha gba-tests download failed (optional)"
 fi
-# SameSuite's sound tests (MIT): built from source with rgbds (its release for Linux), both pinned.
+# SameSuite's tests, the sound ones apart from the rest (MIT): built from source with rgbds (its release for Linux), both pinned.
 # They read the channels back a sample at a time on a Color. Optional, like the rest.
-if [ ! -d samesuite-apu ]; then
+if [ ! -d samesuite-apu ] || [ ! -d samesuite-rest ]; then
   (set -e
    fetch_repo LIJI32/SameSuite f15645fb049a47ea235f6d2c9a033e72d8087901 samesuite-src
    mkdir -p rgbds && curl -fsSL https://github.com/gbdev/rgbds/releases/download/v1.0.4/rgbds-linux-x86_64.tar.xz | tar xJ -C rgbds
    PATH="$PWD/rgbds:$PATH" make -s -C samesuite-src >/dev/null
    mkdir -p samesuite-apu && find samesuite-src/apu -name '*.gb' -exec cp {} samesuite-apu/ \;
-   rm -rf samesuite-src) || { rm -rf samesuite-apu samesuite-src; echo "SameSuite build failed (optional)"; }
+   mkdir -p samesuite-rest && find samesuite-src -name '*.gb' -not -path '*/apu/*' -exec cp {} samesuite-rest/ \;
+   rm -rf samesuite-src) || { rm -rf samesuite-apu samesuite-rest samesuite-src; echo "SameSuite build failed (optional)"; }
 fi
 # Mealybug Tearoom tests (MIT): mid-scanline register changes, for the exact (pixel-by-pixel)
 # drawer. Pinned: the expected pictures and the pass list in tests/roms.rs belong to this commit.
@@ -214,7 +215,7 @@ absent=""
 for f in cpu_instrs.gb instr_timing.gb mem_timing.gb halt_bug.gb oam_bug/oam_bug.gb sound dmg-acid2.gb \
   dmg-acid2-reference.png dmg-acid2-reference-cgb.png cgb-acid2.gbc cgb-acid2-reference.png mts $CSP \
   fuzzarm/FuzzARM.gba ags-aging/AGBEEG_AGING_CARTRIDGE.gba mgba-suite-rom/suite.gba hw-test sst jsmolka \
-  alyosha samesuite-apu mealybug gba-link/LinkWireless_demo.gba homebrew/pong.gba homebrew/wigly-hunt.gba \
+  alyosha samesuite-apu samesuite-rest mealybug gba-link/LinkWireless_demo.gba homebrew/pong.gba homebrew/wigly-hunt.gba \
   homebrew/sym-merged.gba homebrew/skyland.gba homebrew/voxelburg.gba; do
   [ -s "$f" ] || absent="$absent $f"
 done

@@ -439,6 +439,7 @@ impl Cpu {
         self.pause.ran = true;
         self.pause.fresh = true;
         if bus.waiting() == 0 {
+            bus.end_dma_at_halt();
             self.sleep(bus);
         } else if self.ime {
             // The interrupt is taken, and returns to the HALT, which then halts (SameSuite
@@ -459,8 +460,11 @@ impl Cpu {
         bus.tick();
         let waiting = bus.waiting() != 0;
         let copy_due = bus.copy_due();
-        // DIV stands still while the CPU is stopped, and an M-cycle more with interrupts off.
-        let second = bus.cgb && bus.speed_prepare && !waiting;
+        // DIV stands still while the CPU is stopped, and an M-cycle more with interrupts off. When
+        // an interrupt stops the CPU from stopping, a CGB C or earlier still holds it (AGE
+        // spsw-interrupts, which has a version for each).
+        let old = bus.ppu.cgb_rev == crate::ppu::CgbRev::C;
+        let second = bus.cgb && bus.speed_prepare && (!waiting || self.ime && old);
         bus.stop(u8::from(second) + u8::from(!self.ime));
         self.pause.ran = true;
         if bus.cgb && bus.speed_prepare {

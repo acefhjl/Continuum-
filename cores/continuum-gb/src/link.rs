@@ -19,6 +19,13 @@
 //! all, the machine driving the clock gives up after [`ANSWER_FRAMES`] and reads all 1s, the way
 //! a console whose cable has been pulled out does, rather than leaving the game waiting for ever.
 //!
+//! Infrared goes the same way: a lamp going on or off is a **light** packet, with the time since
+//! the change before it. A phone's connection delivers a frame's worth of them in a bunch, so the
+//! other end plays them back [`LIGHT_DELAY`] later with the gaps they were made with, and the
+//! pulses keep their shape. What cannot be kept is how soon an answer comes back, so a game that
+//! wants its answer within a thousandth of a second only gets it with both consoles on one phone
+//! (`dual.rs`).
+//!
 //! The app never has to understand any of this: it carries [`PACKET_LEN`]-byte blocks from one
 //! phone to the other and back, in order, and the rules stay in here. See .kiro/notes/docs/CBOY_NIGHT.md for
 //! the three calls the engine owes this module.
@@ -32,6 +39,14 @@ use crate::bus::Bus;
 pub const PACKET_LEN: usize = 3;
 const TAG_CLOCK: u8 = b'C';
 const TAG_ANSWER: u8 = b'A';
+const TAG_LIGHT: u8 = b'L';
+const TAG_DARK: u8 = b'D';
+
+/// The unit of time between two changes of a lamp, in picture dots: two microseconds.
+const LIGHT_UNIT: u64 = 8;
+/// How far behind the other console's its light is shown here: a frame and a bit, so the next
+/// bunch is in before this one has been played out.
+pub const LIGHT_DELAY: u64 = 80_000;
 
 /// How many frames the machine driving the clock waits for an answer before deciding the cable
 /// is gone. Six frames is about a tenth of a second: long enough for a phone-to-phone round trip
@@ -43,6 +58,8 @@ pub const ANSWER_FRAMES: u32 = 6;
 /// listening, and then the bytes are worthless anyway; the cap is what stops them filling the
 /// phone's memory.
 const QUEUE_MAX: usize = 256;
+/// The same for light, of which a frame can hold hundreds.
+const LIGHT_QUEUE_MAX: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Packet {
@@ -50,6 +67,8 @@ pub enum Packet {
     Clock { seq: u8, byte: u8 },
     /// What the other end's shift register held when it was clocked.
     Answer { seq: u8, byte: u8 },
+    /// This end's infrared lamp went on or off, `gap` units after the change before.
+    Light { on: bool, gap: u16 },
 }
 
 impl Packet {
@@ -57,6 +76,10 @@ impl Packet {
         match *self {
             Packet::Clock { seq, byte } => [TAG_CLOCK, seq, byte],
             Packet::Answer { seq, byte } => [TAG_ANSWER, seq, byte],
+            Packet::Light { on, gap } => {
+                let [low, high] = gap.to_le_bytes();
+                [if on { TAG_LIGHT } else { TAG_DARK }, low, high]
+            }
         }
     }
 
@@ -70,6 +93,7 @@ impl Packet {
         match tag {
             TAG_CLOCK => Some(Packet::Clock { seq, byte }),
             TAG_ANSWER => Some(Packet::Answer { seq, byte }),
+            TAG_LIGHT | TAG_DARK => Some(Packet::Light { on: tag == TAG_LIGHT, gap: u16::from_le_bytes([seq, byte]) }),
             _ => None,
         }
     }
@@ -89,6 +113,10 @@ pub struct Cable {
     /// The byte this end is waiting for an answer to, and how many frames it has waited.
     awaiting: Option<u8>,
     waited: u32,
+    /// When this end's lamp last changed, in `LIGHT_UNIT`s, and when the other end's last change
+    /// is shown here, in dots.
+    light_sent: u64,
+    light_shown: u64,
 }
 
 impl Default for Cable {
@@ -107,6 +135,8 @@ impl Cable {
             next_seq: 0,
             awaiting: None,
             waited: 0,
+            light_sent: 0,
+            light_shown: 0,
         }
     }
 
@@ -124,12 +154,17 @@ impl Cable {
     /// Puts the machine on the cable, or takes it off, before a frame runs.
     pub fn attach(&self, bus: &mut Bus) {
         bus.link_connected = self.connected;
+        if self.connected {
+            bus.ir.facing = true;
+        } else if bus.ir.facing {
+            bus.ir.alone(bus.dots);
+        }
     }
 
     /// A block the app has carried over from the other phone.
     pub fn deliver(&mut self, bytes: &[u8]) {
         if let Some(p) = Packet::decode(bytes) {
-            if self.inbox.len() < QUEUE_MAX {
+            if self.inbox.len() < room(p) {
                 self.inbox.push_back(p.encode());
             }
         }
@@ -141,7 +176,7 @@ impl Cable {
     }
 
     fn send(&mut self, p: Packet) {
-        if self.out.len() < QUEUE_MAX {
+        if self.out.len() < room(p) {
             self.out.push_back(p.encode());
         }
     }
@@ -173,8 +208,24 @@ impl Cable {
                         bus.link_answer(byte);
                     }
                 }
+                Some(Packet::Light { on, gap }) => {
+                    // After a pause (or a clock that started again) the first change is shown a
+                    // fixed time from now, and the ones after it by their gaps.
+                    let next = self.light_shown + u64::from(gap) * LIGHT_UNIT;
+                    let latest = bus.dots + 2 * LIGHT_DELAY;
+                    let when = if gap == u16::MAX || next < bus.dots || next > latest { bus.dots + LIGHT_DELAY } else { next };
+                    self.light_shown = when;
+                    bus.ir.shine(when, on);
+                }
                 None => {}
             }
+        }
+        while let Some((when, on)) = bus.ir.out.pop_front() {
+            let at = when / LIGHT_UNIT;
+            // The first one after a pause says so, and so does one after the clock went back.
+            let gap = at.checked_sub(self.light_sent).map_or(u16::MAX, |g| g.min(u64::from(u16::MAX)) as u16);
+            self.light_sent = at;
+            self.send(Packet::Light { on, gap });
         }
         while let Some(byte) = bus.link_out.pop_front() {
             let seq = self.next_seq;
@@ -192,6 +243,10 @@ impl Cable {
             }
         }
     }
+}
+
+fn room(p: Packet) -> usize {
+    if matches!(p, Packet::Light { .. }) { LIGHT_QUEUE_MAX } else { QUEUE_MAX }
 }
 
 #[cfg(test)]
@@ -220,7 +275,7 @@ mod tests {
 
     #[test]
     fn a_packet_survives_the_trip_and_rubbish_is_refused() {
-        for p in [Packet::Clock { seq: 7, byte: 0x5A }, Packet::Answer { seq: 255, byte: 0 }] {
+        for p in [Packet::Clock { seq: 7, byte: 0x5A }, Packet::Answer { seq: 255, byte: 0 }, Packet::Light { on: true, gap: 0x1234 }, Packet::Light { on: false, gap: 9 }] {
             assert_eq!(Packet::decode(&p.encode()), Some(p));
         }
         assert_eq!(Packet::decode(&[b'C', 0, 0, 0]), None, "too long");

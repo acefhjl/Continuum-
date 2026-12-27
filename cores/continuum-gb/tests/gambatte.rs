@@ -155,6 +155,9 @@ fn run(c: &Case, exact: bool) -> Result<(), String> {
     let mut gb = GameBoy::new_mode(data, c.cgb).map_err(|e| e.to_string())?;
     // The Color the answers were read off is a CPU CGB C.
     gb.set_cgb_revision(continuum_gb::ppu::CgbRev::C);
+    // Its Game Boy changes a palette at once, where the one Mealybug photographed shows the old
+    // and the new together for a dot (`dmgpalette_during_m3`).
+    gb.bus.ppu.palette_at_once = true;
     gb.bus.ppu.exact = exact;
     // The suite's own runner looks at the sixteenth frame's worth of picture and sound.
     let run_to = |gb: &mut GameBoy, frames: u64| {
@@ -228,23 +231,23 @@ const FLOOR: &[(&str, usize)] = &[
     ("cgb:m2int_m3stat", 34), // of 34
     ("cgb:miscmstatirq", 140), // of 140
     ("cgb:oam_access", 45), // of 45
-    ("cgb:oamdma", 414), // of 418
+    ("cgb:oamdma", 418), // of 418
     ("cgb:scx_during_m3", 94), // of 97
     ("cgb:scy", 43), // of 43
-    ("cgb:serial", 44), // of 46
-    ("cgb:sound", 146), // of 161
-    ("cgb:speedchange", 230), // of 242
-    ("cgb:sprites", 379), // of 380
-    ("cgb:tima", 117), // of 119
+    ("cgb:serial", 46), // of 46
+    ("cgb:sound", 161), // of 161
+    ("cgb:speedchange", 242), // of 242
+    ("cgb:sprites", 380), // of 380
+    ("cgb:tima", 119), // of 119
     ("cgb:undef_ops", 10), // of 10
     ("cgb:vram_m3", 35), // of 35
     ("cgb:vramw_m3end", 24), // of 24
-    ("cgb:window", 271), // of 273
+    ("cgb:window", 273), // of 273
     ("dmg:bgtiledata", 16), // of 16
     ("dmg:bgtilemap", 16), // of 16
     ("dmg:display_startstate", 4), // of 4
     ("dmg:div", 2), // of 2
-    ("dmg:dmgpalette_during_m3", 9), // of 17
+    ("dmg:dmgpalette_during_m3", 17), // of 17
     ("dmg:enable_display", 67), // of 68
     ("dmg:halt", 75), // of 75
     ("dmg:irq_precedence", 20), // of 20
@@ -272,18 +275,18 @@ const FLOOR: &[(&str, usize)] = &[
     ("dmg:m2int_m3stat", 10), // of 10
     ("dmg:miscmstatirq", 139), // of 139
     ("dmg:oam_access", 24), // of 24
-    ("dmg:oamdma", 386), // of 393
+    ("dmg:oamdma", 393), // of 393
     ("dmg:scx_during_m3", 41), // of 44
     ("dmg:scy", 24), // of 24
     ("dmg:serial", 36), // of 36
-    ("dmg:sound", 125), // of 139
+    ("dmg:sound", 139), // of 139
     ("dmg:speedchange", 2), // of 2
-    ("dmg:sprites", 95), // of 96
+    ("dmg:sprites", 96), // of 96
     ("dmg:tima", 113), // of 113
     ("dmg:undef_ops", 10), // of 10
     ("dmg:vram_m3", 15), // of 15
     ("dmg:vramw_m3end", 12), // of 12
-    ("dmg:window", 193), // of 203
+    ("dmg:window", 203), // of 203
 ];
 
 #[test]

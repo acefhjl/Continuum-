@@ -1754,6 +1754,9 @@ pub unsafe extern "C" fn retro_run() {
         let saved = core.snapshot();
         // The second Game Boy's sound held over is not part of a state, so it is put back too.
         let held_over = core.second.as_ref().map(|t| t.leftover.clone());
+        // Nor are the clock the infrared goes by and the light still on its way.
+        let light = |b: &crate::bus::Bus| (b.dots, b.ir.clone());
+        let lights = (light(&core.gb.bus), core.second.as_ref().map(|t| light(&t.gb.bus)));
         for n in 0..ahead {
             core.feed(&inputs);
             core.run_one(n + 1 == ahead);
@@ -1766,6 +1769,10 @@ pub unsafe extern "C" fn retro_run() {
         core.out = shown;
         if let (Some(two), Some(left)) = (core.second.as_mut(), held_over) {
             two.leftover = left;
+        }
+        (core.gb.bus.dots, core.gb.bus.ir) = lights.0;
+        if let (Some(two), Some(light)) = (core.second.as_mut(), lights.1) {
+            (two.gb.bus.dots, two.gb.bus.ir) = light;
         }
     }
     // Rumble on change only.
@@ -1841,8 +1848,9 @@ pub extern "C" fn retro_serialize_size() -> usize {
 
 #[no_mangle]
 pub unsafe extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool {
-    let Ok(slot) = CORE.lock() else { return false };
-    let Some(core) = slot.as_ref() else { return false };
+    let Ok(mut slot) = CORE.lock() else { return false };
+    let Some(core) = slot.as_mut() else { return false };
+    core.gb.bus.cart.wall_clock = now_secs();
     let state = core.snapshot();
     if data.is_null() || state.len() > size {
         return false;

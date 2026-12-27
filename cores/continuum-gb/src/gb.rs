@@ -64,6 +64,10 @@ const TIMING_MAGIC: &[u8; 4] = b"TIME";
 const UNLICENSED_MAGIC: &[u8; 4] = b"UNLB";
 /// What the STAT interrupt goes by (stat.rs), after those.
 const ASKS_MAGIC: &[u8; 4] = b"ASKS";
+/// Marks what the sound chip holds besides `apu::Chip`, after that.
+const SOUND_MAGIC: &[u8; 4] = b"SND2";
+/// The infrared port, after that, for a game that has used it.
+const INFRARED_MAGIC: &[u8; 4] = b"INFR";
 
 /// The longest loop watched, in instructions.
 const WAIT_LOOP_MAX: usize = 16;
@@ -87,6 +91,13 @@ const STATE_MAGIC: &[u8; 8] = b"CGBSTAT4";
 /// MMM01/MBC6/TAMA5 registers and the pixel FIFO were added to the saved machine, so it is
 /// 2,508 bytes shorter than the same machine saved now.
 const LEGACY_STATE_MAGIC: &[u8; 8] = b"CGBSTAT3";
+
+/// How long after the start-up code channel 1, still running from the chime, takes its next
+/// step, in the sound chip's 2 MHz ticks (Gambatte's `ch1_init_pos` tests; an Advance, from
+/// Gambatte itself, two sooner than a Color).
+const CHIME_DMG: u16 = 139;
+const CHIME_CGB: u16 = 75;
+const CHIME_AGB: u16 = 73;
 
 impl GameBoy {
     pub fn new(rom: Vec<u8>) -> Result<GameBoy, String> {
@@ -122,6 +133,12 @@ impl GameBoy {
         // black-and-white one, after writing the colours it picked.
         let colour_start = !cgb && matches!(model, Model::Cgb | Model::Agb) && boot.as_ref().is_some_and(|b| b.len() == 0x900);
         let mut gb = Self::build(cart, cgb || colour_start);
+        if !matches!(model, Model::Dmg | Model::Dmg0 | Model::Mgb) || boot.is_some() {
+            // A Super Game Boy's start-up code, and a Color's for a black-and-white game, leave
+            // the map empty.
+            gb.bus.ppu.vram[0x1800..0x2000].fill(0);
+            gb.bus.ppu.leftover = false;
+        }
         let c = &mut gb.cpu;
         match (model, cgb) {
             (Model::Mgb, _) => c.a = 0xFF,
@@ -189,6 +206,9 @@ impl GameBoy {
             }
             _ => {}
         }
+        if boot.is_none() && matches!(model, Model::Cgb | Model::Agb) {
+            gb.bus.apu.after_the_chime(true, if model == Model::Agb { CHIME_AGB } else { CHIME_CGB });
+        }
         if let Some(boot) = boot {
             let want = if cgb || colour_start { 0x900 } else { 0x100 };
             if boot.len() != want {
@@ -201,11 +221,13 @@ impl GameBoy {
             (c.a, c.f, c.b, c.c, c.d, c.e, c.h, c.l, c.sp, c.pc) = (0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
             gb.bus.sgb = sgb;
             gb.bus.ppu.lcdc = 0;
+            gb.bus.apu.before_the_chime();
         }
         // An Advance draws a Color game's picture the way a CGB E does (the Mealybug PPU
         // documentation; SameBoy).
         if model == Model::Agb {
             gb.bus.ppu.cgb_rev = crate::ppu::CgbRev::E;
+            gb.bus.apu.advance = true;
         }
         gb.console = console;
         gb.bus.start_serial_clock();
@@ -229,6 +251,7 @@ impl GameBoy {
     /// whether or not the write enables it).
     pub fn set_cgb_revision_b(&mut self) {
         self.bus.apu.rev_b_length = true;
+        self.bus.apu.rev_b_wave = true;
     }
 
     /// Which Color revision draws the picture (`ppu::CgbRev`). An Advance is not a Color of
@@ -308,6 +331,13 @@ impl GameBoy {
         } else {
             Cpu::default()
         };
+        bus.power_on_ram();
+        if !cgb {
+            // The logo is in video memory, where a few games look for it, but it is not shown.
+            bus.ppu.dmg_logo_map();
+            bus.ppu.leftover = true;
+        }
+        bus.apu.after_the_chime(cgb, if cgb { CHIME_CGB } else { CHIME_DMG });
         bus.start_serial_clock();
         GameBoy { cpu, bus, compat: None, console: Model::Auto, wait: WaitLoop::default() }
     }
@@ -443,6 +473,15 @@ impl GameBoy {
         // And what the STAT interrupt goes by.
         out.extend(ASKS_MAGIC);
         out.extend(bincode::serialize(&self.bus.ppu.asks).unwrap_or_default());
+        // And the sound chip's latches, and whether the game has touched the picture yet.
+        out.extend(SOUND_MAGIC);
+        out.extend(bincode::serialize(&(self.bus.apu.latches(), self.bus.ppu.leftover)).unwrap_or_default());
+        // And the infrared port, for a game that has used it.
+        let ir = self.bus.ir.settled(self.bus.dots);
+        if !ir.untouched() {
+            out.extend(INFRARED_MAGIC);
+            out.extend(bincode::serialize(&ir).unwrap_or_default());
+        }
         // A BESS footer, so another BESS-compliant emulator can read this state as a
         // portable best-effort state (its CORE block points at the raw buffers above).
         // The native decoder ignores trailing bytes, so an older cBoy loads it too.
@@ -482,6 +521,8 @@ impl GameBoy {
         let board = self.bus.cart.unlicensed.board;
         let mut unlicensed = Unlicensed::new(board);
         let mut asks: Option<crate::ppu::Asks> = None;
+        let mut latches = None;
+        let mut leftover = false;
         if let Some(t) = timing {
             type Timing = (crate::ppu::Clock, crate::bus::Clocking, crate::cpu::Pause);
             let clock: Timing = crate::state_decode(t)?;
@@ -494,15 +535,30 @@ impl GameBoy {
                 rest = r.get(used..).unwrap_or_default();
             }
             if let Some(r) = rest.strip_prefix(&ASKS_MAGIC[..]) {
-                asks = Some(crate::state_decode(r)?);
+                let a: crate::ppu::Asks = crate::state_decode(r)?;
+                let used = bincode::serialized_size(&a).map_err(|e| e.to_string())? as usize;
+                asks = Some(a);
+                rest = r.get(used..).unwrap_or_default();
+            }
+            if let Some(r) = rest.strip_prefix(&SOUND_MAGIC[..]) {
+                let kept: (([bool; 2], u8), bool) = crate::state_decode(r)?;
+                let used = bincode::serialized_size(&kept).map_err(|e| e.to_string())? as usize;
+                (latches, leftover) = (Some(kept.0), kept.1);
+                rest = r.get(used..).unwrap_or_default();
+            }
+            if let Some(r) = rest.strip_prefix(&INFRARED_MAGIC[..]) {
+                next.bus.ir = crate::state_decode(r)?;
             }
         }
+        next.bus.apu.set_latches(latches);
+        next.bus.ppu.leftover = leftover;
         next.bus.cart.unlicensed = unlicensed;
         next.bus.cart.rom = std::mem::take(&mut self.bus.cart.rom);
         // The cheat codes the app switched on stay on (they're not in the state).
         next.bus.cheats = std::mem::take(&mut self.bus.cheats);
         next.bus.link_loopback = self.bus.link_loopback;
         next.bus.link_connected = self.bus.link_connected;
+        next.bus.ir.facing = self.bus.ir.facing;
         // The printer on the link port is a peripheral, not part of the Game Boy, so
         // it is not in the state either; the one attached stays attached.
         next.bus.printer = std::mem::take(&mut self.bus.printer);
@@ -511,6 +567,10 @@ impl GameBoy {
         next.bus.cgb_hardware = self.bus.cgb_hardware;
         next.bus.ppu.cgb_hardware = self.bus.ppu.cgb_hardware;
         next.bus.ppu.cgb_rev = self.bus.ppu.cgb_rev;
+        next.bus.ppu.palette_at_once = self.bus.ppu.palette_at_once;
+        let (to, from) = (&mut next.bus.apu, &self.bus.apu);
+        (to.advance, to.rev_c) = (from.advance, from.rev_c);
+        (to.rev_b_length, to.rev_b_wave) = (from.rev_b_length, from.rev_b_wave);
         // Which drawer makes the picture, and the layer/frame-skip switches, are core options,
         // not hardware state, so they are not in the state - but a loaded machine must keep the
         // ones the app picked, or it draws with the other drawer and its window line (and so its

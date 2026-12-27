@@ -37,7 +37,7 @@ pub const BESS_MAGIC: &[u8; 4] = b"BESS";
 pub struct BessInfo {
     pub name: Option<String>,
     pub model: Option<String>,
-    pub cboy: Option<(bool, u16, [u8; 3])>,
+    pub cboy: Option<(bool, u16, [u8; 4])>,
 }
 
 /// Find a BESS footer at the end of `data`. Returns the info from its NAME and
@@ -78,7 +78,9 @@ pub fn find_bess(data: &[u8]) -> Option<BessInfo> {
                 if len >= 6 {
                     let stopped = data[body] != 0;
                     let halt = u16::from_le_bytes(data[body + 1..body + 3].try_into().ok()?);
-                    let scratch = [data[body + 3], data[body + 4], data[body + 5]];
+                    // $FF74 came later, at the end.
+                    let last = if len >= 7 { data[body + 6] } else { 0 };
+                    let scratch = [data[body + 3], data[body + 4], data[body + 5], last];
                     info.cboy = Some((stopped, halt, scratch));
                 }
             }
@@ -175,6 +177,15 @@ pub fn import(gb: &mut GameBoy, data: &[u8]) -> Result<(), String> {
             next.bus.cart.rtc.latched[i] = rtc[0x14 + i * 4];
         }
     }
+    if let (Some(b), MbcKind::HuC3) = (find(b"HUC3").filter(|b| b.len() >= 0x11), next.bus.cart.kind) {
+        let word = |at: usize| u16::from_le_bytes([b[at], b[at + 1]]);
+        let clock = &mut next.bus.cart.huc3;
+        (clock.minutes, clock.days) = (word(0x08) % 1440, word(0x0A));
+        clock.set_alarm(word(0x0C), word(0x0E), b[0x10] & 1 != 0);
+    }
+    // A cartridge's infrared part is switched in by the same registers.
+    let (dots, eye) = (next.bus.dots, next.bus.cart.infrared().is_some());
+    next.bus.ir.cart_eye(dots, eye);
     crate::memory_map::replace_game_boy(gb, next);
     Ok(())
 }
@@ -267,11 +278,24 @@ pub fn append_bess(out: &mut Vec<u8>, gb: &GameBoy) {
         for (i, v) in rtc.regs.iter().chain(&rtc.latched).enumerate() {
             body[i * 4] = *v;
         }
+        // When this was: an emulator that lets the clock run on while the game is closed counts
+        // from here.
+        body[0x28..0x30].copy_from_slice(&gb.bus.cart.wall_clock.to_le_bytes());
         block(out, b"RTC ", &body);
+    }
+    if gb.bus.cart.kind == MbcKind::HuC3 {
+        let clock = &gb.bus.cart.huc3;
+        let (minutes, days, on) = clock.alarm();
+        let mut body = gb.bus.cart.wall_clock.to_le_bytes().to_vec();
+        for v in [clock.minutes, clock.days, minutes, days] {
+            body.extend(v.to_le_bytes());
+        }
+        body.push(u8::from(on));
+        block(out, b"HUC3", &body);
     }
     // CBOY: cBoy's own transient state, which the native layout does not carry:
     // whether the CPU was stopped, the M-cycles left in a speed-switch halt, and
-    // the Color's scratch bytes ($FF72/$FF73/$FF75). Another BESS reader ignores
+    // the Color's scratch bytes ($FF72/$FF73/$FF75/$FF74). Another BESS reader ignores
     // an unknown block, so this stays interoperable.
     let mut cboy = vec![u8::from(gb.cpu.stopped), (gb.cpu.speed_halt & 0xFF) as u8, (gb.cpu.speed_halt >> 8) as u8];
     cboy.extend_from_slice(&gb.bus.scratch);
@@ -365,6 +389,87 @@ mod tests {
         }
     }
 
+    /// The state as another emulator would have written it: only the footer counts.
+    fn foreign(gb: &GameBoy) -> Vec<u8> {
+        let mut state = gb.save_state();
+        state[..8].copy_from_slice(b"SOMEBODY");
+        state
+    }
+
+    fn cartridge(kind: u8) -> GameBoy {
+        let mut rom = vec![0u8; 0x20000];
+        (rom[0x147], rom[0x149]) = (kind, 3);
+        GameBoy::new(rom).unwrap()
+    }
+
+    /// The MBC block of a state, as address and value.
+    fn mbc(state: &[u8]) -> Vec<(u16, u8)> {
+        let all = blocks(state).unwrap();
+        let body = all.iter().find(|(id, _)| *id == b"MBC ").unwrap().1;
+        body.chunks_exact(3).map(|w| (u16::from_le_bytes([w[0], w[1]]), w[2])).collect()
+    }
+
+    #[test]
+    fn a_running_rumble_motor_crosses_over() {
+        for on in [false, true] {
+            let mut gb = cartridge(0x1E);
+            gb.bus.write(0x0000, 0x0A);
+            gb.bus.write(0x4000, 2 | u8::from(on) << 3);
+            assert_eq!(mbc(&foreign(&gb)).last(), Some(&(0x4000, 2 | u8::from(on) << 3)), "as SameBoy writes it");
+            let mut other = cartridge(0x1E);
+            other.load_state(&foreign(&gb)).unwrap();
+            assert_eq!(other.bus.cart.motor, on);
+            assert_eq!(mbc(&foreign(&other)), mbc(&foreign(&gb)));
+        }
+    }
+
+    #[test]
+    fn the_cameras_registers_and_picture_cross_over() {
+        let mut gb = cartridge(0xFC);
+        gb.bus.write(0x0000, 0x0A);
+        gb.bus.write(0x4000, 0x10);
+        for i in 1..0x36u16 {
+            gb.bus.write(0xA000 + i, 0x40 + i as u8);
+        }
+        gb.bus.write(0xA000, 0x06);
+        gb.bus.write(0x4000, 0x03);
+        gb.bus.write(0xA123, 0x99);
+        let state = foreign(&gb);
+        let writes = mbc(&state);
+        assert!(writes.len() * 3 <= 0x1000, "SameBoy's limit for the block");
+        assert_eq!(writes.last(), Some(&(0x4000, 0x03)), "the bank is the game's again at the end");
+        let mut other = cartridge(0xFC);
+        other.load_state(&state).unwrap();
+        assert_eq!(other.bus.cart.camera_registers(), gb.bus.cart.camera_registers());
+        assert_eq!(other.bus.read(0xA123), 0x99);
+        // Half way through a picture: the other one takes it again, and is as busy.
+        gb.bus.write(0x4000, 0x10);
+        gb.bus.write(0xA000, 0x07);
+        other.load_state(&foreign(&gb)).unwrap();
+        assert_eq!(other.bus.read(0xA000) & 1, 1);
+        assert_eq!(other.bus.cart.camera_registers(), gb.bus.cart.camera_registers());
+    }
+
+    #[test]
+    fn a_huc3_clock_and_alarm_cross_over() {
+        let mut gb = cartridge(0xFE);
+        (gb.bus.cart.huc3.minutes, gb.bus.cart.huc3.days) = (754, 300);
+        gb.bus.cart.huc3.set_alarm(1000, 301, true);
+        gb.bus.cart.wall_clock = 1_700_000_000;
+        gb.bus.write(0x2000, 5);
+        gb.bus.write(0x0000, 0x0E);
+        let state = foreign(&gb);
+        let all = blocks(&state).unwrap();
+        let body = all.iter().find(|(id, _)| *id == b"HUC3").unwrap().1;
+        assert_eq!((body.len(), &body[..8]), (0x11, &1_700_000_000u64.to_le_bytes()[..]));
+        let mut other = cartridge(0xFE);
+        other.load_state(&state).unwrap();
+        let clock = &other.bus.cart.huc3;
+        assert_eq!((clock.minutes, clock.days, clock.alarm()), (754, 300, (1000, 301, true)));
+        assert_eq!(other.bus.cart.rom_bank, 5);
+        assert!(other.bus.cart.infrared().is_some());
+    }
+
     #[test]
     fn a_damaged_footer_is_refused_and_changes_nothing() {
         let mut gb = GameBoy::new(vec![0u8; 0x8000]).unwrap();
@@ -386,15 +491,15 @@ mod tests {
         let mut gb = GameBoy::new(vec![0u8; 0x8000]).unwrap();
         gb.cpu.stopped = true;
         gb.cpu.speed_halt = 1234;
-        gb.bus.scratch = [0x5A, 0xA5, 0x70];
+        gb.bus.scratch = [0x5A, 0xA5, 0x70, 0x3C];
         let state = gb.save_state();
         let info = find_bess(&state).expect("a BESS footer");
-        assert_eq!(info.cboy, Some((true, 1234, [0x5A, 0xA5, 0x70])));
+        assert_eq!(info.cboy, Some((true, 1234, [0x5A, 0xA5, 0x70, 0x3C])));
         let mut other = GameBoy::new(vec![0u8; 0x8000]).unwrap();
         other.load_state(&state).unwrap();
         assert!(other.cpu.stopped);
         assert_eq!(other.cpu.speed_halt, 1234);
-        assert_eq!(other.bus.scratch, [0x5A, 0xA5, 0x70]);
+        assert_eq!(other.bus.scratch, [0x5A, 0xA5, 0x70, 0x3C]);
         // And the round trip is exact: saving the loaded machine gives the same bytes.
         assert_eq!(other.save_state(), state);
     }

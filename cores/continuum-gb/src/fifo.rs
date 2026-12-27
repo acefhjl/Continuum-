@@ -226,7 +226,12 @@ impl Ppu {
     /// Mode 3 begins: take the objects the scan found and reset the fetcher.
     pub(super) fn fifo_start(&mut self) {
         let f = &mut self.fifo;
-        let carry = f.win_carry;
+        // WX 166 on a DMG asked for the window as the line before ended: this line starts with it
+        // already active, on a further row, if it is switched on now.
+        let carry = f.win_carry && self.lcdc & 0x20 != 0;
+        if carry {
+            self.window_line = self.window_line.wrapping_add(1);
+        }
         let sel_glitch_data = f.sel_glitch_data;
         let (mut objs, row, shade, source) =
             (std::mem::take(&mut f.objs), std::mem::take(&mut f.row), std::mem::take(&mut f.shade), std::mem::take(&mut f.source));
@@ -239,8 +244,7 @@ impl Ppu {
         f.pos = START;
         f.state = B_A;
         f.sel_glitch_data = sel_glitch_data;
-        // WX 166 on a DMG left the window running as the line before ended, so this line starts
-        // with it already active, and with its first tile counted as fetched back then.
+        // Its first tile counts as fetched back then.
         f.win = carry;
         f.win_tile_x = u8::from(carry);
         // The FIFO starts the line holding eight junk pixels. They are dropped before the LCD
@@ -330,6 +334,7 @@ impl Ppu {
             }
         };
         if reg == 0x40 && self.colour_console() {
+            self.landed.win_just_on = now & !before & 0x20 != 0;
             self.scan(); // with the sprite size as it was
         }
         self.landed.reg[usize::from(reg & 0x0F)] = Some(now);
@@ -338,10 +343,14 @@ impl Ppu {
         }
         match step {
             Land::Wx(_) => self.landed.wx_fresh = true,
+            Land::LcdcFirst(v) => self.landed.win_was_on = before & !v & 0x20 != 0,
             Land::TileSel(_) => self.landed.tile_sel_glitch = true,
             _ => {}
         }
         if !self.fifo.active {
+            if reg == 0x40 {
+                self.window_switched_between_lines(before, now);
+            }
             return;
         }
         if reg == 0x40 {
@@ -414,7 +423,7 @@ impl Ppu {
     /// The console is a Color (or an Advance), whichever mode the cartridge runs it in. What the
     /// hardware does follows this; what the cartridge's mode changes (the palettes, the tile
     /// attributes, object priority) follows `cgb`.
-    fn colour_console(&self) -> bool {
+    pub(crate) fn colour_console(&self) -> bool {
         self.cgb_hardware || self.cgb
     }
 
@@ -645,6 +654,9 @@ impl Ppu {
                 let Some(o) = self.fifo.objs.last().copied() else { return };
                 self.fifo.obj_tile = self.oam_bus(o.idx * 4 + 2);
                 self.fifo.obj_flags = self.oam_bus(o.idx * 4 + 3);
+                // The scan's own latch is the same one, which shows when a copy keeps the next
+                // line's scan from reading anything (Gambatte's `late_sp39y`).
+                (self.clock.scan_y, self.clock.scan_x) = (self.fifo.obj_tile, self.fifo.obj_flags);
             }
             // The first byte's row address, and LCDC bit 2 with it, is worked out the dot before
             // the byte is read, as a background bitplane's is; the second byte's is worked out
@@ -720,7 +732,10 @@ impl Ppu {
     fn window_dot(&mut self) -> bool {
         let pos = self.fifo.pos;
         let mut extra = false;
-        if !self.fifo.win && self.wy_hit && self.lcdc_seen() & 0x20 != 0 {
+        // Switched off on this very dot, a Game Boy's window still starts, but the fetcher goes
+        // back to the background at once (Gambatte's `late_disable` tests).
+        let shut = self.landed.win_was_on;
+        if !self.fifo.win && self.wy_hit && (self.lcdc_seen() & 0x20 != 0 || shut) && !self.landed.win_just_on {
             let mut start = false;
             if self.wx_seen() == 0 {
                 // WX 0 starts the window as the line's discard ends, a dot later when the low
@@ -729,7 +744,7 @@ impl Ppu {
             } else if u16::from(self.wx_seen()) < 166 + u16::from(self.colour_console()) {
                 if self.wx_seen() == pos.wrapping_add(7) {
                     start = true;
-                } else if !self.colour_console() && self.wx_seen() == pos.wrapping_add(6) && !self.landed.wx_fresh {
+                } else if !self.colour_console() && self.wx_seen() == pos.wrapping_add(6) && !self.landed.wx_fresh && !shut {
                     // A DMG also starts the window a pixel late, which is how it starts at all
                     // when the fine-scroll jump skipped the pixel WX names, or when the window
                     // was switched off on that pixel. Not on the dot WX itself was written.
@@ -743,6 +758,7 @@ impl Ppu {
                 self.fifo.win = true;
                 self.fifo.win_tile_x = 0;
                 self.fifo.win_fetching = true;
+                self.fifo.no_blank |= shut;
                 let f = &self.fifo;
                 self.clock.held = Some(Held {
                     bg_len: f.bg_len, state: f.state, tile: f.tile, attr: f.attr, data: f.data,
@@ -753,10 +769,6 @@ impl Ppu {
                 self.fifo.bg_len = 0;
                 self.clock.wx_166 = self.wx_seen() == 166;
                 extra = self.wx_seen() == 0 && self.scx_seen() & 7 != 0 && !self.colour_console();
-            } else if !self.colour_console() && self.wx_seen() == 166 && self.wx_seen() == pos.wrapping_add(7) {
-                // WX 166 is one past the last position a DMG's window can start at, but the row
-                // counter still advances on the dot the position reaches it.
-                self.window_line = self.window_line.wrapping_add(1);
             }
         }
         // While the window runs, WX landing on the position again hands the LCD one colour-0
@@ -879,6 +891,9 @@ impl Ppu {
                 self.fetch_extra_object();
                 continue;
             }
+            // An object at the right-hand edge (X 167) holds mode 3 open, but its interrupt is
+            // asked for as if it were not there (Gambatte's `10xposA7_m0irq` tests).
+            self.clock.wx_166 |= self.fifo.pos == 159;
             self.fifo.obj_fetch = true;
             self.fifo.obj_step = 0;
             self.obj_fetch_dot();
@@ -915,16 +930,24 @@ impl Ppu {
                 self.source[base..base + W].copy_from_slice(&self.fifo.source);
             }
         }
-        // WX 166 on a DMG starts the window during HBlank, where the position is briefly 160
-        // again: the next line begins with the window already running, from its second tile
-        // (the first counts as fetched here) and on a further row.
-        // The last line of the picture does it too, into the next picture, whose count of rows
-        // starts there.
-        if self.ly == 143 {
-            self.window_line = 0xFF;
+        // WX 166 is one past the last position a DMG's window can start at, but it still asks for
+        // the window: the next line begins with it running, from its second tile (`fifo_start`).
+        // If it is switched on and was not running, its row counter advances here too.
+        self.fifo.win_carry = !self.colour_console() && self.wy_hit && self.wx_seen() == 166;
+        if self.fifo.win_carry && self.lcdc_seen() & 0x20 != 0 && !self.fifo.win {
+            self.window_line = self.window_line.wrapping_add(1);
+            self.fifo.win = true;
         }
-        self.fifo.win_carry = !self.colour_console() && self.wy_hit && self.lcdc_seen() & 0x20 != 0 && self.wx_seen() == 166;
-        if self.fifo.win_carry {
+    }
+
+    /// LCDC written between the lines, with a DMG's window asked for by WX 166: switching the
+    /// window back on starts it there and then, on a further row (Gambatte's
+    /// `wxA6_late_we_reenable`).
+    fn window_switched_between_lines(&mut self, before: u8, now: u8) {
+        if before & !now & 0x20 != 0 {
+            self.fifo.win = false;
+        } else if now & !before & 0x20 != 0 && self.fifo.win_carry && !self.fifo.win {
+            self.fifo.win = true;
             self.window_line = self.window_line.wrapping_add(1);
         }
     }

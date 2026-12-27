@@ -99,10 +99,10 @@ impl Sgb {
         let v = v & 0x30;
         let prev = self.last_write;
         self.last_write = v;
-        // Multiplayer: the next controller is selected when P15 comes back up after a read of
-        // the buttons, the way games step through the pads.
-        if self.players > 1 && v == 0x30 && prev & 0x20 == 0 {
-            self.player = (self.player + 1) % self.players;
+        // Multiplayer: the next controller is selected whenever P15 comes back up, the way games
+        // step through the pads. A command's own bits do it too (SameSuite's command_mlt_req).
+        if self.players > 1 && v & !prev & 0x20 != 0 {
+            self.player = (self.player + 1) & (self.players - 1);
         }
         match v {
             0x00 => {
@@ -270,8 +270,11 @@ impl Sgb {
             }
             0x0B => self.start(Transfer::Palettes),
             0x11 => {
-                self.players = match d[1] & 3 { 1 => 2, 3 => 4, _ => 1 };
-                self.player = 0;
+                // The pad selected stays, as far as the new number of pads allows. Asking for
+                // three, which is not a number there is, moves on one and leaves it stuck on the
+                // first or the third.
+                self.players = (d[1] & 3) + 1;
+                self.player = (self.player + u8::from(self.players == 3)) & (self.players - 1);
             }
             0x13 => self.start(if d[1] & 1 != 0 { Transfer::TilesHigh } else { Transfer::TilesLow }),
             0x14 => self.start(Transfer::Border),

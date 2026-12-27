@@ -70,11 +70,12 @@ impl Timer {
     }
 
     /// The reset a speed switch does. The timer sees it an M-cycle later than DIV does, except at
-    /// its slowest rate, so a count due in that M-cycle still comes.
-    pub fn speed_switch_reset(&mut self) {
+    /// its slowest rate, so a count due in that M-cycle still comes. A CGB E only does it at its
+    /// fastest rate (AGE spsw-tima-cgbE).
+    pub fn speed_switch_reset(&mut self, rev_e: bool) {
         let before = self.bit();
         self.counter = self.counter.wrapping_add(4);
-        let due = self.tac & 3 != 0 && self.bit();
+        let due = (self.tac & 3 == 1 || self.tac & 3 != 0 && !rev_e) && self.bit();
         self.counter = 0;
         if before || due {
             self.inc_tima();

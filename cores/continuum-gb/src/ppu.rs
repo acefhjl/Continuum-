@@ -102,6 +102,15 @@ pub struct Ppu {
     /// console the player picked, so it is not part of a save state; gb.rs sets it.
     #[serde(skip)]
     pub cgb_rev: CgbRev,
+    /// A Game Boy whose palette registers go straight from the old value to the new one, as on
+    /// the console Gambatte's tests were recorded on. The one Mealybug's pictures were taken of,
+    /// which cBoy is otherwise, shows both at once for a dot. Not saved, like the revision.
+    #[serde(skip)]
+    pub palette_at_once: bool,
+    /// Video memory still holds only what a Game Boy's start-up code leaves in it, its logo
+    /// included: the game has not touched the picture yet, and nothing is shown until it does.
+    #[serde(skip)]
+    pub(crate) leftover: bool,
     pub bg_pal: Vec<u8>,
     pub obj_pal: Vec<u8>,
     pub bcps: u8,
@@ -344,6 +353,10 @@ pub enum Land {
 struct Landed {
     reg: [Option<u8>; 12],
     wx_fresh: bool,
+    /// A Game Boy's window was switched off on this dot: its start still sees it on.
+    win_was_on: bool,
+    /// A Color's window was switched on on this dot: its start sees it a dot later.
+    win_just_on: bool,
     tile_sel_glitch: bool,
 }
 
@@ -387,6 +400,8 @@ impl Default for Ppu {
             cgb: false,
             cgb_hardware: false,
             cgb_rev: CgbRev::C,
+            palette_at_once: false,
+            leftover: false,
             bg_pal: vec![0xFF; 64],
             layers: 7,
             no_render: false,
@@ -641,7 +656,7 @@ impl Ppu {
 
     /// A whole frame has gone by with the LCD off: the screen is empty.
     pub fn frame_off(&mut self) {
-        if !self.on() && !self.on_tv {
+        if (!self.on() && !self.on_tv) || self.leftover {
             self.go_white();
         }
     }
@@ -653,6 +668,7 @@ impl Ppu {
     }
 
     pub fn write_lcdc(&mut self, v: u8) -> bool {
+        self.landed.win_just_on = self.colour_console() && self.landed.reg[0].is_none() && v & !self.lcdc & 0x20 != 0;
         let was = self.on();
         self.scan();
         self.lcdc = v;
@@ -827,6 +843,8 @@ impl Ppu {
         {
             self.dot = to;
             self.landed.wx_fresh = false;
+            self.landed.win_was_on = false;
+            self.landed.win_just_on = false;
             self.landed.tile_sel_glitch = false;
             self.clock.dma.fresh = false;
             return PpuIrq { vblank: false, stat: false };
@@ -869,6 +887,8 @@ impl Ppu {
             self.off_for += 1;
         }
         // A write's one-dot effects last for the dot after it lands, and no longer.
+        self.landed.win_just_on = false;
+        self.landed.win_was_on = false;
         self.landed.wx_fresh = false;
         self.landed.tile_sel_glitch = false;
         self.clock.dma.fresh = false;
@@ -900,11 +920,9 @@ impl Ppu {
         self.ly += 1;
         self.clock.end = 0;
         self.clock.next = 0;
-        if self.ly == 144 && !self.fifo.win_carry {
-            self.window_line = 0xFF;
-        }
         if self.ly == 154 {
             self.ly = 0;
+            self.window_line = 0xFF;
             self.wy_hit = false;
         }
     }
@@ -1041,7 +1059,9 @@ impl Ppu {
                 DRAW | DRAW_FIRST => {
                     (c.vram_r, c.vram_w) = (true, true);
                     c.next = LINE;
-                    if self.exact {
+                    // A copy into OAM under way goes on changing what the objects are as they are
+                    // drawn, which only the exact drawer can follow: it takes such a line.
+                    if self.exact || self.clock.dma.on() {
                         self.fifo_start();
                     } else {
                         let end = dot + self.mode3_length();

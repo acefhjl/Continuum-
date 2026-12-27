@@ -16,6 +16,8 @@ use crate::gb::{GameBoy, FRAME_CYCLES};
 /// cable takes 4096 dots at the normal speed (128 in a Color's fast mode), so the slice is what a
 /// transfer can come late by.
 pub const SLICE_DOTS: u64 = 64;
+/// The same while either one is using its infrared port, whose pulses are a few microseconds.
+pub const SLICE_DOTS_INFRARED: u64 = 4;
 
 /// One frame of the first console, with the second kept in step. `second_frame` is called each
 /// time the second console finishes a picture, before it starts drawing the next, so a picture
@@ -25,7 +27,8 @@ pub fn run_frame(first: &mut GameBoy, second: &mut GameBoy, mut second_frame: im
     first.bus.ppu.frame_ready = false;
     second.bus.ppu.frame_ready = false;
     loop {
-        let until = first.bus.dots + SLICE_DOTS;
+        let signalling = first.bus.ir.busy() || second.bus.ir.busy();
+        let until = first.bus.dots + if signalling { SLICE_DOTS_INFRARED } else { SLICE_DOTS };
         while first.bus.dots < until && !first.bus.ppu.frame_ready {
             first.cpu.step(&mut first.bus);
         }
@@ -47,12 +50,23 @@ pub fn run_frame(first: &mut GameBoy, second: &mut GameBoy, mut second_frame: im
     first.bus.apply_cheat_pokes();
 }
 
-/// The cable between the two, both ways.
+/// The cable between the two, both ways, and the light their infrared ports send.
 pub fn exchange(a: &mut Bus, b: &mut Bus) {
     a.link_connected = true;
     b.link_connected = true;
     one_way(a, b);
     one_way(b, a);
+    light(a, b);
+    light(b, a);
+}
+
+/// The two keep the same time, so a lamp's change is seen at the moment it happened, or as soon
+/// after as the other console has got to.
+fn light(from: &mut Bus, to: &mut Bus) {
+    from.ir.facing = true;
+    while let Some((when, lit)) = from.ir.out.pop_front() {
+        to.ir.shine(when, lit);
+    }
 }
 
 fn one_way(from: &mut Bus, to: &mut Bus) {
@@ -104,6 +118,8 @@ pub fn load_state(first: &mut GameBoy, second: &mut GameBoy, data: &[u8]) -> Res
     // Both start counting time from the same point again.
     first.bus.dots = 0;
     second.bus.dots = 0;
+    first.bus.ir.restart_clock();
+    second.bus.ir.restart_clock();
     Ok(())
 }
 
