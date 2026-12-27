@@ -1046,6 +1046,30 @@ impl Pacman {
         read_board(&self.hw, &self.rom, addr)
     }
 
+    /// The byte of the board's memory at `addr`, if memory is what's there (for cheat codes).
+    pub fn memory_byte(&mut self, addr: u16) -> Option<&mut u8> {
+        let mut at = addr;
+        if self.hw.variant == Variant::Pengo {
+            match pengo_at(addr, true) {
+                PengoAt::High(i) => return self.hw.high_ram.get_mut(i),
+                PengoAt::Moved(a) => at = a,
+                PengoAt::Rom | PengoAt::Nothing => return None,
+            }
+        }
+        // Not the latch and the sprites' positions past it.
+        if at & 0x1000 != 0 { None } else { self.hw.cell(addr) }
+    }
+
+    /// The program's byte at `addr` in each of the programs the board can show there.
+    pub fn program_bytes(&mut self, addr: u16) -> Vec<&mut u8> {
+        let rom = match self.hw.variant {
+            Variant::Pengo => matches!(pengo_at(addr, false), PengoAt::Rom),
+            _ => addr & 0x4000 == 0,
+        };
+        let views = [Some(&mut self.rom.image), self.rom.alt.as_mut(), self.rom.decoded.as_mut()];
+        views.into_iter().flatten().filter(|_| rom).filter_map(|v| v.get_mut(usize::from(addr))).collect()
+    }
+
     /// Ms. Pac-Man's decode latch: true while the daughterboard's program shows.
     pub fn decoding(&self) -> bool {
         self.hw.decode

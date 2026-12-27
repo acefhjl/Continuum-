@@ -1170,6 +1170,17 @@ impl Galaga {
         }
     }
 
+    /// The byte of the board's memory at `addr`, if memory is what's there (for cheat codes).
+    pub fn memory_byte(&mut self, addr: u16) -> Option<&mut u8> {
+        let at = self.rom.is_ram[usize::from(addr >> 10)].then(|| self.hw.ram_at(addr))?;
+        self.hw.ram.get_mut(at)
+    }
+
+    /// The first Z80's program byte at `addr`, if the program is what's there.
+    pub fn program_bytes(&mut self, addr: u16) -> Vec<&mut u8> {
+        self.rom.program[0].get_mut(usize::from(addr)).into_iter().collect()
+    }
+
     /// How much memory these boards share with the app, in the layout RetroAchievements numbers it by (measured,
     /// tests/shared_memory.rs).
     pub fn shared_size(&self) -> usize {

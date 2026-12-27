@@ -56,6 +56,11 @@ pub trait Machine: Send {
     fn memory_copies(&self, _shared: &mut [u8]) {}
     /// Restores `save_state`'s bytes; on an error the board is unchanged.
     fn load_state(&mut self, data: &[u8]) -> Result<(), String>;
+    /// The byte of memory the main Z80 has at `addr`, if memory is what's there, for cheat codes.
+    fn memory_byte(&mut self, addr: u16) -> Option<&mut u8>;
+    /// The byte the main Z80 reads at `addr` of its program, in each of the programs the board can
+    /// show there (none where there's no program).
+    fn program_bytes(&mut self, addr: u16) -> Vec<&mut u8>;
 }
 
 /// A four-way stick's gate: it can only lean one way at a time. Pressing a diagonal on a pad keeps
@@ -248,6 +253,14 @@ impl Machine for GalaxianBoard {
         self.board.memory()
     }
 
+    fn memory_byte(&mut self, addr: u16) -> Option<&mut u8> {
+        self.board.memory_byte(addr)
+    }
+
+    fn program_bytes(&mut self, addr: u16) -> Vec<&mut u8> {
+        self.board.program_bytes(addr)
+    }
+
     fn memory_copies(&self, shared: &mut [u8]) {
         self.board.scroll_copies(shared);
     }
@@ -312,6 +325,14 @@ impl Machine for DkongBoard {
         self.board.memory()
     }
 
+    fn memory_byte(&mut self, addr: u16) -> Option<&mut u8> {
+        self.board.memory_byte(addr)
+    }
+
+    fn program_bytes(&mut self, addr: u16) -> Vec<&mut u8> {
+        self.board.program_bytes(addr)
+    }
+
     fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
         self.board.load_state(data)
     }
@@ -368,6 +389,14 @@ impl Machine for GalagaBoard {
 
     fn memory(&mut self) -> Vec<(usize, &mut [u8])> {
         self.board.memory()
+    }
+
+    fn memory_byte(&mut self, addr: u16) -> Option<&mut u8> {
+        self.board.memory_byte(addr)
+    }
+
+    fn program_bytes(&mut self, addr: u16) -> Vec<&mut u8> {
+        self.board.program_bytes(addr)
     }
 
     fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
@@ -436,6 +465,14 @@ impl Machine for PacmanBoard {
 
     fn memory(&mut self) -> Vec<(usize, &mut [u8])> {
         self.board.memory()
+    }
+
+    fn memory_byte(&mut self, addr: u16) -> Option<&mut u8> {
+        self.board.memory_byte(addr)
+    }
+
+    fn program_bytes(&mut self, addr: u16) -> Vec<&mut u8> {
+        self.board.program_bytes(addr)
     }
 
     fn load_state(&mut self, data: &[u8]) -> Result<(), String> {

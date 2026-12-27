@@ -4,6 +4,7 @@
 - 23 more sets, with their clones and bootlegs; 308 in all. Picture and sound match MAME on our own test
   programs. **No real copy of any of them has been run**, and on a copy without Namco's helper chips'
   files (most copies) the explosions' shape is our own. `docs/ARCADE_CORE.md`, "Namco's Galaga".
+- Typed cheat codes work in every arcade game, like `4E14:05`. **No code has been tried on a real game.**
 
 **27 December 2026: the GameCube shares its memory. On master, in no install yet.**
 - Achievements and memory search work with GameCube games, compressed discs (CISO, RVZ) included. Tested

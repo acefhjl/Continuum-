@@ -16,6 +16,7 @@ Only with arcade games you have. The zip keeps its own name, like galaga.zip.
 2. Dig Dug: get a high score, close the game and open it again. The score is still there.
 3. ⋯, Core settings, in one of them. Its own switches are there, like lives and extra life.
 4. Make a save state in the middle of a game, play on, load it. You're back where you saved.
+5. In Pac-Man or Ms. Pac-Man: ⋯, Cheats, add 4E14:05. The lives don't run out. Switch it off and they do.
 
 ## Next install, not built yet: cGear (27 December 2026)
 
@@ -1477,7 +1478,7 @@ left and is waiting, keeps its game going, and lets the second phone back in.
 
 - Typed cheat codes do nothing on the 3DS, Dreamcast, Atari 2600, Saturn (Yabause), Amiga, C64,
   Lynx, Atari 5200, Virtual Boy, PC Engine CD, Pokemon Mini and arcade: those emulators ignore
-  them. The RAM search can still make a cheat where the game's memory can be read. (Mega Drive,
+  them (Pokemon Mini on cMini and arcade take them from the next install). The RAM search can still make a cheat where the game's memory can be read. (Mega Drive,
   Sega CD and 32X take typed codes since build 185.)
 - Arcade: from the next install, cArcade plays the Pac-Man board, the Galaxian family (Galaxian,
   Moon Cresta, Scramble, Frogger, Amidar and their clones) and Donkey Kong (Donkey Kong, Donkey

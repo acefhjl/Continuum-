@@ -12,6 +12,8 @@ Paste this to start a new chat:
   `galaga_mame.rs` where `CARCADE_MAME` points at MAME 0.289 (`CARCADE_PEEK=8a00,20` shows both sides' memory).
 - `make-set-list.py` was re-run whole: the older sets came out unchanged (`FAMILY_KEYS` keeps Donkey Kong's
   settings names, which Radar Scope would have taken).
+- Cheat codes: `src/cheats.rs` (`4E14:05`, `4E14?03:05`, `+`, MAME's `maincpu.pb@4E14=05`), on every board;
+  `docs/ARCADE_CORE.md`, "Cheat codes".
 - When it ships, add Radar Scope, Galaga, Dig Dug and Xevious to the README's arcade lines.
 
 ## cMini (27 December 2026, on master, in no install yet)

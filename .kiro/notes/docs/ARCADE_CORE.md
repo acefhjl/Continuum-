@@ -898,6 +898,22 @@ Not measured: `pengojpm` (it wouldn't load there), and where King & Balloon's an
 memory sits. No achievement has been unlocked in a real arcade game yet; that needs the phone.
 Proof: `tests/shared_memory.rs`, and the size check in the engine's `arcade_frontend.rs`.
 
+### Cheat codes (27 December 2026)
+
+`src/cheats.rs`, through `retro_cheat_set`: an address of the game's main Z80 and a byte, in hex.
+- `4E14:05` (or `=`), `4E14?03:05` (only while the byte is 03), several joined with `+`, and MAME's
+  own spelling `maincpu.pb@4E14=05` (`pw`, `mb` and `mw` too).
+- In the board's memory the byte is written before every frame. In the program the game reads it
+  instead of its own byte, on every program the board can show there (Ms. Pac-Man's two, Champion
+  Edition's two, Donkey Kong II's two banks); switching the code off puts the byte back.
+- Codes stay through Restart, aren't part of a save state, and are dropped with the game.
+- An address that is neither (controls, switches, sound chips) does nothing. Nor do MAME's cheats
+  with conditions, or for a second processor.
+- Codes are for one exact set: a clone's addresses can differ. For Pac-Man and Ms. Pac-Man, 4E14 is
+  the lives left and 4E6E the credits (public notes on the program; not tried on the real game).
+Proof: `cheat_codes_reach_every_board` in `tests/shared_memory.rs` (every kind of board, on, off,
+Restart, right and wrong compare byte), and the engine's `arcade_frontend.rs`.
+
 ### How I4 is proved
 
 - `tests/libretro.rs` drives the core only through its C entry points, with a stand-in frontend:

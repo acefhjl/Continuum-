@@ -1149,6 +1149,49 @@ impl Galaxian {
         read_board(&self.hw, &self.rom, addr)
     }
 
+    /// The byte of the board's memory at `addr`, if memory is what's there (for cheat codes).
+    pub fn memory_byte(&mut self, addr: u16) -> Option<&mut u8> {
+        let hw = &mut self.hw;
+        let a = usize::from(addr);
+        let at = match hw.variant {
+            Variant::Konami(k) => konami_decode(k, addr),
+            Variant::JumpBug { .. } => match a {
+                0x4000..=0x47FF => Decoded::Ram(a & 0x7FF),
+                0x4800..=0x4FFF => Decoded::Video(a & 0x3FF),
+                0x5000..=0x57FF => Decoded::Object(a & 0xFF),
+                _ => Decoded::None,
+            },
+            Variant::Galaxian | Variant::Pisces { .. } => match a {
+                0x4000..=0x47FF => Decoded::Ram(a & 0x3FF),
+                0x5000..=0x57FF => Decoded::Video(a & 0x3FF),
+                0x5800..=0x5FFF => Decoded::Object(a & 0xFF),
+                _ => Decoded::None,
+            },
+            Variant::MoonCresta { .. } | Variant::KingBalloon => match a {
+                0x8000..=0x87FF => Decoded::Ram(a & 0x3FF),
+                0x9000..=0x97FF => Decoded::Video(a & 0x3FF),
+                0x9800..=0x9FFF => Decoded::Object(a & 0xFF),
+                _ => Decoded::None,
+            },
+        };
+        match at {
+            Decoded::Ram(o) => hw.ram.get_mut(o),
+            Decoded::Video(o) => hw.vram.get_mut(o),
+            Decoded::Object(o) => hw.objram.get_mut(o),
+            _ => None,
+        }
+    }
+
+    /// The program's byte at `addr`, if the program is what's there.
+    pub fn program_bytes(&mut self, addr: u16) -> Vec<&mut u8> {
+        let rom = match self.hw.variant {
+            Variant::Konami(k) => konami_decode(k, addr) == Decoded::Rom,
+            Variant::JumpBug { .. } => matches!(addr, 0..=0x3FFF | 0x8000..=0xAFFF),
+            _ => addr < 0x4000,
+        };
+        self.rom.program.get_mut(usize::from(addr)).filter(|_| rom).into_iter().collect()
+    }
+
     /// The watchdog's reset (and the reset button): the Z80 restarts at 0000h and the watchdog
     /// starts counting again. The board's latches, unlike Pac-Man's, aren't on the reset line:
     /// they keep their settings, as in MAME. Memory keeps what it held.

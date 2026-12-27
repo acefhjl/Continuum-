@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::board::{Controls, FourWay, Image, Machine, Switches};
+use crate::cheats::Cheats;
 use crate::options;
 use crate::sets::{self, Archive, Refusal, SetSpec};
 use crate::shared::Shared;
@@ -119,6 +120,7 @@ struct Core {
     shared: Shared,
     switches: Switches,
     sticks: [FourWay; 2],
+    cheats: Cheats,
     /// The last frame's sound, both channels.
     stereo: Vec<i16>,
 }
@@ -135,6 +137,8 @@ static CORE: Mutex<Option<Core>> = Mutex::new(None);
 static CB: Mutex<Callbacks> =
     Mutex::new(Callbacks { env: None, video: None, audio_batch: None, poll: None, input: None });
 static LOG: Mutex<Option<LogFn>> = Mutex::new(None);
+/// The cheat codes the frontend has given, by its number for each, empty where one is off.
+static CODES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// The last line logged, and how many there have been, kept for the tests (a frontend's log
 /// callback is a C variadic function, which a Rust test can't be). Not in the player's build.
 #[cfg(any(test, feature = "test-hooks"))]
@@ -431,6 +435,7 @@ pub extern "C" fn retro_init() {
 
 /// Lets go of the game, even on a core that has switched off (its memory goes either way).
 fn drop_game() {
+    lock(&CODES).clear();
     *lock(&CORE) = None;
 }
 
@@ -586,6 +591,7 @@ unsafe fn load_game(game: *const RetroGameInfo) -> bool {
         machine,
         switches,
         sticks: [FourWay::default(); 2],
+        cheats: Cheats::default(),
         stereo: Vec::new(),
     };
     match CORE.lock() {
@@ -631,6 +637,8 @@ pub extern "C" fn retro_reset() {
                         fresh[..n].copy_from_slice(&saved[..n]);
                     }
                     core.machine = machine;
+                    let codes = lock(&CODES).clone();
+                    core.cheats.reinstall(core.machine.as_mut(), codes.iter().map(String::as_str));
                     core.shared.refresh(core.machine.as_mut());
                     core.sticks = [FourWay::default(); 2];
                 }
@@ -696,6 +704,7 @@ unsafe fn run_frame() {
     };
     planted("retro_run: board");
     core.shared.apply(core.machine.as_mut());
+    core.cheats.write(core.machine.as_mut());
     core.machine.run_frame(&controls, &core.switches);
     core.shared.refresh(core.machine.as_mut());
     if let Some(video) = video {
@@ -795,12 +804,47 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
 
 #[no_mangle]
 pub extern "C" fn retro_cheat_reset() {
-    guarded("retro_cheat_reset", false, || (), || ())
+    guarded("retro_cheat_reset", true, || (), || {
+        lock(&CODES).clear();
+        install_cheats();
+    })
 }
 
+/// Puts the codes there are now on the loaded game, in place of the last ones.
+fn install_cheats() {
+    let codes = lock(&CODES).clone();
+    if let Ok(mut slot) = CORE.lock() {
+        if let Some(core) = slot.as_mut() {
+            core.cheats.install(core.machine.as_mut(), codes.iter().map(String::as_str));
+        }
+    }
+}
+
+/// The most codes a frontend can number: a stray number can't ask for more memory than this.
+const MAX_CODES: usize = 4096;
+
 #[no_mangle]
-pub extern "C" fn retro_cheat_set(_index: u32, _enabled: bool, _code: *const c_char) {
-    guarded("retro_cheat_set", false, || (), || ())
+/// A code switched on or off: `4E14:05`, several joined with `+` (cheats.rs). Anything else does nothing.
+pub unsafe extern "C" fn retro_cheat_set(index: u32, enabled: bool, code: *const c_char) {
+    guarded("retro_cheat_set", true, || (), || {
+        let index = index as usize;
+        if index >= MAX_CODES {
+            return;
+        }
+        let text = if enabled && !code.is_null() {
+            unsafe { CStr::from_ptr(code) }.to_string_lossy().into_owned()
+        } else {
+            String::new()
+        };
+        {
+            let mut codes = lock(&CODES);
+            if codes.len() <= index {
+                codes.resize(index + 1, String::new());
+            }
+            codes[index] = text;
+        }
+        install_cheats();
+    })
 }
 
 /// libretro's memory ids: the battery save, and the game's working memory.

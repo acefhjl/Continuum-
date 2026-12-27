@@ -281,3 +281,80 @@ fn a_byte_written_there_reaches_the_game() {
     assert_eq!(shared().as_ptr(), at);
     retro_unload_game();
 }
+
+fn cheat(index: u32, on: bool, code: &str) {
+    let c = CString::new(code).unwrap();
+    unsafe { retro_cheat_set(index, on, c.as_ptr()) };
+}
+
+/// Cheat codes (cheats.rs) on every board: one in memory is written before every frame, one in the
+/// program is what the game reads there, both go when switched off, and both survive Restart.
+#[test]
+fn cheat_codes_reach_every_board() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    const AT: u16 = 0x0210;
+    for l in LAYOUTS {
+        for set in l.sets {
+            // For ever: the program's byte at AT to the memory's second byte, and its first to its
+            // third.
+            let (offset, ram, _) = l.pieces[0];
+            let ld = |op: u8, a: u16| [op, a as u8, (a >> 8) as u8];
+            let mut p = vec![0xF3];
+            p.extend(ld(0x3A, AT));
+            p.extend(ld(0x32, ram + 1));
+            p.extend(ld(0x3A, ram));
+            p.extend(ld(0x32, ram + 2));
+            if let Some((a, read)) = l.watchdog {
+                p.extend(ld(if read { 0x3A } else { 0x32 }, a));
+            }
+            p.extend([0x18, (-(p.len() as i32) - 1) as u8]); // jr to the first ld
+            p.resize(usize::from(AT), 0);
+            p.push(0x77);
+            load(set, &p);
+            let see = |frames| {
+                run(frames);
+                [shared()[offset + 1], shared()[offset + 2]]
+            };
+            assert_eq!(see(3), [0x77, 0], "{set}: no codes");
+            cheat(0, true, &format!("{ram:04X}:5A+{AT:X}:22"));
+            assert_eq!(see(1), [0x22, 0x5A], "{set}: a code in each");
+            shared()[offset] = 0x01;
+            assert_eq!(see(1), [0x22, 0x5A], "{set}: held");
+            retro_reset();
+            assert_eq!(see(3), [0x22, 0x5A], "{set}: kept across Restart");
+
+            // Off: the program is its own again, and the memory is the game's to change.
+            cheat(0, false, "");
+            shared()[offset] = 0x01;
+            assert_eq!(see(1), [0x77, 0x01], "{set}: off");
+
+            // The compare byte, right and wrong, and two codes at one address.
+            cheat(1, true, &format!("{AT:X}?76:22+{ram:X}?02:22"));
+            assert_eq!(see(1), [0x77, 0x01], "{set}: another byte is there");
+            cheat(1, true, &format!("maincpu.mb@{AT:X}=22"));
+            cheat(3, true, &format!("{AT:X}?22:33 + {ram:X}?01:44"));
+            assert_eq!(see(1), [0x33, 0x44], "{set}: the byte is there");
+            // Neither memory nor program, or no code at all: nothing.
+            cheat(4, true, "not a code");
+            if let Some((a, _)) = l.watchdog {
+                cheat(5, true, &format!("{a:X}:00"));
+            }
+            assert_eq!(see(1), [0x33, 0x44], "{set}");
+            retro_cheat_reset();
+            shared()[offset] = 0x02;
+            assert_eq!(see(1), [0x77, 0x02], "{set}: all off");
+        }
+    }
+
+    // A code doesn't follow into the next game.
+    load("pacman", &[0x3A, 0x00, 0x4C, 0x32, 0x01, 0x4C, 0x32, 0xC0, 0x50, 0x18, 0xF5]);
+    cheat(0, true, "4C00:5A");
+    run(1);
+    assert_eq!(shared()[0x401], 0x5A);
+    load("pacman", &[0x3A, 0x00, 0x4C, 0x32, 0x01, 0x4C, 0x32, 0xC0, 0x50, 0x18, 0xF5]);
+    run(1);
+    assert_eq!(shared()[0x401], 0);
+    retro_unload_game();
+    cheat(0, true, "4C00:5A");
+    retro_cheat_reset();
+}

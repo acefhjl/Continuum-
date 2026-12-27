@@ -185,6 +185,12 @@ fn carcade_through_the_frontend() {
     });
     assert_eq!(blocks.iter().map(|b| b.size).collect::<Vec<_>>(), [0x1815], "achievements read all of it");
 
+    // A typed cheat code holds its byte in the cabinet's memory (4C80h is 480h of what is shared).
+    core.set_cheat(0, true, "4C80:5A").unwrap();
+    core.run_frame(&input).unwrap();
+    assert_eq!(core.memory_region(emulator_bridge::memory::MEMORY_SYSTEM_RAM).unwrap()[0x480], 0x5A);
+    core.reset_cheats().unwrap();
+
     // A save state round-trips through the engine.
     let mut buf = vec![0u8; core.state_size()];
     let n = core.save_state(&mut buf).unwrap();

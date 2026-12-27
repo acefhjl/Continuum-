@@ -63,6 +63,8 @@ pub fn code_support(core_id: &str) -> CodeSupport {
         }
         // cAtari (cores/continuum-atari/src/cheats.rs).
         "continuum_atari" => reads("a raw address:value like 2085:09"),
+        // cArcade (cores/continuum-arcade/src/cheats.rs).
+        "continuum_arcade" => reads("a raw address:value like 4E14:05, or MAME's like maincpu.pb@4E14=05"),
         // The Continuum patch (scripts/patches/blastem-continuum-memory.patch) reads these;
         // BlastEm's own retro_cheat_set does nothing.
         "blastem" => {
@@ -78,8 +80,8 @@ pub fn code_support(core_id: &str) -> CodeSupport {
         "prboom" => reads("DOOM's own cheat words, like iddqd or idkfa"),
         "virtualjaguar" => reads(""),
         "azahar" | "flycast" | "stella2023" | "mednafen_pce" | "mednafen_vb" | "puae"
-        | "vice_x64sc" | "handy" | "a5200" | "pokemini" | "yabause" | "continuum_arcade"
-        | "continuum_gc" | "continuum_symbian" => IGNORES,
+        | "vice_x64sc" | "handy" | "a5200" | "pokemini" | "yabause" | "continuum_gc"
+        | "continuum_symbian" => IGNORES,
         _ => reads(""),
     }
 }
@@ -303,7 +305,6 @@ mod tests {
             "stella2023",
             "pokemini",
             "yabause",
-            "continuum_arcade",
             "continuum_gc",
             "continuum_symbian",
         ] {
@@ -323,6 +324,7 @@ mod tests {
         assert_eq!(code_support("continuum_gb"), code_support("mgba"), "cBoy reads mGBA's codes");
         assert!(code_support("continuum_mini").kinds.contains("14E0:63"));
         assert!(code_support("continuum_atari").kinds.contains("2085:09"));
+        assert!(code_support("continuum_arcade").kinds.contains("4E14:05"));
         assert!(code_support("pcsx_rearmed").kinds.contains("GameShark"));
         assert!(code_support("melonds").kinds.contains("Action Replay"));
         assert!(code_support("ppsspp").kinds.contains("CWCheat"));

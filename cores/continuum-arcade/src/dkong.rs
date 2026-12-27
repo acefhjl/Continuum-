@@ -1134,6 +1134,38 @@ impl Dkong {
         self.hw.peek_with(&self.rom.program, addr)
     }
 
+    /// The byte of the board's memory at `addr`, if memory is what's there (for cheat codes).
+    pub fn memory_byte(&mut self, addr: u16) -> Option<&mut u8> {
+        let a = usize::from(addr);
+        let ram = if self.hw.jr() { 0x6FFF } else { 0x6BFF };
+        match a {
+            0x6000..=0x6FFF if a <= ram => self.hw.ram.get_mut(a - 0x6000),
+            0x7000..=0x73FF => self.hw.sprite_ram.get_mut(a - 0x7000),
+            0x7400..=0x77FF => self.hw.vram.get_mut(a - 0x7400),
+            _ => None,
+        }
+    }
+
+    /// The program's byte at `addr` in each of the banks the board can show there.
+    pub fn program_bytes(&mut self, addr: u16) -> Vec<&mut u8> {
+        let a = usize::from(addr);
+        let (jr, braze) = (self.hw.jr(), self.hw.variant.is_braze());
+        let rom = match a {
+            0x0000..=0x4FFF => true,
+            0x5000..=0x5FFF => jr || braze,
+            0x8000..=0x9FFF | 0xB000..=0xBFFF | 0xD000..=0xDFFF => jr || braze,
+            0x8000..=0xFFFF => braze,
+            _ => false,
+        };
+        if !rom {
+            return Vec::new();
+        }
+        if braze {
+            return self.rom.program.chunks_mut(0x8000).filter_map(|bank| bank.get_mut(a & 0x7FFF)).collect();
+        }
+        self.rom.program.get_mut(a).into_iter().collect()
+    }
+
     /// The latches the analogue effects hang on, and the DAC: latch 6H, the 8035's port 1 and
     /// port 2.
     pub fn sound_state(&self) -> (u8, u8, u8) {
