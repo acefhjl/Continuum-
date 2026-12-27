@@ -32,6 +32,8 @@ const MASK: [u8; 0x30] = [
 
 // Register offsets from $FF10.
 const NR10: usize = 0x00;
+/// T-cycles a channel's converter takes to come up or fade out: about 50 microseconds.
+const DAC_FADE: u8 = 210;
 const NR30: usize = 0x0A;
 const NR32: usize = 0x0C;
 const NR41: usize = 0x10;
@@ -284,6 +286,10 @@ pub struct Apu {
     /// The `out_hz` the cached `dc_r` was computed for (0 = not computed yet).
     #[serde(skip)]
     dc_r_hz: u32,
+    /// How far each channel's converter has come up since it was switched on, in T-cycles up to
+    /// `DAC_FADE` (not on an Advance, which has none). Saved after the main layout (`gb.rs`).
+    #[serde(skip)]
+    pub(crate) dac_up: [u8; 4],
     /// The chip itself: saved on its own after the rest of the machine.
     #[serde(skip)]
     pub chip: Chip,
@@ -429,6 +435,7 @@ impl Default for Apu {
             resamp_pending: [0.0; 8],
             resamp_pending_len: 0,
             resamp_hp: [(0.0, 0.0); 2],
+            dac_up: [0; 4],
             dc_r: 0.0,
             dc_r_hz: 0,
             chip: Chip::default(),
@@ -1926,7 +1933,14 @@ impl Apu {
     /// span coarser. What it buys back is the batching: the chip runs once and the
     /// mixer is read once, instead of once per M-cycle of the span.
     fn push_source(&mut self, n: u32) {
+        if !self.agb {
+            self.fade_dacs(n);
+        }
         let (l, r) = self.mix();
+        if self.resamp_src_count == 0 {
+            // The console was on before the first sample, so its level is not a step from 0.
+            self.resamp_hp = [(f32::from(l), 0.0), (f32::from(r), 0.0)];
+        }
         let step = if self.double_speed { 2 } else { 4 };
         let mut remaining = n;
         while remaining > 0 {
@@ -2054,7 +2068,53 @@ impl Apu {
         c[2] | c[3] << 4
     }
 
+    /// `n` T-cycles of the converters coming up or fading out: switched on or off, one takes
+    /// about 50 microseconds, which is what makes the click a short one.
+    fn fade_dacs(&mut self, n: u32) {
+        for i in 0..4 {
+            let up = self.power && self.dac(i);
+            if self.dac_up[i] != if up { DAC_FADE } else { 0 } {
+                let n = n.min(u32::from(DAC_FADE)) as u8;
+                self.dac_up[i] = if up { self.dac_up[i].saturating_add(n).min(DAC_FADE) } else { self.dac_up[i].saturating_sub(n) };
+            }
+        }
+    }
+
+    /// The converters as they are once they have settled.
+    pub(crate) fn settle_dacs(&mut self) {
+        self.dac_up = [0, 1, 2, 3].map(|i| if self.power && !self.agb && self.dac(i) { DAC_FADE } else { 0 });
+    }
+
+    /// The Game Boy's and the Color's mixer: each channel's converter turns 0 to 15 into a level
+    /// either side of the middle, and one that is off gives the middle (Pan Docs, "Audio
+    /// Details"). So a channel that is silent with its converter on still has a level, which
+    /// switching the converter, NR50 or NR51 moves: the clicks of the real console, and what
+    /// games that play samples through NR50 are heard by.
+    fn mix_analog(&self) -> (i16, i16) {
+        let ch = self.channels();
+        let (nr51, nr50) = (self.regs[NR51], self.regs[NR50]);
+        let (mut l, mut r) = (0i32, 0i32);
+        for (i, v) in ch.iter().enumerate() {
+            if self.dac_up[i] == 0 {
+                continue;
+            }
+            let mut level = (2 * i32::from(*v) - 15) * 32 * i32::from(self.chan_vol[i]) / 100;
+            if self.dac_up[i] < DAC_FADE {
+                let x = f32::from(self.dac_up[i]) / f32::from(DAC_FADE);
+                level = (level as f32 * x * x * (3.0 - 2.0 * x)) as i32;
+            }
+            if nr51 & (0x10 << i) != 0 { l += level }
+            if nr51 & (1 << i) != 0 { r += level }
+        }
+        let lv = i32::from((nr50 >> 4) & 7) + 1;
+        let rv = i32::from(nr50 & 7) + 1;
+        ((l * lv) as i16, (r * rv) as i16)
+    }
+
     fn mix(&self) -> (i16, i16) {
+        if !self.agb {
+            return self.mix_analog();
+        }
         if !self.power {
             return (0, 0);
         }
@@ -2107,6 +2167,35 @@ mod tests {
         let mut a = Apu::default();
         a.tick(CPU_HZ);
         assert!((95_900..=96_000).contains(&a.samples.len()), "got {}", a.samples.len());
+    }
+
+    /// Switching a channel's converter on clicks, over 50 microseconds, though the channel is
+    /// silent; with it on, NR50 alone makes a sound (how some games play samples). An Advance has
+    /// no such converters.
+    #[test]
+    fn a_converter_clicks_and_carries_nr50() {
+        let loudest = |a: &mut Apu, t: u32| {
+            a.samples.clear();
+            a.tick(t);
+            a.samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0)
+        };
+        for agb in [false, true] {
+            let mut a = Apu { agb, ..Apu::default() };
+            a.write(0xFF26, 0x80);
+            a.write(0xFF24, 0x77);
+            a.write(0xFF25, 0xFF);
+            assert_eq!(loudest(&mut a, CPU_HZ / 4), 0);
+            a.write(0xFF12, 0x08); // volume 0, converter on
+            a.tick(100);
+            assert_eq!(a.dac_up[0], if agb { 0 } else { 100 }, "half way up");
+            assert_eq!(loudest(&mut a, CPU_HZ / 50) > 1000, !agb, "the click");
+            assert!(loudest(&mut a, CPU_HZ / 2) < 2000, "and it dies away");
+            for i in 0..50 {
+                a.write(0xFF24, if i % 2 == 0 { 0x00 } else { 0x77 });
+                a.tick(4000);
+            }
+            assert_eq!(a.samples.iter().rev().take(200).any(|s| s.unsigned_abs() > 1000), !agb, "NR50 as a loudspeaker");
+        }
     }
 
     /// With the chip off, the resampler's output is silence, not filter ringing.

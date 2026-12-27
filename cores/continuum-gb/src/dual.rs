@@ -26,6 +26,7 @@ pub fn run_frame(first: &mut GameBoy, second: &mut GameBoy, mut second_frame: im
     let start = first.bus.cycles;
     first.bus.ppu.frame_ready = false;
     second.bus.ppu.frame_ready = false;
+    let heard = (first.bus.apu.samples.len(), second.bus.apu.samples.len());
     loop {
         let signalling = first.bus.ir.busy() || second.bus.ir.busy();
         let until = first.bus.dots + if signalling { SLICE_DOTS_INFRARED } else { SLICE_DOTS };
@@ -48,6 +49,8 @@ pub fn run_frame(first: &mut GameBoy, second: &mut GameBoy, mut second_frame: im
     first.bus.ppu.frame_off();
     // The cheat codes are the app's game's, the first console's (the second may play another).
     first.bus.apply_cheat_pokes();
+    first.mix_super(heard.0);
+    second.mix_super(heard.1);
 }
 
 /// The cable between the two, both ways, and the light their infrared ports send.

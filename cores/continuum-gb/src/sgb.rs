@@ -1,7 +1,7 @@
 //! Super Game Boy: the command packets a game sends through the joypad register, the SNES-side
 //! palettes and attribute map that colour the Game Boy picture, multiplayer reads, screen masks,
 //! and the border (tiles and map sent by VRAM transfer). Written from the public descriptions of
-//! the SGB command set; the SNES program itself is not emulated, so sound commands are ignored.
+//! the SGB command set; the SNES program itself is not emulated. Its sound is in `sgb_sound.rs`.
 
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +21,7 @@ pub enum Transfer {
     TilesLow,
     TilesHigh,
     Border,
+    Sound,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -57,6 +58,12 @@ pub struct Sgb {
     pub pending: Transfer,
     /// Frames until a pending transfer is taken (a game shows the data for a frame or two).
     pending_wait: u8,
+    /// The Super NES's sound unit, and whether it is heard (core option). Saved after the main
+    /// layout (`gb.rs`).
+    #[serde(skip)]
+    pub sound: Box<crate::sgb_sound::Sound>,
+    #[serde(skip)]
+    pub mute: bool,
 }
 
 impl Default for Sgb {
@@ -85,6 +92,8 @@ impl Default for Sgb {
             has_border: false,
             pending: Transfer::None,
             pending_wait: 0,
+            sound: Box::default(),
+            mute: false,
         }
     }
 }
@@ -251,6 +260,8 @@ impl Sgb {
                     }
                 }
             }
+            0x08 => self.sound.command(d[1], d[2], d[3], d[4]),
+            0x09 => self.start(Transfer::Sound),
             0x0A => {
                 // PAL_SET
                 for p in 0..4 {
@@ -325,6 +336,7 @@ impl Sgb {
                     self.sys_pal[i] = u16le(data, i * 2);
                 }
             }
+            Transfer::Sound => self.sound.transfer(data),
             Transfer::Attributes => self.attr_files.copy_from_slice(&data[..45 * 90]),
             Transfer::TilesLow => self.border_tiles[..4096].copy_from_slice(&data[..4096]),
             Transfer::TilesHigh => self.border_tiles[4096..].copy_from_slice(&data[..4096]),

@@ -66,6 +66,8 @@ const UNLICENSED_MAGIC: &[u8; 4] = b"UNLB";
 const ASKS_MAGIC: &[u8; 4] = b"ASKS";
 /// Marks what the sound chip holds besides `apu::Chip`, after that.
 const SOUND_MAGIC: &[u8; 4] = b"SND2";
+/// The Super Game Boy's sound unit, after that, on one.
+const SUPER_SOUND_MAGIC: &[u8; 4] = b"SGBS";
 /// The infrared port, after that, for a game that has used it.
 const INFRARED_MAGIC: &[u8; 4] = b"INFR";
 
@@ -230,6 +232,7 @@ impl GameBoy {
             gb.bus.apu.advance = true;
         }
         gb.console = console;
+        gb.bus.apu.settle_dacs();
         gb.bus.start_serial_clock();
         Ok(gb)
     }
@@ -345,6 +348,7 @@ impl GameBoy {
     /// Runs until the PPU finishes a frame (or one frame's worth of cycles with the LCD off).
     pub fn run_frame(&mut self) {
         let start = self.bus.cycles;
+        let heard = self.bus.apu.samples.len();
         self.bus.ppu.frame_ready = false;
         self.bus.ppu.on_tv = self.bus.sgb.is_some();
         while !self.bus.ppu.frame_ready && self.bus.cycles - start < FRAME_CYCLES * 2 {
@@ -360,6 +364,16 @@ impl GameBoy {
         self.bus.ppu.frame_off();
         // The blank has started: a GameShark writes its codes now.
         self.bus.apply_cheat_pokes();
+        self.mix_super(heard);
+    }
+
+    /// The Super Game Boy's own sound, added to the console's from sample `from` on: a frame of
+    /// it at a time.
+    pub(crate) fn mix_super(&mut self, from: usize) {
+        let hz = self.bus.apu.out_hz;
+        if let Some(sgb) = self.bus.sgb.as_mut() {
+            sgb.sound.mix(self.bus.apu.samples.get_mut(from..).unwrap_or_default(), hz, sgb.mute);
+        }
     }
 
     /// One instruction, or a run of skipped turns of a waiting loop (see `WaitLoop`).
@@ -475,7 +489,12 @@ impl GameBoy {
         out.extend(bincode::serialize(&self.bus.ppu.asks).unwrap_or_default());
         // And the sound chip's latches, and whether the game has touched the picture yet.
         out.extend(SOUND_MAGIC);
-        out.extend(bincode::serialize(&(self.bus.apu.latches(), self.bus.ppu.leftover)).unwrap_or_default());
+        out.extend(bincode::serialize(&(self.bus.apu.latches(), self.bus.ppu.leftover, self.bus.apu.dac_up)).unwrap_or_default());
+        // And the Super Game Boy's sound unit. Always, on one: an app asks how big a state is once.
+        if let Some(sgb) = &self.bus.sgb {
+            out.extend(SUPER_SOUND_MAGIC);
+            out.extend(bincode::serialize(&*sgb.sound).unwrap_or_default());
+        }
         // And the infrared port, for a game that has used it.
         let ir = self.bus.ir.settled(self.bus.dots);
         if !ir.untouched() {
@@ -523,6 +542,7 @@ impl GameBoy {
         let mut asks: Option<crate::ppu::Asks> = None;
         let mut latches = None;
         let mut leftover = false;
+        let mut dac_up = None;
         if let Some(t) = timing {
             type Timing = (crate::ppu::Clock, crate::bus::Clocking, crate::cpu::Pause);
             let clock: Timing = crate::state_decode(t)?;
@@ -541,22 +561,37 @@ impl GameBoy {
                 rest = r.get(used..).unwrap_or_default();
             }
             if let Some(r) = rest.strip_prefix(&SOUND_MAGIC[..]) {
-                let kept: (([bool; 2], u8), bool) = crate::state_decode(r)?;
+                let kept: (([bool; 2], u8), bool, [u8; 4]) = crate::state_decode(r)?;
                 let used = bincode::serialized_size(&kept).map_err(|e| e.to_string())? as usize;
-                (latches, leftover) = (Some(kept.0), kept.1);
+                (latches, leftover, dac_up) = (Some(kept.0), kept.1, Some(kept.2));
                 rest = r.get(used..).unwrap_or_default();
+            }
+            if let Some(r) = rest.strip_prefix(&SUPER_SOUND_MAGIC[..]) {
+                let sound: crate::sgb_sound::Sound = crate::state_decode(r)?;
+                let used = bincode::serialized_size(&sound).map_err(|e| e.to_string())? as usize;
+                rest = r.get(used..).unwrap_or_default();
+                if let Some(sgb) = next.bus.sgb.as_mut() {
+                    *sgb.sound = sound.checked()?;
+                }
             }
             if let Some(r) = rest.strip_prefix(&INFRARED_MAGIC[..]) {
                 next.bus.ir = crate::state_decode(r)?;
             }
         }
         next.bus.apu.set_latches(latches);
+        match dac_up {
+            Some(up) => next.bus.apu.dac_up = up,
+            None => next.bus.apu.settle_dacs(),
+        }
         next.bus.ppu.leftover = leftover;
         next.bus.cart.unlicensed = unlicensed;
         next.bus.cart.rom = std::mem::take(&mut self.bus.cart.rom);
         // The cheat codes the app switched on stay on (they're not in the state).
         next.bus.cheats = std::mem::take(&mut self.bus.cheats);
         next.bus.link_loopback = self.bus.link_loopback;
+        if let (Some(to), Some(from)) = (next.bus.sgb.as_mut(), self.bus.sgb.as_ref()) {
+            to.mute = from.mute;
+        }
         next.bus.link_connected = self.bus.link_connected;
         next.bus.ir.facing = self.bus.ir.facing;
         // The printer on the link port is a peripheral, not part of the Game Boy, so

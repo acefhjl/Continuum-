@@ -28,7 +28,10 @@ pub mod link;
 pub mod options;
 pub mod ppu;
 pub mod printer;
+pub mod sdsp;
 pub mod sgb;
+pub mod sgb_sound;
+pub mod spc700;
 pub mod timer;
 pub mod unlicensed;
 

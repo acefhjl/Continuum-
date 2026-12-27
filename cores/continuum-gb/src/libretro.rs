@@ -475,6 +475,9 @@ fn rtc_from_block(cart: &mut crate::cart::Cart, block: &[u8; RTC_LEN], settings:
 fn apply_gb(gb: &mut GameBoy, s: &crate::options::Settings) {
     gb.bus.ppu.layers = s.gb_layers;
     gb.bus.apu.chan_vol = s.chan_vol;
+    if let Some(sgb) = gb.bus.sgb.as_mut() {
+        sgb.mute = !s.sgb_sound;
+    }
     gb.wait.on = s.gb_idle_skip;
     gb.bus.link_loopback = s.link_loopback;
     if gb.bus.printer.present != s.printer {

@@ -198,6 +198,8 @@ const SPECS: &[Spec] = &[
      ON_OFF, c"on"),
     // Sound
     (c"audio", c"cboy_volume", c"Volume", c"", PCT, c"100"),
+    (c"audio", c"cboy_sgb_sound", c"Super Game Boy sound",
+     c"The extra effects and music some games play on a Super Game Boy, remade for cBoy.", ON_OFF, c"on"),
     (c"audio", c"cboy_vol_sq1", c"Pulse channel 1", c"", PCT, c"100"),
     (c"audio", c"cboy_vol_sq2", c"Pulse channel 2", c"", PCT, c"100"),
     (c"audio", c"cboy_vol_wave", c"Wave channel", c"", PCT, c"100"),
@@ -474,6 +476,7 @@ pub struct Settings {
     pub palette_auto: bool,
     /// A Super Game Boy (not the 2) runs from the SNES clock, a little fast.
     pub sgb_fast: bool,
+    pub sgb_sound: bool,
     /// A reset on the Advance console fades out and pauses like a Game Boy Player.
     pub gbp_reset: bool,
     pub gb_layers: u8,
@@ -583,7 +586,7 @@ impl Default for Settings {
             gba_music_hq: false,
             sample_rate: 48_000, turbo_period: 0, rumble: true, tilt: Source::Phone, gyro: Source::Phone,
             solar: Some(128), link_loopback: false, printer: false, frameskip: 0, run_ahead: 0, idle_skip: false, gb_idle_skip: false,
-            newer_pocket: false, newer_advance: false, palette_auto: false, sgb_fast: true, gbp_reset: false,
+            newer_pocket: false, newer_advance: false, palette_auto: false, sgb_fast: true, sgb_sound: true, gbp_reset: false,
             gb_layers: 7, gba_layers: 0xFF, gba_bios_skip_logo: false, border_always: false, color_temp: 0,
             contrast: 0, dark: 0, highpass_hz: 28.0, audio_hq: false, rumble_strength: 100, motion_scale: 1.0,
             opposing: false, stick_dpad: false, sprite_limit: true, sgb_pal: false, auto_sgb: false, cgb_rev0: false, cgb_rev: crate::ppu::CgbRev::E, stick_deadzone: 0.15, swap_stick: false,
@@ -762,6 +765,7 @@ pub fn parse(get: impl Fn(&CStr) -> Option<String>, system_dir: Option<&str>) ->
     s.newer_pocket = newer.as_deref().is_some_and(|v| v == "pocket" || v == "both");
     s.newer_advance = newer.as_deref().is_some_and(|v| v == "advance" || v == "both");
     s.sgb_fast = get(c"cboy_sgb_speed").is_none_or(|v| v != "normal");
+    s.sgb_sound = on(c"cboy_sgb_sound", true);
     s.gbp_reset = on(c"cboy_gbp_reset", false);
     s.boot_rom = on(c"cboy_boot_rom", false);
     s.gba_bios_file = get(c"cboy_gba_bios").is_some_and(|v| v == "file" || v == "file_skip");
@@ -1362,10 +1366,10 @@ mod tests {
         assert_eq!((at(&both, 0, false), at(&both, 0xC0, false)), (Model::Mgb, Model::Agb));
         assert_eq!(at(&[("cboy_newer_console", "both"), ("cboy_gb_model", "dmg")], 0, false), Model::Dmg, "a picked console stays");
         assert_eq!(at(&[], 0, false), Model::Dmg, "off by default");
-        let s = settings(&[("cboy_sgb_speed", "normal"), ("cboy_gbp_reset", "on"), ("cboy_dmg_palette", "auto"), ("cboy_gb_idle_skip", "on")]);
-        assert!(!s.sgb_fast && s.gbp_reset && s.palette_auto && s.gb_idle_skip);
+        let s = settings(&[("cboy_sgb_speed", "normal"), ("cboy_sgb_sound", "off"), ("cboy_gbp_reset", "on"), ("cboy_dmg_palette", "auto"), ("cboy_gb_idle_skip", "on")]);
+        assert!(!s.sgb_fast && !s.sgb_sound && s.gbp_reset && s.palette_auto && s.gb_idle_skip);
         let d = settings(&[]);
-        assert!(d.sgb_fast && !d.gbp_reset && !d.palette_auto && !d.gb_idle_skip);
+        assert!(d.sgb_fast && d.sgb_sound && !d.gbp_reset && !d.palette_auto && !d.gb_idle_skip);
     }
 
     #[test]
