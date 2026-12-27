@@ -23,8 +23,10 @@
 mod rate;
 mod resample;
 mod ring;
+#[cfg(test)]
+mod device_tests;
 
-pub use rate::RateControl;
+pub use rate::{DeviceQueue, RateControl};
 pub use resample::Resampler;
 pub use ring::{AudioRing, CHANNELS};
 

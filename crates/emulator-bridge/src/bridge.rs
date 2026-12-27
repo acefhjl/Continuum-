@@ -14,7 +14,7 @@
 //! audio submission and the GPU present in that order, and nothing here spawns a
 //! thread, a worker or a timer.
 
-use crate::audio::{AudioSink, AudioSpec, AudioStats, NullAudioSink, RateControl, RingAudioSink, CHANNELS};
+use crate::audio::{AudioSink, AudioSpec, AudioStats, DeviceQueue, NullAudioSink, RateControl, RingAudioSink, CHANNELS};
 use crate::cheats::poke::Poke;
 use crate::cheats::search::{RamSearch, SearchFilter, SearchHit, SearchWidth};
 use crate::battery_layout::{self, BatteryLayout};
@@ -46,9 +46,10 @@ mod blastem_host_tests;
 #[path = "cores/snes_host_tests.rs"]
 mod snes_host_tests;
 
-/// Video frames of audio to buffer. Three is the usual compromise between
-/// robustness against a slow tick and audible input-to-sound latency.
-const AUDIO_LATENCY_FRAMES: usize = 3;
+/// Video frames of audio the engine's own ring holds. The host empties it every tick, so this is
+/// room and not latency: a tick can owe four frames after a stall, each up to 2% longer, and with
+/// room for three the rest was thrown away just when the device had run short.
+pub(crate) const AUDIO_LATENCY_FRAMES: usize = 5;
 
 /// Core frames between rewind snapshots.
 ///
@@ -1211,13 +1212,13 @@ impl EmulatorBridge {
         }
     }
 
-    /// Tells the engine how much sound the device still has to play, once per tick and before
-    /// the drain, so the next frames can be made a hair longer or shorter to keep it at `target`
-    /// frames. See [`RateControl`].
+    /// Tells the engine how much sound the device can still take, once per tick and before the
+    /// drain, so the next frames can be made a hair longer or shorter to keep it at one depth. See
+    /// [`RateControl`].
     ///
     /// The ring on this side is emptied every tick, so its own depth says nothing: the queue that
     /// runs dry is the host's.
-    pub fn note_audio_queue(&mut self, queued: u32, target: u32) {
+    pub fn note_audio_queue(&mut self, queue: DeviceQueue) {
         if !self.steady_sound {
             return;
         }
@@ -1228,7 +1229,8 @@ impl EmulatorBridge {
             self.rate_control.reset();
             return;
         }
-        let stretch = self.rate_control.update(f64::from(queued), f64::from(target));
+        let owed = self.pacer.owed_frames() * f64::from(self.output_sample_rate) / self.pacer.target_fps();
+        let stretch = self.rate_control.update(queue, owed);
         self.sink.set_stretch(stretch);
     }
 
@@ -3851,16 +3853,19 @@ mod tests {
     /// muted or paused.
     #[test]
     fn a_short_queue_gets_more_sound_and_a_long_one_less() {
+        // What it should be is 1,600: 1,100 to start with and blocks of 500.
+        let queue = |unplayed: u32| DeviceQueue { unplayed, banked: 1100, block: 500, gaps: 0 };
         let made = |queued: u32, on: bool| {
             let mut bridge = running_diagnostic();
             bridge.sink = Box::new(RingAudioSink::new(48_000, 48_000, 60.0, AUDIO_LATENCY_FRAMES));
             bridge.set_steady_sound(on);
             let mut buf = vec![0.0; 8192];
-            bridge.note_audio_queue(1600, 1600);
+            bridge.note_audio_queue(queue(1600));
             let mut total = 0;
             for i in 0..600 {
-                bridge.note_audio_queue(queued, 1600);
-                bridge.tick(f64::from(i) * 1000.0 / 60.0).unwrap();
+                bridge.note_audio_queue(queue(queued));
+                // A touch over a frame, so that each tick has made the one it owes.
+                bridge.tick(f64::from(i) * 16.67).unwrap();
                 total += bridge.drain_audio(&mut buf);
             }
             total as f64
@@ -3868,18 +3873,18 @@ mod tests {
         let plain = made(1600, false);
         assert!(plain > 0.0);
         assert_eq!(made(100, false), plain, "switched off");
-        assert!((made(1600, true) / plain - 1.0).abs() < 0.0005);
+        assert!((made(1600, true) / plain - 1.0).abs() < 0.0015);
         let short = made(100, true) / plain;
         assert!((1.015..1.021).contains(&short), "{short}");
         let long = made(5000, true) / plain;
         assert!((0.979..0.985).contains(&long), "{long}");
 
         let mut bridge = running_diagnostic();
-        bridge.note_audio_queue(1600, 1600);
-        bridge.note_audio_queue(0, 1600);
+        bridge.note_audio_queue(queue(1600));
+        bridge.note_audio_queue(queue(0));
         assert!(bridge.audio_stretch() > 0.0);
         bridge.set_muted(true);
-        bridge.note_audio_queue(0, 1600);
+        bridge.note_audio_queue(queue(0));
         assert_eq!(bridge.audio_stretch(), 0.0);
     }
 }

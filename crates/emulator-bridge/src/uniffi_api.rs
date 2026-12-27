@@ -1084,11 +1084,15 @@ impl ContinuumEngine {
         out
     }
 
-    /// Tells the engine how many frames the device has still to play and how many it should have,
-    /// so the sound can be stretched a hair to keep it there: no crackle when a frame comes late,
-    /// no delay building up. Called once per tick, just before [`ContinuumEngine::drain_audio`].
-    pub fn note_audio_queue(&self, queued_frames: u32, target_frames: u32) {
-        self.lock().note_audio_queue(queued_frames, target_frames);
+    /// Tells the engine how the device's own queue is doing, so the sound can be stretched a hair
+    /// to keep it at one depth: no crackle when a frame comes late, no delay building up. Called
+    /// once per tick, just before [`ContinuumEngine::drain_audio`].
+    ///
+    /// `unplayed` is what the hardware has NOT taken yet. The block it is playing is gone and must
+    /// not be counted. `banked` is how much playback waits for before it starts, `block` how much
+    /// the hardware takes at a time, `gaps` how often it found too little.
+    pub fn note_audio_queue(&self, unplayed: u32, banked: u32, block: u32, gaps: u32) {
+        self.lock().note_audio_queue(crate::audio::DeviceQueue { unplayed, banked, block, gaps });
     }
 
     /// How much the sound is being stretched right now, in percent. For the sound log.

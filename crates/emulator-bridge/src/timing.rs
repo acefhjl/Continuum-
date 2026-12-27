@@ -201,6 +201,11 @@ impl FramePacer {
         }
     }
 
+    /// The part of a frame that has gone by since the last one owed, 0 to 1.
+    pub fn owed_frames(&self) -> f64 {
+        (self.accumulator_ms / self.step_ms).clamp(0.0, 1.0)
+    }
+
     pub fn display_fps(&self) -> f64 {
         self.fps_ema
     }

@@ -119,7 +119,9 @@ final class AudioSampleRing {
         static let dropped = 10
         static let oversizeRequests = 11
         static let unsupportedLayouts = 12
-        static let count = 13
+        /// Written by the consumer, read by the main thread. How much the hardware last asked for.
+        static let block = 13
+        static let count = 14
     }
 
     /// Sample storage, allocated once and never resized. A power of two, so the wrap is a mask
@@ -182,6 +184,21 @@ final class AudioSampleRing {
         max(0, shared[Slot.writeFrontier] - shared[Slot.consumed]) / Self.channels
     }
 
+    /// Frames written that the hardware has not taken yet: what it can still play.
+    ///
+    /// Not `bufferedFrames`, which is about where the producer may write. That one goes by the
+    /// PUBLISHED read position, so for as long as the hardware plays a block (up to 21 ms of sound)
+    /// it still counts that block. Steady Sound steered by it in build 261, always thought there
+    /// was too much, and shortened the sound until the queue ran dry. Read from the consumer's own
+    /// cursor, which is safe for a measurement: nothing is written or read on the strength of it,
+    /// and a stale value is only a block too high for one tick.
+    var unplayedFrames: Int {
+        max(0, shared[Slot.writeFrontier] - shared[Slot.readFrontier]) / Self.channels
+    }
+
+    /// Frames the hardware asked for last: how much it takes at a time.
+    var blockFrames: Int { shared[Slot.block] }
+
     /// Copies interleaved stereo samples in. They become readable on the next `publish`.
     ///
     /// A short copy is counted rather than blocked or wrapped: the caller already bounds its
@@ -231,6 +248,7 @@ final class AudioSampleRing {
 
         let wanted = frames * Self.channels
         guard wanted > 0 else { return 0 }
+        shared[Slot.block] = frames
 
         let frontier = shared[Slot.readFrontier]
         let available = max(0, shared[Slot.published] - frontier)
@@ -469,12 +487,14 @@ final class AudioOutput {
         ring.publish()
         noteSecond()
         // Before the drain, because this is the depth the device has been left with: the engine
-        // stretches the sound by up to 2% to bring it back to what playback started with. Not
-        // before anything has been played: the queue is still filling then, not running dry.
+        // stretches the sound by up to 2% to keep it at one depth. Not before anything has been
+        // played: the queue is still filling then, not running dry.
         if ring.renderedFrames > 0 {
             engine.noteAudioQueue(
-                queuedFrames: UInt32(ring.bufferedFrames),
-                targetFrames: UInt32(sampleRate * Self.primeSeconds))
+                unplayed: UInt32(ring.unplayedFrames),
+                banked: UInt32(sampleRate * Self.primeSeconds),
+                block: UInt32(ring.blockFrames),
+                gaps: UInt32(truncatingIfNeeded: ring.underruns))
         }
 
         let room = min(ring.freeFrames, Self.maxDrainFrames)
