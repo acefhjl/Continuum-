@@ -1,13 +1,16 @@
 # What to test, and what to tell me
 
-Last updated 27 December 2026. The newest install is build 262, handed over; its
-steps are the first section below, and build 261's still stand where it doesn't repeat them. (Written 14 November, history: the build after 246
+Last updated 27 December 2026. The newest install is build 263, handed over; its
+steps are the first section below, and builds 262's and 261's still stand where it doesn't repeat them. (Written 14 November, history: the build after 246
 was the cBoy-timing build, 79 of Alyosha's 133 Advance timing tests inside it, and every link-port, halt and Game Boy test still passing.)
 Every older section is history. Do not ask the 192 passes again.
 No discs, no swapping discs, no second phone, no online, until they say otherwise. The TV check
 is still open.
 
-## The build after 262 (27 December 2026): cBoy's four phases
+## Build 263 (27 December 2026): cBoy's four phases
+
+https://github.com/acefhjl/Continuum-/releases/download/build-263-3d1270c/Continuum-263.ipa
+Commit 3d1270c. Checked: 0.8.0 build 263, 41 emulators, the new cBoy inside.
 
 Pick cBoy first (Settings, Cores).
 

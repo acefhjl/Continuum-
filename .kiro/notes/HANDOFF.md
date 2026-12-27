@@ -7,8 +7,8 @@ Paste this to start a new chat:
 
 ## START HERE (27 December 2026, the build after 262): cBoy's four phases
 
-The owner asked for all of it in one message, for ONE build at the end, and for a stop with the exact
-error if that build fails. A new build after it needs a new yes.
+BUILD 263 (3d1270c) PASSED and was handed over; the owner tests it next (TESTING.md, first section).
+A new build needs a new yes.
 
 - **Advance picture, two drawers** (`gba/dots.rs` Exact, `gba/ppu.rs` Standard; `cboy_gba_renderer`).
   Exact goes dot by dot, with the memories' waits, and is the default. hw-test's ten picture programs

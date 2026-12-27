@@ -1,6 +1,6 @@
 # What is finished, and what is not
 
-**27 December 2026, the build after 262: cBoy's four phases. In the build the owner asked for.**
+**27 December 2026, the build after 262: cBoy's four phases. In build 263, handed over.**
 - The Advance picture is drawn dot by dot (Exact, the default) or a line at a time (Standard).
 - Gambatte 5,204 of 5,225 (5,126 before), AGE 66 of 67, SameSuite's sound 69 of 70.
 - New: Color infrared, Super Game Boy sound, the Advance cable for 2 to 4 players (the app joins two
