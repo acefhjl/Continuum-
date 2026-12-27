@@ -14,6 +14,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use continuum_arcade::galaxian_sound;
 use continuum_arcade::galaxian::{self, Galaxian, Rotation, Variant};
 
 use super::{crate_dir, roms, Case};
@@ -103,6 +104,59 @@ pub fn run_ours(case: &Case) -> Vec<i16> {
         out.extend_from_slice(b.raw_audio());
     }
     out
+}
+
+/// MAME 0.289's own noise at each 192 kHz sample from power-on: the board's shift register, but
+/// clocked at a hundredth of the rate (122,880 Hz) and sampled 7,920 times a second. Where the two
+/// clocks stand at power-on (`3` samples and `5.1` clocks) was found by trying them all against its
+/// recording of HIT; only the right one fits.
+pub fn mames_noise(samples: usize) -> Vec<bool> {
+    const PERIOD: usize = (1 << 17) - 1;
+    // The register's feedback bit after each clock, the first from an empty register.
+    let mut bits = Vec::with_capacity(PERIOD);
+    let mut s: u32 = 0;
+    for _ in 0..PERIOD {
+        let f = (s >> 4 & 1) ^ (!s >> 16 & 1);
+        bits.push(f != 0);
+        s = (s << 1 | f) & 0x1_FFFF;
+    }
+    let between = 192_000.0 / 7920.0;
+    (0..samples)
+        .map(|i| {
+            let edge = (((i as f64 - 3.0) / between + 1e-9).floor() * between + 3.0 - 1e-9).ceil();
+            bits[((edge * 122_880.0 / 192_000.0 + 5.1).floor() as i64).rem_euclid(PERIOD as i64) as usize]
+        })
+        .collect()
+}
+
+/// cArcade's sound for `case` with MAME's noise in place of the board's.
+pub fn run_ours_with_mames_noise(case: &Case) -> Vec<i16> {
+    galaxian_sound::test_hooks::set_noise(Some(mames_noise(PER_FRAME * case.frames as usize)));
+    let out = run_ours(case);
+    galaxian_sound::test_hooks::set_noise(None);
+    out
+}
+
+/// How alike a segment of two recordings is, sample for sample (1 is the same), with `a` up to 16
+/// samples early or late, and `a`'s level against `b`'s.
+pub fn sample_likeness(a: &[i16], b: &[i16], seg: &Segment) -> (f64, f64) {
+    let (from, to) = ((seg.start as usize + 1) * PER_FRAME, seg.end as usize * PER_FRAME);
+    let part = |v: &[i16], from: usize| -> Vec<f64> {
+        let v: Vec<f64> = v[from..from + (to - 100 - (seg.start as usize + 1) * PER_FRAME)].iter().map(|&s| f64::from(s)).collect();
+        let mean = v.iter().sum::<f64>() / v.len() as f64;
+        v.into_iter().map(|x| x - mean).collect()
+    };
+    let x = part(a, from);
+    let xx: f64 = x.iter().map(|v| v * v).sum();
+    (0..=32)
+        .map(|lag| {
+            let y = part(b, from + lag - 16);
+            let yy: f64 = y.iter().map(|v| v * v).sum();
+            let xy: f64 = x.iter().zip(&y).map(|(a, b)| a * b).sum();
+            (xy / (xx * yy).sqrt(), (xx / yy).sqrt())
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .unwrap()
 }
 
 /// MAME's sound for `case`, recorded at 192 kHz.

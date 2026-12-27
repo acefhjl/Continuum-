@@ -100,7 +100,7 @@ pub enum Variant {
 }
 
 /// King & Balloon's speech board.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Speech {
     cpu: Z80,
     /// Written only: the board's RAM sits under its ROM, so reads come from the ROM.
@@ -112,6 +112,8 @@ struct Speech {
     /// The DAC's level, and this frame's changes (when, in main CPU cycles; the level).
     dac: u8,
     dac_events: Vec<(u64, u8)>,
+    /// The coupling capacitor behind the DAC.
+    coupling: f64,
     /// Speech CPU cycles run since power-on.
     now: u64,
 }
@@ -122,12 +124,24 @@ const SPEECH_HZ: u64 = 2_500_000;
 struct SpeechBus<'a> {
     rom: &'a [u8],
     ram: &'a mut Vec<u8>,
-    latch: u8,
-    dac: Option<u8>,
+    /// The commands still to come, each with its moment, and the one in the latch.
+    events: &'a mut std::iter::Peekable<std::vec::IntoIter<(u64, u8)>>,
+    latch: &'a mut u8,
+    /// The moment the instruction started, and how far into it the next access is. An access
+    /// happens as its bus cycle starts, as in MAME's Z80.
+    start: u64,
+    elapsed: u64,
+    dac: &'a mut Vec<(u64, u8)>,
 }
 
 impl Bus for SpeechBus<'_> {
+    fn fetch(&mut self, addr: u16) -> u8 {
+        let v = self.read(addr);
+        self.elapsed += 1;
+        v
+    }
     fn read(&mut self, addr: u16) -> u8 {
+        self.elapsed += 3;
         let a = usize::from(addr & 0x3FFF);
         if a < 0x2000 {
             self.rom.get(a).copied().unwrap_or(0xFF)
@@ -136,16 +150,23 @@ impl Bus for SpeechBus<'_> {
         }
     }
     fn write(&mut self, addr: u16, val: u8) {
+        self.elapsed += 3;
         let a = usize::from(addr & 0x3FFF);
         if a < 0x2000 {
             self.ram[a & 0x3FF] = val;
         }
     }
     fn input(&mut self, _port: u16) -> u8 {
-        self.latch
+        let now = self.start + self.elapsed;
+        while let Some((_, v)) = self.events.next_if(|e| e.0 <= now) {
+            *self.latch = v;
+        }
+        self.elapsed += 4;
+        *self.latch
     }
     fn output(&mut self, _port: u16, val: u8) {
-        self.dac = Some(val >> 4);
+        self.dac.push((self.start + self.elapsed, val >> 4));
+        self.elapsed += 4;
     }
 }
 
@@ -616,6 +637,7 @@ impl Hw {
                 latch_events: Vec::new(),
                 dac: 0,
                 dac_events: Vec::new(),
+                coupling: 0.0,
                 now: 0,
             }),
             speech_bits: 0,
@@ -1282,22 +1304,20 @@ impl Galaxian {
         let mut next = events.into_iter().peekable();
         sp.dac_events.clear();
         while sp.now < stop {
-            while let Some(&(t, v)) = next.peek() {
-                if t > sp.now {
-                    break;
-                }
-                sp.latch = v;
-                next.next();
-            }
-            let mut bus = SpeechBus { rom, ram: &mut sp.ram, latch: sp.latch, dac: None };
-            let t = sp.cpu.step(&mut bus);
-            let dac = bus.dac;
-            sp.now += u64::from(t);
-            if let Some(d) = dac {
-                // At the end of the OUT: back in main CPU cycles.
-                let at = (u128::from(sp.now) * u128::from(CPU_HZ) / u128::from(SPEECH_HZ)) as u64 + 32;
-                sp.dac_events.push((at, d));
-            }
+            let mut bus = SpeechBus {
+                rom,
+                ram: &mut sp.ram,
+                events: &mut next,
+                latch: &mut sp.latch,
+                start: sp.now,
+                elapsed: 0,
+                dac: &mut sp.dac_events,
+            };
+            sp.now += u64::from(sp.cpu.step(&mut bus));
+        }
+        // Back in main CPU cycles, rounded up: the first sample that starts then or later.
+        for e in sp.dac_events.iter_mut() {
+            e.0 = (u128::from(e.0) * u128::from(CPU_HZ)).div_ceil(u128::from(SPEECH_HZ)) as u64;
         }
         sp.latch_events = next.collect();
     }
@@ -1391,7 +1411,9 @@ impl Galaxian {
                     sp.dac = d;
                     sp.dac_events.remove(0);
                 }
-                sample += speech_level(sp.dac);
+                let level = f64::from(sp.dac & 0x0F) * SPEECH_STEP;
+                sp.coupling += (level - sp.coupling) * SPEECH_COUPLING;
+                sample += (level - sp.coupling).round() as i32;
             }
             self.raw.push(sample.clamp(-32768, 32767) as i16);
         }
@@ -2087,15 +2109,12 @@ fn extend_tile(hw: &Hw, code: &mut u16, colour: &mut u8) {
     }
 }
 
-/// King & Balloon's speech DAC (4 bits through an R-2R ladder) as a sample, alongside the sound
-/// circuit's. The step, and the 32 main CPU cycles the DAC's changes come after its writes, are
-/// measured from MAME's output (tests/kingball_sound.rs); the speech is an approximation of MAME's.
-fn speech_level(dac: u8) -> i32 {
-    i32::from(dac & 0x0F) * SPEECH_STEP
-}
-
-/// One step of the speech DAC, in the sound's 16-bit units.
-const SPEECH_STEP: i32 = 1173;
+/// One step of King & Balloon's speech DAC (four bits through an R-2R ladder), in the sound's 16-bit
+/// units: MAME's level for it, 0.53 of full scale either way over 16 steps.
+const SPEECH_STEP: f64 = 2.0 * 0.53 * 32767.0 / 16.0;
+/// How much of the way to the DAC's level the capacitor behind it gets in one sample (0.1 s, our own
+/// choice: MAME takes out what is below 20 Hz of everything it plays).
+const SPEECH_COUPLING: f64 = 1.0 / (0.1 * galaxian_sound::RATE as f64);
 
 /// Frogger's colour bits are wired one place round: bit 0 is the top one.
 fn frogger_colour(c: u8) -> u8 {

@@ -413,6 +413,10 @@ impl GalaxianSound {
             self.noise_wait = NOISE_SAMPLES;
         }
         self.noise_wait -= 1;
+        #[cfg(any(test, feature = "test-hooks"))]
+        if let Some(bit) = test_hooks::noise() {
+            self.noise = bit;
+        }
         let noise = if self.noise { 1.0 } else { 0.0 };
 
         // HIT: the switched capacitor into the band-pass, around the 2 V reference.
@@ -471,6 +475,25 @@ impl GalaxianSound {
         };
         self.out_coupling += (v - self.out_coupling) * kc.out_coupling;
         v - self.out_coupling
+    }
+}
+
+/// The noise replaced, sample by sample, by one a test has worked out: MAME's, to hold the circuit
+/// to MAME's without the two random sequences between them. Only in the tests' build.
+#[cfg(any(test, feature = "test-hooks"))]
+pub mod test_hooks {
+    use std::cell::RefCell;
+    use std::vec::IntoIter;
+
+    thread_local!(static NOISE: RefCell<Option<IntoIter<bool>>> = const { RefCell::new(None) });
+
+    /// The noise at each 192 kHz sample from the next one on (this thread's), or the board's own again.
+    pub fn set_noise(samples: Option<Vec<bool>>) {
+        NOISE.with(|n| *n.borrow_mut() = samples.map(Vec::into_iter));
+    }
+
+    pub(super) fn noise() -> Option<bool> {
+        NOISE.with(|n| n.borrow_mut().as_mut().and_then(Iterator::next))
     }
 }
 

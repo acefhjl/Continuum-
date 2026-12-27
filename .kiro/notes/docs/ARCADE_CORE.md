@@ -135,11 +135,11 @@ sound), as is Olimpic Bug (its colours are marked wrong).
 `kingball` King & Balloon (US) and `kingballj` (Japan) (item A2): Moon Cresta's board without stars
 and with a speech board, a second Z80 at 2.5 MHz playing its samples through a 4-bit DAC, told what
 to say through a latch. The picture matches MAME 0.289 on all 130 frames of our `kingball` program.
-**The speech is an approximation**: cArcade runs the speech CPU on its own clock with each command
-reaching it when the main CPU sent it, where MAME interleaves the two CPUs its own way, so the DAC's
-changes land within a sample or two of MAME's; against MAME's recording of our `kbspeech` program
-they correlate at 0.78 and agree in size within 3% (`tests/kingball_sound.rs`). IN1's noise bit,
-random in MAME, is a shift register here.
+**The speech** is MAME's (27 December 2026): each command and each write to the DAC lands on its own
+cycle, and against MAME's recording of our `kbspeech` program it is 0.997 alike at the same loudness
+(within 0.5%, `tests/kingball_sound.rs`). Until then it played at **half** the loudness it should have:
+MAME spreads each of the DAC's changes over several samples, and the old test took the largest of
+them for the whole. IN1's noise bit, random in MAME, is a shift register here.
 
 ### Konami's Scramble family (42 sets)
 
@@ -322,16 +322,17 @@ states round-trip mid-run. See "The 8035" and "The Donkey Kong boards in the app
 
 - **Galaxian's and Moon Cresta's sound** (`galaxian_sound.rs`). These boards have no sound chip:
   the sound is analogue circuitry (timers, a noise generator, filters) that the game switches on
-  and off. cArcade models the circuit from its component values. Only the tone's counters are
-  exact; the background hum, the explosion and the shot are close to MAME's model of the board,
-  not a recording of a real one.
+  and off. cArcade models the circuit from its component values, not a recording of a real board.
+  With MAME's own noise fed in, the explosion is MAME's sample for sample (0.9998 alike) and the
+  shot's level its, so the two differ only in the random noise, where cArcade's is the board's.
 - **Donkey Kong's and Donkey Kong Jr.'s sound effects** (`dkong_sound.rs`). The music and most
-  sounds come from the 8035 through a DAC, and that path is close to exact. Donkey Kong's walk,
-  jump and stomp, and Jr.'s walk, jump, climb and fall, are analogue circuits, modelled the same
-  way from the schematics' values.
+  sounds come from the 8035 through a DAC. Donkey Kong's walk, jump and stomp and all of Radar Scope's
+  are within one step of MAME's on every sample, as is Jr.'s music. Jr.'s walk, jump, climb and fall
+  come from free-running oscillators that drift apart from MAME's in phase, not in pitch or level.
 - **Konami's sound filters and amplifier** (`konami_sound.rs`). The two AY-3-8910s are exact; the
-  twelve switchable filters and the amplifier after them are a circuit model, 1-7% from MAME's in
-  level.
+  twelve switchable filters and the amplifier after them are a circuit model, held to the circuit's
+  own formula within 0.4%. MAME's are within 0.3% with no filter switched in and up to 7% off with one,
+  because it solves the capacitors 48,000 times a second and cArcade 223,000.
 - **Where MAME decides.** The tests hold cArcade to MAME, not to a real board, so where MAME's
   model is a guess, cArcade makes the same one: Scramble's and The End's protection chip (its logic
   isn't documented), the 8035's timer (MAME's own notes say a real chip's runs a cycle later), and
@@ -730,8 +731,8 @@ own memory map (MAME's scramble, theend, scobra, frogger and turtles machines).
   transistor as a resistor per volume level, from the transconductances MAME's AY model fits to a
   real chip), 1 kΩ, a node with 0.22 µF and 0.047 µF each behind a 270 Ω switch, 5 kΩ into an
   op-amp summing all six (2.2 kΩ feedback, ±3.5 V swing), divided down and coupled into the
-  amplifier. It's stepped on every AY tick and averaged to 48 kHz. MAME runs the same circuit
-  through its netlist simulator; the two agree within 7% in level.
+  amplifier. It's solved for the middle of every AY tick and averaged to 48 kHz. MAME runs the same
+  circuit through its netlist simulator; the two agree within 7% in level (see "What is approximate").
 - **Timing, as MAME has it**: the sound Z80 sees a command or an interrupt from the first
   instruction it starts at or after the moment the main CPU's write ended (MAME's scheduler stops
   the main CPU there and runs the sound CPU up to it before the latch changes). A watchdog reset
@@ -755,7 +756,7 @@ How it's proved, the same way as the Galaxian board:
   matches MAME sample for sample (above), the AYs here get the same writes at the same cycles; their
   output can't be compared sample for sample on this board because MAME feeds it into its circuit
   model. The sound after the filters is compared segment by segment: every tone's strongest
-  frequency within 0.2% (they agree exactly), its level within 8% (1-7% apart) and its spectrum at
+  frequency within 0.2% (they agree exactly), its level within 7% and its spectrum at
   least 0.99 alike. MAME 0.289's recording doesn't apply the board's silencing bit (its system mute
   only reaches the speakers), so those frames aren't compared; cArcade silences the sound there, as
   the board does.
@@ -800,6 +801,8 @@ How it's proved, as far as an approximation can be:
     its level within 1% (they agree to 0.2%), which checks VOL1, VOL2 and the mixing resistors;
   - the background's level within 3% and its spectrum (twelfth-octave bands) at least 0.95 like
     MAME's (they come out 0.998 or more: the sweep runs in step with MAME's for the whole run);
+  - with MAME's own noise in place of ours (`sound::mames_noise`), HIT is 0.9998 alike sample for sample
+    and FIRE's level within 0.5%, which leaves only the two random sequences between them;
   - HIT and FIRE and their tails: level within 10% (they're 1-9% apart) and octave-band spectrum,
     averaged over short windows, at least 0.98 like MAME's (0.996 or more). Noise can't be compared
     sample for sample: the two generators are different models of it.

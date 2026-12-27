@@ -1,12 +1,11 @@
-//! King & Balloon's speech board against MAME's, as an approximation: the `kingball` program sends
-//! the speech board a new command every 8 frames and our `kbspeech` program plays square waves, a
-//! ramp and a pattern through its DAC. cArcade runs the speech CPU on its own clock, each command
-//! reaching it at the moment the main CPU sent it; MAME interleaves the two CPUs its own way, so
-//! the DAC's changes come within a sample or two of MAME's, not on the same sample. Live, MAME
-//! 0.289 records it at 192 kHz: the sample-to-sample changes of ours and MAME's (where MAME's
-//! isn't clipped) must agree in size (within 10%) and correlate at 0.75 or better, and then
-//! tests/references/galaxian/kingball-sound.txt keeps the size of our changes, each 4,096 samples,
-//! so everywhere else the speech is held to what was checked.
+//! King & Balloon's speech board against MAME's: the `kingball` program sends the speech board a new
+//! command every 8 frames and our `kbspeech` program plays square waves, a ramp and a pattern
+//! through its DAC. MAME makes the DAC's sound at eight times 192 kHz and resamples it, which spreads
+//! each change over three or four samples a little late. So live, MAME 0.289 records it at 192 kHz
+//! and the two, each averaged over four samples and without what is below 160 Hz, must be 0.99 alike
+//! at the same loudness (within 1%).
+//! Then tests/references/galaxian/kingball-sound.txt keeps the size of our changes, each 4,096
+//! samples, so everywhere else the speech is held to what was checked.
 
 mod galaxian;
 
@@ -59,27 +58,52 @@ fn king_and_balloons_speech_is_close_to_mames() {
         let at = wav.windows(4).position(|w| w == b"data").unwrap() + 8;
         let theirs: Vec<f64> =
             wav[at..].chunks_exact(2).map(|c| f64::from(i16::from_le_bytes([c[0], c[1]]))).collect();
-        let n = ours.len().min(theirs.len());
-        let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
-        for i in 20_000..n {
-            if theirs[i].abs() > 32_000.0 || theirs[i - 1].abs() > 32_000.0 {
-                continue;
-            }
-            let (x, y) = (ours[i] - ours[i - 1], theirs[i] - theirs[i - 1]);
-            sxy += x * y;
-            sxx += x * x;
-            syy += y * y;
-        }
-        let corr = sxy / (sxx * syy).sqrt();
-        let scale = sxy / sxx;
-        eprintln!("changes correlate at {corr:.3}, MAME's {scale:.3} times ours");
-        assert!(corr >= 0.75, "the speech correlates with MAME's at only {corr:.3}");
-        assert!((0.9..=1.1).contains(&scale), "MAME's speech is {scale:.3} times ours");
+        // Both without what is below about 160 Hz (MAME takes out what is below 20 Hz its own way),
+        // and only where MAME's hasn't been clipped for three milliseconds.
+        let high = |v: &[f64]| -> Vec<f64> {
+            let mut held = 0.0;
+            v.iter()
+                .map(|&s| {
+                    held += (s - held) / 192.0;
+                    s - held
+                })
+                .collect()
+        };
+        let mut since = 0;
+        let clean: Vec<bool> = theirs
+            .iter()
+            .map(|s| {
+                since = if s.abs() > 32_000.0 { 0 } else { since + 1 };
+                since > 576
+            })
+            .collect();
+        let (mine, theirs) = (high(&ours), high(&theirs));
+        let mean = |v: &[f64], i: usize| v[i..i + 4].iter().sum::<f64>() / 4.0;
+        let n = ours.len().min(theirs.len()) - 16;
+        let mut compared = 0;
+        let (alike, scale, late) = (0..=4)
+            .map(|late| {
+                let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
+                for i in (20_000..n).filter(|&i| clean[i + 12]) {
+                    let (x, y) = (mean(&mine, i), mean(&theirs, i + late));
+                    compared += 1;
+                    sxy += x * y;
+                    sxx += x * x;
+                    syy += y * y;
+                }
+                (sxy / (sxx * syy).sqrt(), sxy / sxx, late)
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap();
+        eprintln!("the speech is {alike:.4} like MAME's, MAME's {scale:.4} times ours, {late} samples later");
+        assert!(compared / 5 > n / 2, "too little of it to compare");
+        assert!(alike >= 0.99, "the speech is only {alike:.4} like MAME's");
+        assert!((0.99..=1.01).contains(&scale), "MAME's speech is {scale:.4} times ours");
         if std::env::var("CARCADE_WRITE_REFERENCES").is_ok_and(|v| v == "1") {
             let text: String = energy(&ours).iter().map(|e| format!("{e:.0}\n")).collect();
             std::fs::write(
                 reference_path(),
-                format!("# cArcade's King & Balloon sound for the kingball program, as checked against MAME 0.289 (changes correlating at {corr:.3}, MAME's {scale:.3} times ours): the sum of the sizes of the sample-to-sample changes of each {BLOCK} samples at 192 kHz.\n{text}"),
+                format!("# cArcade's King & Balloon sound for the kingball program, as checked against MAME 0.289 ({alike:.4} alike, MAME's {scale:.4} times ours): the sum of the sizes of the sample-to-sample changes of each {BLOCK} samples at 192 kHz.\n{text}"),
             )
             .unwrap();
         }

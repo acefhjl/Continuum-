@@ -63,6 +63,16 @@ fn galaxian_sound_matches_mame() {
     for case in sound::cases() {
         let theirs = sound::run_mame(&mame, &case);
         let ours = sound::run_ours(&case);
+        // The circuit alone: with MAME's own noise in place of the board's, the explosion is MAME's
+        // sample for sample and the shot's level its.
+        let same = sound::run_ours_with_mames_noise(&case);
+        for seg in sound::segments().iter().filter(|s| s.kind == sound::Kind::Noise) {
+            let (alike, level) = sound::sample_likeness(&same, &theirs, seg);
+            eprintln!("{}: {} with MAME's noise: {alike:.4} alike, level {level:.4}", case.name, seg.name);
+            if (level - 1.0).abs() > 0.01 || (seg.name.starts_with("HIT") && alike < 0.999) {
+                failures.push(format!("{}: {} with MAME's noise is {alike:.4} alike at {level:.4}", case.name, seg.name));
+            }
+        }
         let mut measures = Vec::new();
         for seg in sound::segments() {
             let (o, t) = (sound::measure(&ours, &seg), sound::measure(&theirs, &seg));

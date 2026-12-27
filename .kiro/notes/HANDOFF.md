@@ -14,6 +14,8 @@ Paste this to start a new chat:
   settings names, which Radar Scope would have taken).
 - Cheat codes: `src/cheats.rs` (`4E14:05`, `4E14?03:05`, `+`, MAME's `maincpu.pb@4E14=05`), on every board;
   `docs/ARCADE_CORE.md`, "Cheat codes".
+- Sounds, second look: King & Balloon's voice (it was half as loud), Konami's filters solved more exactly, and
+  Galaxian's explosion proved with MAME's own noise. Donkey Kong Jr.'s effects differ only in phase.
 - When it ships, add Radar Scope, Galaga, Dig Dug and Xevious to the README's arcade lines.
 
 ## cMini (27 December 2026, on master, in no install yet)

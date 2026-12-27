@@ -471,12 +471,14 @@ pub fn our_measure(ours: &[FrameOut], (a, b): (usize, usize)) -> Measure {
     measure::measure(&s, 48_000.0)
 }
 
-/// The tolerances. The AYs are exact, so a tone's strongest frequency must agree closely; its
-/// level, which goes through the filters and the op-amp cArcade approximates, within 8% (they
-/// come out within 7%), and its spectrum's shape in twelfth-octave bands at least 0.99 alike.
+/// The tolerances. The AYs are exact, so a tone's strongest frequency must agree closely, and its
+/// spectrum's shape in twelfth-octave bands at least 0.99. Its level (its strongest band's) goes
+/// through the filters and the op-amp: with no filter switched in they agree within 0.3%, with one
+/// within 7%, where MAME solves the capacitors only 48,000 times a second and cArcade 223,000
+/// (held to the circuit's own formula in konami_sound.rs, within 0.4%).
 /// Quiet is under 1.5% of full scale in both (a segment with no tone still carries the coupling
 /// capacitor settling after the last one, about 1%).
-pub const LEVEL: f64 = 0.08;
+pub const LEVEL: f64 = 0.07;
 pub const FREQ: f64 = 0.002;
 pub const LIKENESS: f64 = 0.99;
 pub const QUIET: f64 = 0.015;
@@ -491,8 +493,10 @@ pub fn compare_sound(name: &str, (a, b): (usize, usize), ours: &Measure, mame: &
         };
     }
     let rel = |x: f64, y: f64| (x - y).abs() / y.abs().max(1e-9);
-    if rel(ours.rms, mame.rms) > LEVEL {
-        return Err(format!("{at}: level {:.4}, MAME {:.4} ({:.1}% apart)", ours.rms, mame.rms, 100.0 * rel(ours.rms, mame.rms)));
+    let level = |m: &Measure| m.fine.iter().copied().fold(0.0, f64::max).sqrt();
+    let apart = rel(level(ours), level(mame));
+    if apart > LEVEL {
+        return Err(format!("{at}: level {:.1}% apart from MAME's (in all {:.4}, MAME {:.4})", 100.0 * apart, ours.rms, mame.rms));
     }
     if rel(ours.freq, mame.freq) > FREQ {
         return Err(format!("{at}: strongest at {:.1} Hz, MAME {:.1} Hz", ours.freq, mame.freq));

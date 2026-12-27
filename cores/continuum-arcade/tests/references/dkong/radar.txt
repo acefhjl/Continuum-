@@ -1,4 +1,4 @@
-# radar: MAME 0.264 running set radarscp with cArcade's test programs radar (Z80) and none (8035), 300 frames.
+# radar: MAME 0.289 running set radarscp with cArcade's test programs radar (Z80) and none (8035), 300 frames.
 # video: each frame's picture, FNV-1a 64 of 224 x 256 0x00RRGGBB little-endian u32s.
 # trace: MAME's 8035 trace (as tests/dkong writes ours), its first line and how many lines
 # fall in the run, then a hash of each 1024 lines.

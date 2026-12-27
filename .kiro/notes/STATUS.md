@@ -5,6 +5,9 @@
   programs. **No real copy of any of them has been run**, and on a copy without Namco's helper chips'
   files (most copies) the explosions' shape is our own. `docs/ARCADE_CORE.md`, "Namco's Galaga".
 - Typed cheat codes work in every arcade game, like `4E14:05`. **No code has been tried on a real game.**
+- King & Balloon's voice was half as loud as it should be; it's right now (its older save states won't load).
+  The other games' sound circuits were checked again: Donkey Kong's and Radar Scope's are MAME's to a hair,
+  Galaxian's explosion is too apart from the randomness. `docs/ARCADE_CORE.md`, "What is approximate".
 
 **27 December 2026: GameCube: missing drawing features, picture settings, shared memory. On master, in no install yet.**
 - Drawing: the bounding box and pixel counters games read back, the console's anti-aliasing with its

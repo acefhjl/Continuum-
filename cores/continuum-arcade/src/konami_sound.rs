@@ -78,7 +78,7 @@ const R_FEEDBACK: f64 = 2200.0;
 const SWING: f64 = 3.5;
 /// The divider into the amplifier (4.7 kΩ over 200 Ω), the 0.15 µF coupling into its 100 kΩ
 /// input, and MAME's scaling of that input to full scale (1 / 0.05).
-const DIVIDER: f64 = 200.0 / 4900.0;
+const DIVIDER: f64 = 1.0 / (1.0 + 4700.0 * (1.0 / 200.0 + 1.0 / 100e3));
 const COUPLING_TAU: f64 = 0.15e-6 * 100.2e3;
 const SCALE: f64 = 20.0;
 
@@ -108,16 +108,23 @@ struct Filter {
 }
 
 impl Filter {
-    /// One AY tick (`dt` seconds) with the channel's resistance and switches; returns the current
-    /// into the op-amp. Stepped implicitly (backward Euler), which stays stable however small the
-    /// switches' resistance makes the capacitors' time constants.
+    /// One AY tick (`dt` seconds) with the channel's resistance and switches; returns the mean
+    /// current into the op-amp over it. The capacitors are solved for the middle of the tick, which is
+    /// also its mean, and carried on as far again to its end (the trapezoidal rule: stable however
+    /// small the switches' resistance makes the time constants).
     fn step(&mut self, r_ay: f64, low_on: bool, high_on: bool, dt: f64) -> f64 {
+        self.step_from(5.0, r_ay, low_on, high_on, dt)
+    }
+
+    /// The same from `volts` in place of the AY's 5 V.
+    fn step_from(&mut self, volts: f64, r_ay: f64, low_on: bool, high_on: bool, dt: f64) -> f64 {
         let gs = 1.0 / (r_ay + R_IN);
         let g = 1.0 / R_SWITCH;
         let n = f64::from(u8::from(low_on) + u8::from(high_on));
         let d = gs + 1.0 / R_OUT + n * g;
-        let s = 5.0 * gs;
-        let (a1, a2) = (dt * g / C_LOW, dt * g / C_HIGH);
+        let s = volts * gs;
+        let (a1, a2) = (0.5 * dt * g / C_LOW, 0.5 * dt * g / C_HIGH);
+        let was = *self;
         match (low_on, high_on) {
             (false, false) => {}
             (true, false) => self.low = (self.low + a1 * s / d) / (1.0 + a1 - a1 * g / d),
@@ -138,6 +145,7 @@ impl Filter {
         if high_on {
             i += g * self.high;
         }
+        *self = Filter { low: 2.0 * self.low - was.low, high: 2.0 * self.high - was.high };
         (i / d) / R_OUT
     }
 }
@@ -643,6 +651,45 @@ mod tests {
         assert!((4000.0..4600.0).contains(&r[15]), "{}", r[15]);
         assert!(r[0] > 1e8);
         assert!(r.windows(2).all(|w| w[1] < w[0]));
+    }
+
+    /// Each filter setting's effect on a sine, against the circuit worked out with complex numbers:
+    /// the source behind its resistors, 5 kΩ to the op-amp, and each switched capacitor behind 270 Ω.
+    #[test]
+    fn the_filters_are_the_circuits() {
+        let dt = 8.0 / f64::from(CPU_HZ);
+        for (low_on, high_on) in [(false, false), (true, false), (false, true), (true, true)] {
+            for f in [100.0, 500.0, 2000.0, 8000.0] {
+                let w = 2.0 * std::f64::consts::PI * f;
+                let gs = 1.0 / (4300.0 + R_IN);
+                // The node's admittance, real and imaginary.
+                let (mut re, mut im) = (gs + 1.0 / R_OUT, 0.0);
+                for (on, c) in [(low_on, C_LOW), (high_on, C_HIGH)] {
+                    if on {
+                        let x = -1.0 / (w * c);
+                        let m = R_SWITCH * R_SWITCH + x * x;
+                        re += R_SWITCH / m;
+                        im -= x / m;
+                    }
+                }
+                let want = gs / (re * re + im * im).sqrt() / R_OUT;
+                // A sine moves the 5 V source; the filter is linear, so scale its drive instead.
+                let mut filter = Filter::default();
+                let (mut s, mut c) = (0.0, 0.0);
+                let n = (20.0 / f / dt) as u32;
+                let settle = (0.02 / dt) as u32;
+                for t in 0..settle + n {
+                    let at = (f64::from(t) + 0.5) * dt;
+                    let i = filter.step_from((w * at).sin(), 4300.0, low_on, high_on, dt);
+                    if t >= settle {
+                        s += i * (w * at).sin();
+                        c += i * (w * at).cos();
+                    }
+                }
+                let got = 2.0 * (s * s + c * c).sqrt() / f64::from(n);
+                assert!((got / want - 1.0).abs() < 0.004, "{low_on} {high_on} at {f} Hz: {got:e}, the circuit {want:e}");
+            }
+        }
     }
 
     #[test]
