@@ -54,6 +54,14 @@ struct Extra {
 
 const EXTRA_MAGIC: &[u8; 8] = b"CGEAREX1";
 
+/// And the parts added after those, in the same way.
+#[derive(Default, Serialize, Deserialize)]
+struct Extra2 {
+    fm: crate::fm::Run,
+}
+
+const EXTRA2_MAGIC: &[u8; 8] = b"CGEAREX2";
+
 fn default_rate() -> u32 {
     48_000
 }
@@ -124,6 +132,8 @@ impl Sms {
         out.extend(bincode::serialize(self).unwrap_or_default());
         out.extend(EXTRA_MAGIC);
         out.extend(bincode::serialize(&self.extra()).unwrap_or_default());
+        out.extend(EXTRA2_MAGIC);
+        out.extend(bincode::serialize(&Extra2 { fm: self.bus.fm.run.clone() }).unwrap_or_default());
         out
     }
 
@@ -135,9 +145,18 @@ impl Sms {
         let mut next: Sms = options().deserialize_from(&mut rest).map_err(|e| e.to_string())?;
         // States from before these parts were kept have nothing here: the parts start afresh.
         let extra: Extra = match rest.strip_prefix(EXTRA_MAGIC.as_slice()) {
-            Some(x) => options().deserialize(x).map_err(|e| e.to_string())?,
+            Some(x) => {
+                rest = x;
+                options().deserialize_from(&mut rest).map_err(|e| e.to_string())?
+            }
             None => Extra::default(),
         };
+        let extra2: Extra2 = match rest.strip_prefix(EXTRA2_MAGIC.as_slice()) {
+            Some(x) => options().deserialize(x).map_err(|e| e.to_string())?,
+            None => Extra2::default(),
+        };
+        next.bus.fm.run = extra2.fm;
+        next.bus.fm.keep_filter(&mut self.bus.fm);
         next.bus.eeprom = extra.eeprom;
         next.bus.pak = extra.pak;
         next.bus.psg.part = extra.psg_part;

@@ -322,7 +322,9 @@ impl Bus {
         let hz = if self.vdp.pal { crate::sms::CPU_HZ_PAL } else { crate::sms::CPU_HZ_NTSC };
         let start = self.sound.len();
         self.psg.run(to - self.sound_to, hz, self.sound_rate, &mut self.sound);
-        self.fm.mix_into(self.sound_rate, &mut self.sound[start..]);
+        if self.has_fm {
+            self.fm.mix_into(self.sound_rate, &mut self.sound[start..]);
+        }
         self.sound_to = to;
     }
 
