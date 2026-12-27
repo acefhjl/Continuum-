@@ -1,5 +1,5 @@
 //! cMini settings. The first thirteen match PokeMini's current controls; the start-up program
-//! and infrared are hardware-backed additions.
+//! and infrared are hardware-backed additions, and the unofficial colours PokeMini's own.
 
 use std::ffi::{c_char, c_void, CStr};
 #[repr(C)]
@@ -156,6 +156,18 @@ const SPECS: &[Spec] = &[
         c"default",
     ),
     (
+        c"picture",
+        c"cmini_colour",
+        c"Colour games",
+        c"Unofficial colours, for a game with its .minc file beside it.",
+        &[
+            (c"on", c"On"),
+            (c"sharp", c"On, no blending"),
+            (c"off", c"Off"),
+        ],
+        c"on",
+    ),
+    (
         c"sound",
         c"cmini_piezo",
         c"Piezo speaker",
@@ -272,6 +284,9 @@ pub struct Settings {
     pub contrast: i16,
     pub brightness: i16,
     pub palette: u8,
+    /// Unofficial colours, and each picture mixed with the one before.
+    pub colour: bool,
+    pub colour_soft: bool,
     pub piezo: bool,
     pub lowpass: u8,
     pub shake: u8,
@@ -294,6 +309,8 @@ impl Default for Settings {
             contrast: 64,
             brightness: 0,
             palette: 0,
+            colour: true,
+            colour_soft: true,
             piezo: true,
             lowpass: 0,
             shake: 3,
@@ -403,6 +420,9 @@ pub unsafe fn read(env: Env) -> Settings {
         Some("pink") => 6,
         _ => 0,
     };
+    let colour = get(env, c"cmini_colour");
+    s.colour = colour.as_deref() != Some("off");
+    s.colour_soft = colour.as_deref() != Some("sharp");
     s.piezo = on(c"cmini_piezo", true);
     s.lowpass = if on(c"cmini_lowpass", false) {
         n(c"cmini_lowpass_level", 60) as u8

@@ -24,4 +24,8 @@ Compared on 28 October 2026 with PokeMini libretro's 13 current settings. PokeMi
 - `cmini_infrared` (on by default): two phones with the same game face each other over infrared, from the game menu. Off, the game menu offers shared online play instead. Read as a game starts. With nobody there the receiver stays dark.
 - `cmini_infrared_delay`: how many frames the buttons wait for the other phone. Automatic starts at 3 and grows if the connection needs it.
 
+## PokeMini's own, not in its libretro version
+
+- `cmini_colour`: unofficial colours, for a game with its `.minc` file beside it. On mixes each picture with the one before; "On, no blending" doesn't; Off is the console's own picture.
+
 The app already owns screen sizing, screen effects, fast-forward, rewind, controller remapping, achievements, and save-state slots, so cMini does not duplicate those controls.

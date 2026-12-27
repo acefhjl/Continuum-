@@ -7,7 +7,10 @@
 **27 December 2026: cMini's infrared, cheat codes and tests. On master, in no install yet.**
 - Two phones with the same Pokémon Mini game on cMini can face each other over infrared (game menu,
   "Infrared to a second phone"). Cheat codes like `14E0:63` work. A test inside the app's engine.
-- **Built, untested**: no phone, no real game with infrared. `docs/POKEMON_MINI_CORE.md`.
+- Games with an unofficial colour file (`.minc`) beside them play in colour, as on PokeMini, with a
+  setting to turn it off.
+- **Built, untested**: no phone, no real game with infrared, no real game's colour file.
+  `docs/POKEMON_MINI_CORE.md`.
 
 **27 December 2026: cAtari's missing controllers and cheats. On master, in no install yet.**
 - New: trak-ball, driving controller, keypad (tap it on the picture), SNES pad, Mega Drive pad, ST and

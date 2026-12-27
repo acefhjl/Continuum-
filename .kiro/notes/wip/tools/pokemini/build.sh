@@ -28,8 +28,15 @@ for line in ("PMR_REG_53 = 0x00;", "PMR_REG_54 = val & 0x77;", "PMR_REG_55 = val
     s = s.replace(line, line + " return;")
 open(sys.argv[2], 'w', encoding='latin-1').write(s)
 PY
+# Two in MinxColorPRC.c: a write to its colour memory can step the address to $7FFF, past the
+# memory's end. Kept inside, as its reads and cMini do. And its sprites with two colours for
+# each quarter of a tile: a mirrored one had its dots mirrored but not its quarters' colours.
+sed -e 's/& 0x7FFF/\& 0x3FFF/' \
+  -e 's/quad = (yC & 4) + ((xC & 4) >> 1);/quad = (((cfg \& 2) ? 7 - yC : yC) \& 4) + ((((cfg \& 1) ? 7 - xC : xC) \& 4) >> 1);/' \
+  "$S/MinxColorPRC.c" > "$OUT/MinxColorPRC_fixed.c"
 gcc -O2 -w -DNO_ZIP -I"$S" -I"$F" -o pmharness "$HERE/pmharness.c" "$HERE/stubs.c" "$S/PokeMini.c" \
   "$S/Hardware.c" "$S/MinxCPU.c" "$S/MinxCPU_CE.c" "$S/MinxCPU_CF.c" "$S/MinxCPU_SP.c" "$S/MinxCPU_XX.c" \
-  "$OUT/MinxIO_fixed.c" "$S/MinxIRQ.c" "$S/MinxLCD.c" "$S/MinxPRC.c" "$S/MinxColorPRC.c" "$S/MinxTimers.c" \
-  "$S/MinxAudio.c" "$S/Multicart.c" "$S/PMCommon.c" "$S/CommandLine.c" "$F/freebios.c" -lm
+  "$OUT/MinxIO_fixed.c" "$S/MinxIRQ.c" "$S/MinxLCD.c" "$S/MinxPRC.c" "$OUT/MinxColorPRC_fixed.c" "$S/MinxTimers.c" \
+  "$S/MinxAudio.c" "$S/Multicart.c" "$S/PMCommon.c" "$S/CommandLine.c" "$F/freebios.c" \
+  "$OUT/PokeMini-$PIN/resource/PokeMini_ColorPal.c" -lm
 echo "$OUT/cpuharness $OUT/pmharness"

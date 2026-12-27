@@ -210,22 +210,25 @@ impl Lcd {
         self.read_latch
     }
 
-    pub fn write(&mut self, reg: usize, value: u8) {
+    /// Gives back where in the controller's memory the byte landed, if it did.
+    pub fn write(&mut self, reg: usize, value: u8) -> Option<usize> {
         if reg == 0xFE {
             self.command(value);
-            return;
+            return None;
         }
         if self.contrast_next {
             self.contrast_next = false;
             self.set_contrast(value & 0x3F);
-            return;
+            return None;
         }
-        if let Some(i) = self.at() {
+        let at = self.at();
+        if let Some(i) = at {
             self.memory[i] = value;
         }
         self.column = self.column.wrapping_add(1).min(131);
         self.dummy_read = true;
         self.dirty = true;
+        at
     }
 
     fn command(&mut self, c: u8) {
@@ -317,14 +320,33 @@ impl Lcd {
         self.dirty = true;
     }
 
+    pub fn contrast(&self) -> u8 {
+        self.contrast
+    }
+
+    pub fn all_on(&self) -> bool {
+        self.all_on != 0
+    }
+
+    pub fn inverted(&self) -> bool {
+        self.inverted != 0
+    }
+
+    /// The line of the controller's memory that the panel's line `y` shows.
+    pub fn line(&self, y: usize) -> usize {
+        let line = (y + usize::from(self.start_line)) & 63;
+        if self.upside_down {
+            63 - line
+        } else {
+            line
+        }
+    }
+
     /// The panel shows the controller's memory.
     pub fn show(&mut self) {
         if self.display_on {
             for y in 0..HEIGHT {
-                let mut line = (y + usize::from(self.start_line)) & 63;
-                if self.upside_down {
-                    line = 63 - line;
-                }
+                let line = self.line(y);
                 for x in 0..WIDTH {
                     let bit = (self.memory[(line >> 3) * PAGE + x] >> (line & 7)) & 1;
                     self.pixels[y * WIDTH + x] = (bit ^ self.inverted) | self.all_on;

@@ -247,9 +247,10 @@ enum CleanStart {
 
 enum GameShare {
     /// Every file the game is made of: the file itself, a cue sheet's tracks, a GD-ROM sheet's
-    /// tracks, a CloneCD sheet's .img and .sub, an Alcohol .mds's .mdf, a .toc's track files, and
-    /// a playlist's discs with theirs. Only files that are really there, and only inside the
-    /// game's own folder (a sheet that names "../something" shares nothing outside it).
+    /// tracks, a CloneCD sheet's .img and .sub, an Alcohol .mds's .mdf, a .toc's track files, a
+    /// Pokémon Mini game's .minc colours, and a playlist's discs with theirs. Only files that are
+    /// really there, and only inside the game's own folder (a sheet that names "../something"
+    /// shares nothing outside it).
     static func files(for entry: LibraryEntry) -> [URL] {
         let url = URL(fileURLWithPath: entry.path)
         var out = [url]
@@ -279,6 +280,7 @@ enum GameShare {
         case "ccd": return companions(of: disc, extensions: ["img", "sub"])
         case "mds": return companions(of: disc, extensions: ["mdf"])
         case "toc": return tocTracks(disc)
+        case "min": return companions(of: disc, extensions: ["minc"])
         default: return []
         }
     }

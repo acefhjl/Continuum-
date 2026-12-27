@@ -7,9 +7,10 @@ Paste this to start a new chat:
 
 ## cMini (27 December 2026, on master, in no install yet)
 
-Infrared between two phones, cheat codes, a test in the engine, and comparisons that fail without
-PokeMini (`cores/continuum-mini/scripts/test-all.sh`). `docs/POKEMON_MINI_CORE.md` has how and what is
-unproved. The unofficial colour games are not done: the owner hasn't said whether he wants them.
+Infrared between two phones, cheat codes, unofficial colours (the owner said yes, 11:58 AM), a test in
+the engine, and comparisons that fail without PokeMini (`cores/continuum-mini/scripts/test-all.sh`).
+`docs/POKEMON_MINI_CORE.md` has how and what is unproved. Pushed with `[skip ci]`; a new build needs a
+new yes.
 
 ## cAtari's round (27 December 2026, after build 263's code)
 

@@ -9,6 +9,8 @@
 
 #[path = "../../../cores/continuum-mini/tests/common/flash.rs"]
 mod flash;
+#[path = "../../../cores/continuum-mini/tests/common/coloured.rs"]
+mod coloured;
 
 use std::path::{Path, PathBuf};
 
@@ -40,6 +42,12 @@ fn library() -> PathBuf {
 /// One phone's cMini, from its own copy of the library: a core keeps its console in the library's
 /// own memory, and two phones never share one.
 fn phone(so: &Path, dir: &Path, name: &str) -> NativeLibretroCore {
+    let mut core = opened(so, dir, name);
+    core.load_content(&flash::game(), &ContentHint::from_filename("flash.min")).unwrap();
+    core
+}
+
+fn opened(so: &Path, dir: &Path, name: &str) -> NativeLibretroCore {
     let own = dir.join(name);
     std::fs::copy(so, &own).unwrap();
     let descriptor = CoreDescriptor {
@@ -54,9 +62,7 @@ fn phone(so: &Path, dir: &Path, name: &str) -> NativeLibretroCore {
         priority: 0,
     };
     let folder = dir.to_str();
-    let mut core = unsafe { NativeLibretroCore::load(descriptor, &own, folder, folder) }.unwrap();
-    core.load_content(&flash::game(), &ContentHint::from_filename("flash.min")).unwrap();
-    core
+    unsafe { NativeLibretroCore::load(descriptor, &own, folder, folder) }.unwrap()
 }
 
 fn byte(core: &NativeLibretroCore, at: usize) -> u8 {
@@ -172,5 +178,20 @@ fn cmini_through_the_frontend() {
     }
     assert_eq!((byte(&one, flash::SENT), byte(&one, flash::WAITED)), (before + 1, flash::NO_ANSWER));
     drop((one, two));
+
+    // A game opened from its file, as the app does it, with its unofficial colour file beside it.
+    let game = dir.join("Coloured.min");
+    std::fs::write(&game, coloured::game()).unwrap();
+    std::fs::write(dir.join("Coloured.minc"), coloured::colours()).unwrap();
+    let mut three = opened(&so, &dir, "three.so");
+    three.load_content(&[], &ContentHint::from_filename(game.to_str().unwrap())).unwrap();
+    for _ in 0..30 {
+        three.run_frame(&nothing.snapshot()).unwrap();
+    }
+    let v = three.video().expect("a picture");
+    // Blue, as the app's two mixed pictures have it: the format's bytes run blue, green, red.
+    let blue = v.data.chunks_exact(4).filter(|p| p[0] > 0xF0 && p[1] == 0 && p[2] == 0).count();
+    assert!(blue > 5000, "{blue} blue dots");
+    drop(three);
     let _ = std::fs::remove_dir_all(&dir);
 }

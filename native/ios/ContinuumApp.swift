@@ -1219,9 +1219,10 @@ enum CoreCatalog {
     static let trackExtension = "bin"
 
     /// Files that belong to a game without being one: Rikki & Vikki's music (the sample package,
-    /// the instrument package and the songs its .cdf names, which cAtari's music player plays).
+    /// the instrument package and the songs its .cdf names, which cAtari's music player plays), and
+    /// a Pokémon Mini game's unofficial colours (Game.minc beside Game.min, which cMini reads).
     /// Importable and backed up with the games, never a Library row.
-    static let companionExtensions: [String] = ["smp", "ins", "mus"]
+    static let companionExtensions: [String] = ["smp", "ins", "mus", "minc"]
 
     /// Extensions the Library offers as a launch target: exactly the routing table's keys.
     ///

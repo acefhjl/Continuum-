@@ -7,6 +7,7 @@
 
 use crate::{
     audio::{LowPass, RATE},
+    colour::{ColourMap, Kept},
     lcd::{self, HEIGHT, WIDTH},
     link::{Pad, Phones},
     machine::{Machine, BIOS_SIZE, MEMORY},
@@ -15,7 +16,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::ffi::{c_char, c_void, CStr, CString};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 #[repr(C)]
 pub struct RetroSystemInfo {
     pub library_name: *const c_char,
@@ -192,6 +193,8 @@ fn install_cheats(m: &mut Machine) {
 }
 struct Core {
     m: Machine,
+    /// The game's unofficial colours, shown or not.
+    colours: Option<Arc<ColourMap>>,
     power_off_save: Vec<u8>,
     s: Settings,
     frame: Vec<u32>,
@@ -241,6 +244,14 @@ unsafe fn players_bios(env: Env) -> Option<Vec<u8>> {
     let p = system_dir(env)?.join("bios.min");
     let b = std::fs::read(p).ok()?;
     (b.len() == BIOS_SIZE).then_some(b)
+}
+
+/// The game's colour file: beside it, its name with a c more at its end.
+fn colour_file(game: &str) -> Option<Arc<ColourMap>> {
+    let stem = std::path::Path::new(game);
+    let names = [format!("{game}c").into(), stem.with_extension("minc"), stem.with_extension("MINC")];
+    let file = names.iter().find_map(|n| std::fs::read(n).ok())?;
+    ColourMap::read(&file).map(Arc::new)
 }
 
 /// The phone's local time as the console's clock keeps it: year within the century, month,
@@ -440,7 +451,8 @@ pub unsafe extern "C" fn retro_load_game(g: *const RetroGameInfo) -> bool {
     let Ok(mut m) = Machine::new(&rom, bios) else {
         return false;
     };
-    apply(&mut m, &s);
+    let colours = if g.path.is_null() { None } else { colour_file(&CStr::from_ptr(g.path).to_string_lossy()) };
+    apply(&mut m, &s, &colours);
     install_cheats(&mut m);
     net_stop();
     if s.infrared {
@@ -449,6 +461,7 @@ pub unsafe extern "C" fn retro_load_game(g: *const RetroGameInfo) -> bool {
     let k = s.scale as usize;
     *CORE.lock().unwrap() = Some(Core {
         m,
+        colours,
         power_off_save: Vec::new(),
         s,
         frame: vec![0; WIDTH * HEIGHT * k * k],
@@ -473,7 +486,11 @@ pub extern "C" fn retro_unload_game() {
     }
 }
 /// The settings the machine itself follows.
-fn apply(m: &mut Machine, s: &Settings) {
+fn apply(m: &mut Machine, s: &Settings, colours: &Option<Arc<ColourMap>>) {
+    let colours = colours.as_ref().filter(|_| s.colour);
+    if m.colours.is_some() != colours.is_some() {
+        m.set_colours(colours.cloned());
+    }
     m.lcd_mode = match s.shades {
         2 => lcd::TWO_SHADES,
         3 => lcd::THREE_SHADES,
@@ -506,6 +523,13 @@ fn colour(light: [i32; 3], dark: [i32; 3], darkness: i32, contrast: i32, brightn
     let mix = |k: usize| (((255 - t) * light[k] + t * dark[k]) >> 8) as u32;
     0xff00_0000 | mix(0) << 16 | mix(1) << 8 | mix(2)
 }
+/// A colour game's colour at `strength` 256ths of its darkness, the brightness setting moving it.
+fn tinted(rgb: u32, strength: i32, brightness: i32) -> u32 {
+    [16, 8, 0].iter().fold(0xff, |all, k| {
+        let dark = 255 - (rgb >> k & 255) as i32;
+        all << 8 | (255 - ((dark * strength) >> 8) + brightness * 255 / 100).clamp(0, 255) as u32
+    })
+}
 /// PokeMini's screen shake: the rows the picture moves by, frame after frame, at each level.
 const SHAKE: [[i32; 4]; 4] = [[0, 0, 0, 0], [-1, 0, 1, 0], [-1, 1, -1, 1], [-2, 1, -1, 2]];
 /// The 72 Hz frames' share of a 60 Hz frame's sound.
@@ -526,7 +550,7 @@ pub extern "C" fn retro_run() {
         if crate::options::changed(env) {
             let was_60 = c.s.hz60;
             c.s = crate::options::read(env);
-            apply(&mut c.m, &c.s);
+            apply(&mut c.m, &c.s, &c.colours);
             if was_60 != c.s.hz60 {
                 c.hz60_count = 0;
                 c.pending.clear();
@@ -622,13 +646,20 @@ pub extern "C" fn retro_run() {
     let (contrast, brightness) = (i32::from(c.s.contrast), i32::from(c.s.brightness));
     for y in 0..HEIGHT {
         for x in 0..WIDTH {
-            let d = i32::from(c.m.lcd.darkness(c.m.lcd_mode, y * WIDTH + x));
+            // The dot, and it as the cells' edges (dot matrix) or the lines' (scanlines) show it:
+            // lighter.
+            let paler = if c.s.filter == 1 { 184 } else { 141 };
+            let (dot, edge) = if let Some(colours) = &c.m.colours {
+                let rgb = colours.on_panel(&c.m.lcd, x, y, c.s.colour_soft);
+                (tinted(rgb, 256, brightness), tinted(rgb, paler, brightness))
+            } else {
+                let d = i32::from(c.m.lcd.darkness(c.m.lcd_mode, y * WIDTH + x));
+                (colour(light, dark, d, contrast, brightness), colour(light, dark, (d * paler) >> 8, contrast, brightness))
+            };
             for yy in 0..k {
                 for xx in 0..k {
-                    // The cells' edges (dot matrix) or the lines' (scanlines) show lighter.
-                    let edge = (c.s.filter == 1 && k > 1 && (xx == k - 1 || yy == k - 1)) || (c.s.filter == 2 && k > 1 && yy == k - 1);
-                    let level = if edge { (d * if c.s.filter == 1 { 184 } else { 141 }) >> 8 } else { d };
-                    c.frame[(y * k + yy) * w + x * k + xx] = colour(light, dark, level, contrast, brightness);
+                    let at_edge = (c.s.filter == 1 && k > 1 && (xx == k - 1 || yy == k - 1)) || (c.s.filter == 2 && k > 1 && yy == k - 1);
+                    c.frame[(y * k + yy) * w + x * k + xx] = if at_edge { edge } else { dot };
                 }
             }
         }
@@ -694,9 +725,16 @@ pub unsafe extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool
         low_pass: c.low_pass.clone(),
         shake_step: c.shake_step,
     };
-    let Ok(bytes) = bincode::serialize(&s) else {
+    let Ok(mut bytes) = bincode::serialize(&s) else {
         return false;
     };
+    // The colours, if there are any, after all of the console: a cMini that knows nothing of them
+    // stops reading before they begin.
+    if let Some(colours) = &c.m.colours {
+        if bincode::serialize_into(&mut bytes, &colours.kept()).is_err() {
+            return false;
+        }
+    }
     if bytes.len() + 4 > size {
         return false;
     }
@@ -716,9 +754,11 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
     if n == 0 || n > size - 4 {
         return false;
     }
-    let Ok(s): Result<State, _> = bincode::deserialize(&input[4..4 + n]) else {
+    let mut rest = &input[4..4 + n];
+    let Ok(s): Result<State, _> = bincode::deserialize_from(&mut rest) else {
         return false;
     };
+    let kept: Option<Kept> = bincode::deserialize_from(rest).ok();
     if s.magic != *b"CMINISTA" || s.version != STATE_VERSION {
         return false;
     }
@@ -731,9 +771,12 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
         return false;
     }
     c.m.take_state(s.machine);
+    if let (Some(colours), Some(kept)) = (&mut c.m.colours, kept) {
+        colours.take(kept);
+    }
     c.m.ports.infrared.alone();
     meet_again();
-    apply(&mut c.m, &c.s);
+    apply(&mut c.m, &c.s, &c.colours);
     c.frame_no = s.frame_no;
     c.turbo = s.turbo;
     c.hz60_count = s.hz60_count;

@@ -5,7 +5,8 @@
 //!   registers, the cycles and the processor's state must agree at every step;
 //! - frame by frame as the libretro core runs them, with buttons pressed and the shake: RAM, the
 //!   I/O registers, the LCD's own memory, the analog panel's shades, the frame's sound and every
-//!   pixel must agree at every frame.
+//!   pixel must agree at every frame;
+//! - frame by frame with an unofficial colour file beside the game: every colour, too.
 //!
 //! PokeMini's side is `pmharness`, built by `.kiro/notes/wip/tools/pokemini/build.sh` (nothing of
 //! PokeMini is committed), and found where that script puts it. `POKEMINI_HARNESS`,
@@ -18,6 +19,7 @@ mod pokemini;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use continuum_mini::colour::{self, ColourMap};
 use continuum_mini::machine::Machine;
 
 fn fnv(bytes: &[u8], mut h: u64) -> u64 {
@@ -145,8 +147,9 @@ fn compare(what: &str, theirs: &[String], ours: &[String]) -> Result<(), String>
 /// reads all over the I/O block (timers, interrupts, the PRC, the LCD, the save chip's lines,
 /// the sound, the colour add-on, unused addresses), RAM writes into the PRC's sprite table, tile
 /// map and frame buffer, waits, changes of the interrupt level, and the odd HALT, looping
-/// forever; every interrupt clears what is active and returns.
-fn random_cartridge(seed: u64) -> Vec<u8> {
+/// forever; every interrupt clears what is active and returns. With `colour`, one line in three
+/// sets up something to draw, or works the colour add-on or the frame buffer instead.
+fn random_cartridge(seed: u64, colour: bool) -> Vec<u8> {
     let mut r = seed | 1;
     let mut next = move || {
         r ^= r << 13;
@@ -231,6 +234,57 @@ fn random_cartridge(seed: u64) -> Vec<u8> {
         }
     };
     while code.len() < 0xC000 {
+        if colour && next() % 6 == 0 {
+            // The picture chip drawing, as fast as it does, its tiles in the cartridge; a sprite on
+            // the screen, turned any way; a tile of the map.
+            let store = |code: &mut Vec<u8>, at: u64, v: u8| code.extend_from_slice(&[0xC5, at as u8, (at >> 8) as u8, 0xB5, v]);
+            match next() % 5 {
+                4 => code.extend_from_slice(&[0xDD, 0xFE, 0x81, 0xDD, 0xFE, next() as u8 & 0x3F]),
+                0 => code.extend_from_slice(&[0xDD, 0x80, 0x08 | next() as u8 & 0x31 | [2, 4, 6, 6][(next() % 4) as usize], 0xDD, 0x81, 0x08]),
+                1 => code.extend_from_slice(&[0xDD, 0x89, 0, 0xDD, 0x88, 0x22 + (next() % 0x90) as u8, 0xDD, 0x84, 0, 0xDD, 0x83, 0x22 + (next() % 0x90) as u8]),
+                2 => {
+                    let at = 0x1300 + 4 * (next() % 24);
+                    for (k, v) in [next() % 0x74, next() % 0x54, next() % 256, 8 | next() % 8].into_iter().enumerate() {
+                        store(&mut code, at + k as u64, v as u8);
+                    }
+                }
+                _ => store(&mut code, 0x1360 + next() % 0x180, next() as u8),
+            }
+            continue;
+        }
+        if colour && next() % 6 == 0 {
+            let v = next() as u8;
+            match next() % 12 {
+                // Unlocked, one of its commands (the lock, the flip and the three switches off
+                // rarer), its memory and address written and read, the four colours.
+                0 | 1 => code.extend_from_slice(&[0xDD, 0xF0, 0x5A, 0xDD, 0xF0, 0xCE]),
+                2 => {
+                    const COMMANDS: [u8; 12] = [0xA0, 0xA1, 0xA2, 0xA3, 0xD0, 0xD1, 0xD2, 0xD8, 0xD9, 0xDA, 0xF0, 0xCF];
+                    let c = COMMANDS[(next() % 12) as usize];
+                    code.extend_from_slice(&[0xDD, 0xF0, c]);
+                    // What it switched off comes on again before long.
+                    if (0xD8..=0xDA).contains(&c) && next() % 3 != 0 {
+                        code.extend_from_slice(&[0xB1, v | 1, 0xF5, 0xFF, 0xDD, 0xF0, c - 8]);
+                    }
+                }
+                3 => code.extend_from_slice(&[0xDD, 0xF1 + (next() % 2) as u8, v]),
+                4 | 5 => code.extend_from_slice(&[0xDD, 0xF3, v]),
+                6 => code.extend_from_slice(&[0x44, 0xF0 + (next() % 8) as u8]),
+                7 | 8 => code.extend_from_slice(&[0xDD, 0xF4 + (next() % 4) as u8, v]),
+                // The LCD's memory written directly: a page and column, then bytes.
+                9 => {
+                    code.extend_from_slice(&[0xDD, 0xFE, 0xB0 + v % 9, 0xDD, 0xFE, 0x10 + (next() % 8) as u8, 0xDD, 0xFE, v >> 4]);
+                    for _ in 0..1 + next() % 4 {
+                        code.extend_from_slice(&[0xDD, 0xFF, next() as u8]);
+                    }
+                }
+                _ => {
+                    let a = 0x1000 + (next() % 0x300) as u16;
+                    code.extend_from_slice(&[0xC5, a as u8, (a >> 8) as u8, 0xB5, v]);
+                }
+            }
+            continue;
+        }
         if next() % 40 == 0 {
             // A few bytes written somewhere, then read back from near there.
             let at = (next() % 0x2000) as u16;
@@ -299,9 +353,10 @@ fn random_programs_as_pokemini() {
     std::fs::write(&keys, "40 1\n55 0\n80 140\n95 0\n130 22\n150 0\n").unwrap();
     let script = [(40, 0x01), (55, 0), (80, 0x140), (95, 0), (130, 0x22), (150, 0)];
     let mut failures = Vec::new();
-    for seed in 1..=seeds {
+    // The last quarter of them are the ones that draw most.
+    for seed in 1..=seeds + seeds / 3 {
         let p = dir.join(format!("random{seed}.min"));
-        std::fs::write(&p, random_cartridge(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15))).unwrap();
+        std::fs::write(&p, random_cartridge(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), seed > seeds)).unwrap();
         let theirs = pokemini(&s, &p, "trace", steps, None);
         let mut m = machine(&s, &p);
         let ours: Vec<String> = (0..steps).map(|k| {
@@ -326,6 +381,131 @@ fn random_programs_as_pokemini() {
     }
     std::fs::remove_dir_all(&dir).ok();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A colour file as PokeMini's Color Mapper writes them: its kind (colours for 8×8 dots or for
+/// 4×4), its flags, the first tile it has colours for, and the colours.
+fn colour_file(kind: u8, flags: u8, first: u32, colours: &[u8]) -> Vec<u8> {
+    let tiles = colours.len() as u32 / if kind == 1 { 8 } else { 2 };
+    let mut f = b"MINc".to_vec();
+    f.extend_from_slice(&[1, kind, flags, 0]);
+    f.extend_from_slice(&tiles.to_le_bytes());
+    f.extend_from_slice(&first.to_le_bytes());
+    f.extend_from_slice(&[0; 16]);
+    f.extend_from_slice(colours);
+    f
+}
+
+fn colour_line(n: usize, m: &Machine) -> String {
+    let c = m.colours.as_ref().expect("in colour");
+    let mixed: Vec<u8> = (0..96 * 64).flat_map(|i| (c.rgb(i, true) & 0xFF_FFFF).to_le_bytes()).collect();
+    format!(
+        "{n} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x} {:016x}",
+        fnv(&m.mem[..0x1000], FNV),
+        fnv(m.io(), FNV),
+        fnv(&m.lcd.memory, FNV),
+        fnv(c.picture(), FNV),
+        fnv(c.before(), FNV),
+        fnv(&c.memory, FNV),
+        fnv(&mixed, FNV)
+    )
+}
+
+/// The 256 colours a colour file picks from.
+#[test]
+fn the_colours_are_pokemini_s() {
+    let s = setup();
+    let out = Command::new(&s.harness).arg(&s.bios).arg(&s.programs[0]).args(["palette", "0"]).output().expect("pmharness runs");
+    let theirs: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.len() == 6).map(str::to_owned).collect();
+    let ours: Vec<String> = (0..=255u8).map(|v| format!("{:06X}", colour::rgb(v))).collect();
+    assert_eq!(theirs, ours);
+}
+
+/// PokeMini's example programs and made-up ones, each with a made-up colour file of either kind:
+/// every colour on the screen, the picture before it, both colour pages and what reaches the
+/// screen agree at every frame.
+#[test]
+fn colour_pictures_as_pokemini() {
+    let s = setup();
+    let seeds: u64 = std::env::var("RANDOM_PROGRAMS").ok().and_then(|v| v.parse().ok()).unwrap_or(16);
+    let frames: usize = std::env::var("FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(600);
+    let dir = std::env::temp_dir().join(format!("cmini-colour-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut r = 0x1234_5678_9ABC_DEF1u64;
+    let mut next = move || {
+        r ^= r << 13;
+        r ^= r >> 7;
+        r ^= r << 17;
+        r
+    };
+    // The program, whether it is made up, its file's kind and flags.
+    let mut cases = Vec::new();
+    for p in &s.programs {
+        for (kind, flags) in [(0, 1), (0, 3), (1, 1), (1, 3), (0, 0), (1, 2)] {
+            cases.push((p.clone(), false, kind, flags));
+        }
+    }
+    for seed in 1..=seeds {
+        let p = dir.join(format!("random{seed}.min"));
+        std::fs::write(&p, random_cartridge(seed.wrapping_mul(0xD1B5_4A32_D192_ED03), true)).unwrap();
+        cases.push((p, true, (seed & 1) as u8, (seed >> 1 & 3) as u8));
+    }
+    // Each case with its file's make-up: some tiles before the first with colours, some after the last.
+    let cases: Vec<_> = cases.into_iter().map(|c| (c, (next() % 0x200) as u32, (next() % 0x100) as u32, next() | 1)).collect();
+    let run = |k: usize| -> Result<Vec<String>, String> {
+        let ((p, made_up, kind, flags), first, after, mut r) = cases[k].clone();
+        let tiles = std::fs::metadata(&p).unwrap().len() as u32 / 8 - first - after;
+        let colours: Vec<u8> = (0..tiles * if kind == 1 { 8 } else { 2 })
+            .map(|_| {
+                r = r.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(0x1405_7B7E_F767_814F);
+                (r >> 56) as u8
+            })
+            .collect();
+        let file = colour_file(kind, flags, first, &colours);
+        let minc = dir.join(format!("{k}.minc"));
+        std::fs::write(&minc, &file).unwrap();
+        let out = Command::new(&s.harness).arg(&s.bios).arg(&p).args(["colour", &frames.to_string(), "-"]).arg(&minc).output().expect("pmharness runs");
+        let mut theirs: Vec<String> = String::from_utf8_lossy(&out.stdout).lines().filter(|l| l.starts_with(|c: char| c.is_ascii_digit())).map(str::to_owned).collect();
+        let mut m = machine(&s, &p);
+        m.set_colours(Some(ColourMap::read(&file).expect("a colour file").into()));
+        let mut ours: Vec<String> = (0..frames).map(|k| {
+            m.run_frame();
+            colour_line(k, &m)
+        }).collect();
+        if flags & 2 == 0 {
+            // Bit 1 has PokeMini draw the frame buffer as well, as the console and cMini always
+            // do. Without it only the colours count.
+            for l in theirs.iter_mut().chain(&mut ours) {
+                let parts: Vec<&str> = l.split(' ').collect();
+                *l = [&parts[..1], &parts[4..]].concat().join(" ");
+            }
+        }
+        let name = if made_up { format!("random program {k}") } else { p.display().to_string() };
+        compare(&format!("{name}, colours of kind {kind}, flags {flags}"), &theirs, &ours)?;
+        eprintln!("{name}: {frames} colour frames alike");
+        Ok(ours.iter().map(|l| l.rsplit(' ').next().unwrap_or_default().to_owned()).collect())
+    };
+    let turn = std::sync::atomic::AtomicUsize::new(0);
+    let results = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|t| {
+        for _ in 0..4 {
+            t.spawn(|| loop {
+                let k = turn.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if k >= cases.len() {
+                    break;
+                }
+                let result = run(k);
+                results.lock().unwrap().push(result);
+            });
+        }
+    });
+    let results = results.into_inner().unwrap();
+    assert_eq!(results.len(), cases.len());
+    let failures: Vec<&str> = results.iter().filter_map(|r| r.as_ref().err()).map(String::as_str).collect();
+    let seen: std::collections::BTreeSet<&String> = results.iter().flatten().flatten().collect();
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(seen.len() > 500, "only {} different pictures", seen.len());
 }
 
 /// cMini's own start-up program hands each game the console as PokeMini's free one does: the

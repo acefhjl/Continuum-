@@ -30,6 +30,9 @@ Pick cMini first (Settings, Cores, Core for Pokémon Mini games).
    "Wait for the other phone" on one and Join on the other. Both say "Infrared on". Then pick the
    game's own two-player choice (Pokémon Zany Cards, Shock Tetris or Race mini have one). The two
    games find each other.
+4. Only if you have a colour file for a game (it ends in .minc): give it the game's exact name, like
+   Race.min and Race.minc, import both, and open the game. It's in colour. ⋯, Core settings, "Colour
+   games", Off: it goes back to the console's own picture straight away.
 
 ## Next install, not built yet: cAtari (27 December 2026)
 

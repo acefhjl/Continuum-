@@ -4,6 +4,8 @@
 // in scratch). Usage:
 //   pmharness <bios.min|-> <rom.min> trace <instructions> [keys_script]
 //   pmharness <bios.min|-> <rom.min> frames <frames> [keys_script]
+//   pmharness <bios.min|-> <rom.min> colour <frames> <keys_script|-> <file.minc>
+//   pmharness <bios.min|-> <rom.min> palette 0
 // ("-" uses PokeMini's own free start-up program.)
 // trace: after every instruction (everything but the sound brought up to date after each,
 //   PokeMini's finest, waiting for the PRC or not), one line:
@@ -15,6 +17,12 @@
 // start: instruction by instruction until the game's entry ($2102) is reached (at most the
 //   given count), then the trace line, the I/O registers as 256 hex bytes, and hashes of RAM and
 //   of the LCD's own memory: the state the start-up program hands the game.
+// colour: as frames, with the colour file <keys_script> then <file.minc> after it (a keys_script
+//   of "-" for none), PokeMini showing its colours: one line per frame, the frame number, then
+//   hashes of RAM, the I/O registers, the LCD's own memory, the colour picture, the one before
+//   it, both colour pages, and the picture as its high-colour mode mixes it (0xRRGGBB, four
+//   bytes a pixel).
+// palette: its 256 colours, one 0xRRGGBB a line (the program is not run).
 // keys_script: lines "frame mask", the mask's bits as $2052 reads them (1 = held, unlike the
 //   register) plus 0x100 for the shake; applied before that frame in the libretro core's order.
 #include <stdio.h>
@@ -23,6 +31,10 @@
 #include "PokeMini.h"
 #include "Hardware.h"
 #include "CommandLine.h"
+#include "Video.h"
+
+extern const uint32_t PokeMini_ColorPalRGB32[];
+extern uint8_t *PRCColorVMem;
 
 static uint64_t fnv(const uint8_t* p, int n, uint64_t h) {
 	for (int i = 0; i < n; ++i) { h ^= p[i]; h *= 0x100000001b3ULL; }
@@ -62,6 +74,17 @@ int main(int argc, char** argv) {
 		if (f) fclose(f);
 	}
 	long n = atol(argv[4]);
+	if (!strcmp(argv[3], "palette")) {
+		for (int i = 0; i < 256; ++i) printf("%06X\n", (unsigned) PokeMini_ColorPalRGB32[i]);
+		return 0;
+	}
+	int colour = !strcmp(argv[3], "colour");
+	if (colour) {
+		if (argc < 7 || PokeMini_LoadColorFile(argv[6]) != 1) { fprintf(stderr, "colour file failed\n"); return 1; }
+		VidEnableHighcolor = 1;
+		CommandLine.lcdmode = LCDMODE_COLORS;
+		PokeMini_SetLCDMode(LCDMODE_COLORS);
+	}
 	if (!strcmp(argv[3], "start")) {
 		for (long i = 0; i < n; ++i) {
 			int c = MinxCPU_Exec();
@@ -118,6 +141,21 @@ int main(int argc, char** argv) {
 			if (MinxPRC.PRCCnt == 0x01000000) break;
 		}
 		uint64_t h = fnv(PM_RAM, 0x1000, 0xcbf29ce484222325ULL);
+		if (colour) {
+			uint64_t hc = 0xcbf29ce484222325ULL;
+			for (int i = 0; i < 96 * 64; ++i) {
+				uint32_t c = InterpolateRGB24(PokeMini_ColorPalRGB32[PRCColorPixelsOld[i]], PokeMini_ColorPalRGB32[PRCColorPixels[i]], 128) & 0xFFFFFF;
+				uint8_t b[4] = { (uint8_t) c, (uint8_t) (c >> 8), (uint8_t) (c >> 16), 0 };
+				hc = fnv(b, 4, hc);
+			}
+			printf("%ld %016llx %016llx %016llx %016llx %016llx %016llx %016llx\n", fr, (unsigned long long) h,
+				(unsigned long long) fnv(PM_IO, 0x100, 0xcbf29ce484222325ULL),
+				(unsigned long long) fnv(LCDData, 256 * 9, 0xcbf29ce484222325ULL),
+				(unsigned long long) fnv(PRCColorPixels, 96 * 64, 0xcbf29ce484222325ULL),
+				(unsigned long long) fnv(PRCColorPixelsOld, 96 * 64, 0xcbf29ce484222325ULL),
+				(unsigned long long) fnv(PRCColorVMem, 0x4000, 0xcbf29ce484222325ULL), (unsigned long long) hc);
+			continue;
+		}
 		uint64_t hio = fnv(PM_IO, 0x100, 0xcbf29ce484222325ULL);
 		uint64_t hl = fnv(LCDData, 256 * 9, 0xcbf29ce484222325ULL);
 		uint64_t ha = fnv(LCDPixelsA, 96 * 64, 0xcbf29ce484222325ULL);

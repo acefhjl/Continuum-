@@ -58,6 +58,8 @@ pub enum Event {
     Nothing,
     /// Draw the background and sprites into the frame buffer.
     Draw,
+    /// It would draw now, but the program has it copy only, or do nothing.
+    DrawNothing,
     /// Copy the frame buffer to the LCD and raise the copy interrupt.
     Copy,
     /// The frame is over; `worked` when this was a frame the chip worked in (the frame
@@ -94,6 +96,8 @@ impl Prc {
                     self.stall = true;
                     self.state = 1;
                     return Event::Draw;
+                } else if self.state != 1 {
+                    return Event::DrawNothing;
                 }
             } else if top == 0x3900_0000 {
                 if self.state != 2 && self.mode != 0 {

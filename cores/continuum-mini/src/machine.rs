@@ -15,6 +15,7 @@
 use crate::{
     audio::Audio,
     cheats::Cheats,
+    colour::{self, Canvas, ColourMap, Colours, Ink},
     irq::Irq,
     lcd::Lcd,
     minx::{Bus, Minx},
@@ -23,6 +24,7 @@ use crate::{
     timers::Timers,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 pub const CLOCK: u32 = 4_000_000;
 /// The processor's cycles between catch-ups (PokeMini's "sync cycles" at its accurate setting).
@@ -57,7 +59,7 @@ const IO_START: [u8; 256] = [
 
 /// The colour add-on homebrew can talk to at $20F0-$20F7 (PokeMini's "color PRC"): locked
 /// until it hears $5A $CE, then a 16 KiB colour memory and four colour registers. cMini keeps
-/// its registers as PokeMini does; the picture stays the console's own.
+/// its registers as PokeMini does; what it draws shows only with a colour file (`colour.rs`).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ColorPrc {
     code: u16,
@@ -83,7 +85,22 @@ impl ColorPrc {
         usize::from(self.address & 0x3FFF) ^ if self.second_page { 0x2000 } else { 0 }
     }
 
-    fn read(&mut self, reg: usize, cpu: bool) -> u8 {
+    /// What it has to do with drawing now.
+    fn ink(&self) -> Ink {
+        let c = self.colors;
+        Ink {
+            low: [c[0], c[2]],
+            high: [c[1], c[3]],
+            buffer_off: self.modes & 1 != 0,
+            lcd_off: self.modes & 2 != 0,
+            chip_off: self.modes & 4 != 0,
+            second_page: self.second_page,
+        }
+    }
+
+    /// `shown`: the colour pages on the screen, when there are any (what is drawn there is read
+    /// back here).
+    fn read(&mut self, reg: usize, cpu: bool, shown: Option<&[u8]>) -> u8 {
         if !self.unlocked {
             return 0;
         }
@@ -95,7 +112,7 @@ impl ColorPrc {
                 if cpu && self.access == 3 {
                     self.address = self.address.wrapping_add(1) & 0x3FFF;
                 }
-                let v = self.memory.get(self.cell()).copied().unwrap_or(0);
+                let v = shown.unwrap_or(&self.memory).get(self.cell()).copied().unwrap_or(0);
                 if cpu && self.access == 2 {
                     self.address = self.address.wrapping_sub(1) & 0x3FFF;
                 }
@@ -109,7 +126,7 @@ impl ColorPrc {
         }
     }
 
-    fn write(&mut self, reg: usize, value: u8) {
+    fn write(&mut self, reg: usize, value: u8, shown: Option<&mut Vec<u8>>) {
         if !self.unlocked {
             if reg == 0xF0 {
                 self.code = (self.code << 8) | u16::from(value);
@@ -141,6 +158,9 @@ impl ColorPrc {
                 }
                 let cell = self.cell();
                 self.memory[cell] = value;
+                if let Some(shown) = shown {
+                    shown[cell] = value;
+                }
                 if self.access == 2 {
                     self.address = self.address.wrapping_sub(1) & 0x3FFF;
                 }
@@ -174,6 +194,10 @@ pub struct Machine {
     pub ports: Ports,
     pub audio: Audio,
     pub color: ColorPrc,
+    /// The picture in colour, for a game with a colour file. Not the console's, so not in its
+    /// state either.
+    #[serde(skip)]
+    pub colours: Option<Colours>,
     /// How the panel shows its pixels (`lcd::ANALOG`, `THREE_SHADES`, `TWO_SHADES`).
     pub lcd_mode: u8,
     pub cycles: u64,
@@ -192,6 +216,7 @@ struct Hw<'a> {
     ports: &'a mut Ports,
     audio: &'a mut Audio,
     color: &'a mut ColorPrc,
+    colours: Option<&'a mut Colours>,
     /// The last byte the processor fetched.
     ir: u8,
     /// The processor's access, as against the PRC's.
@@ -207,7 +232,7 @@ impl Hw<'_> {
             0x08..=0x0B | 0x18..=0x1F | 0x30..=0x41 | 0x48..=0x4F => self.timers.read(io, reg),
             0x10 | 0x44..=0x47 | 0x50..=0x55 | 0x60..=0x62 => self.ports.read(io, reg),
             0x80..=0x8F => self.prc.read(io, reg),
-            0xF0..=0xF7 => self.color.read(reg, self.cpu),
+            0xF0..=0xF7 => self.color.read(reg, self.cpu, self.colours.as_deref().map(|c| &c.memory[..])),
             0xFE | 0xFF => self.lcd.read(reg, self.cpu),
             0x70 | 0x71 => self.audio.read(io, reg),
             _ => self.ir,
@@ -222,8 +247,13 @@ impl Hw<'_> {
             0x08..=0x0B | 0x18..=0x1F | 0x30..=0x41 | 0x48..=0x4F => self.timers.write(io, reg, value),
             0x10 | 0x44..=0x47 | 0x50..=0x55 | 0x60..=0x62 => self.ports.write(io, reg, value),
             0x80..=0x8A => self.prc.write(io, reg, value),
-            0xF0..=0xF7 => self.color.write(reg, value),
-            0xFE | 0xFF => self.lcd.write(reg, value),
+            0xF0..=0xF7 => self.color.write(reg, value, self.colours.as_deref_mut().map(|c| &mut c.memory)),
+            0xFE | 0xFF => {
+                let landed = self.lcd.write(reg, value);
+                if let (Some(at), Some(c)) = (landed, self.colours.as_deref_mut()) {
+                    c.lcd(at, value, &self.color.ink());
+                }
+            }
             0x70 | 0x71 => self.audio.write(io, reg, value),
             _ => {}
         }
@@ -245,7 +275,13 @@ impl Bus for Hw<'_> {
         match a {
             0x2100.. => {}
             0x2000.. => self.io_write(a as usize & 0xFF, v),
-            0x1000.. => self.mem[a as usize - 0x1000] = v,
+            0x1000.. => {
+                let at = a as usize - 0x1000;
+                self.mem[at] = v;
+                if let (0..=0x2FF, Some(c)) = (at, self.colours.as_deref_mut()) {
+                    c.buffer(at, v, !self.cpu, &self.color.ink());
+                }
+            }
             _ => {}
         }
     }
@@ -260,6 +296,14 @@ impl Bus for Hw<'_> {
 
     fn take_irq(&mut self) -> Option<u8> {
         self.irq.accepted.take()
+    }
+}
+
+impl Canvas for Hw<'_> {
+    fn paint(&mut self, i: usize, colour: u8) {
+        if let Some(c) = self.colours.as_deref_mut() {
+            c.paint(i, colour);
+        }
     }
 }
 
@@ -291,6 +335,7 @@ impl Machine {
             ports: Ports::default(),
             audio: Audio::new(),
             color: ColorPrc::default(),
+            colours: None,
             lcd_mode: crate::lcd::ANALOG,
             cycles: 0,
             frame_over: false,
@@ -317,6 +362,7 @@ impl Machine {
             ports: &mut self.ports,
             audio: &mut self.audio,
             color: &mut self.color,
+            colours: self.colours.as_mut(),
             ir,
             cpu,
         }
@@ -396,7 +442,24 @@ impl Machine {
             Event::Draw => {
                 let drawing = self.prc.drawing(io);
                 let ir = self.cpu.ir;
+                if let Some(c) = &mut self.colours {
+                    c.next_picture();
+                }
                 drawing.draw(&mut self.hw(false, ir));
+                let ink = self.color.ink();
+                if let Some(c) = &mut self.colours {
+                    c.turn_page(&ink);
+                    if !ink.chip_off {
+                        let (map, contrast) = (c.map().clone(), self.lcd.contrast());
+                        colour::draw(&map, &drawing, contrast, &mut self.hw(false, ir));
+                    }
+                }
+            }
+            Event::DrawNothing => {
+                if let Some(c) = &mut self.colours {
+                    c.next_picture();
+                    c.turn_page(&self.color.ink());
+                }
             }
             Event::Copy => {
                 let (ram, io) = self.mem.split_at_mut(IO);
@@ -434,6 +497,12 @@ impl Machine {
         }
         self.catch_up(spent, true);
         spent
+    }
+
+    /// Shows the game in this file's colours, or (`None`) as the console does. What is on the LCD
+    /// already gets its colours as the game draws again.
+    pub fn set_colours(&mut self, map: Option<Arc<ColourMap>>) {
+        self.colours = map.map(|map| Colours::new(map, &self.lcd, &self.color.ink()));
     }
 
     /// Switches these cheat codes on, and no others.
@@ -502,6 +571,7 @@ impl Machine {
         other.bios = std::mem::take(&mut self.bios);
         other.cart = std::mem::take(&mut self.cart);
         other.cheats = std::mem::take(&mut self.cheats);
+        other.set_colours(self.colours.take().map(|c| c.map().clone()));
         *self = other;
     }
 }

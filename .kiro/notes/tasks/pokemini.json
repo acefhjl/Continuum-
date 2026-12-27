@@ -11,6 +11,7 @@
     {"id":"P5","done":true,"title":"App and build integration","result":"Optional unpinned Cargo core, cache checker coverage, Xcode embed, CI-name exemption, CoreCatalog descriptor and second Pokémon Mini choice."},
     {"id":"P7","done":true,"title":"cMini's own start-up program","result":"src/bios.rs, written for cMini: hands the game exactly PokeMini's free program's state and answers its services the same (tested against it); the old stand-in sent every interrupt to the wrong place."},
     {"id":"P8","done":true,"title":"Libretro behaviour as PokeMini's core","result":"8 KiB system RAM in PokeMini's layout, the game's LCD contrast in the picture, 60 Hz as six frames to five, PokeMini's turbo, shake and rumble, the clock from local time at start, reset and state load, states without the cartridge (format 2)."},
+    {"id":"P9","done":true,"title":"Unofficial colour","result":"src/colour.rs: a .minc file beside the game colours it as PokeMini does, compared colour by colour (tests/console_pokemini.rs), with cmini_colour to turn it off. No real game's colour file was tried."},
     {"id":"P6","done":false,"title":"Phone proof","result":"Needs the later single batch iPhone build with cAtari; PokeMini stays default meanwhile."}
   ],
   "limitations": ["No iOS SDK is available locally; phone behaviour is not marked Done.", "Commercial games and a commercial bios.min were not obtained or used.", "Two-phone infrared (27 December 2026) was tried only with a program of our own, not a real game or two real phones (see POKEMON_MINI_CORE.md)."]

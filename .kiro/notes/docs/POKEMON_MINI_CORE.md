@@ -81,6 +81,25 @@ buttons, a few frames ahead. `Phones` is one phone's half; its header explains t
 Nobody made a cheat device for this console, so codes are plain addresses (`cheats.rs`): `14E0:63`
 in memory or in the cartridge, `14E0?05:63` only while the byte is 05, several joined with `+`.
 
+## Unofficial colour (27 December 2026)
+
+The console has no colour. PokeMini's author gave it some with a file beside the game, `Game.min` and
+`Game.minc` (made with PokeMini's Color Mapper): the colours of each tile's light and dark dots, one
+pair for the tile or one for each quarter of it. `colour.rs` draws the picture chip's work a second
+time with them, and the made-up colour chip at $20F0-$20F7 works with it (its two pages, the colours
+for dots drawn straight into the frame buffer or the LCD, its switches).
+
+- The game can't tell: its frame buffer, LCD and timing stay the console's. A saved state keeps the
+  colours after the console, so states with and without them open either way, and on infrared only
+  one phone needs the file.
+- `cmini_colour`: On (each picture mixed with the one before, as PokeMini's desktop versions show it),
+  On without mixing, Off. Without a `.minc` nothing changes. The file is importable, backed up and
+  shared with its game (`CoreCatalog.companionExtensions`, `GameShare.parts`).
+- The 256 colours come from a rule (hue in the low four bits, light to dark in the high four), and are
+  PokeMini's to the last digit.
+- Checked against PokeMini on its five programs and 16 made-up ones, with both kinds of file: every
+  colour of every frame. **Never tried with a real game's colour file.**
+
 ## How it is proved
 
 `tests/console_pokemini.rs` runs PokeMini itself (`pmharness`, built by
@@ -104,7 +123,7 @@ Run them all, PokeMini set up first (without it the comparisons fail, they never
     cores/continuum-mini/scripts/test-all.sh
 
 In the app's engine, `crates/emulator-bridge/tests/cmini_frontend.rs` builds cMini and runs it through
-the real loader: picture, state, memory, cheats, and two phones on infrared. It runs with every build's
+the real loader: picture, state, memory, cheats, a colour file, and two phones on infrared. It runs with every build's
 Linux checks and never skips.
 
 ## Where cMini does what PokeMini meant, not what it does
@@ -121,8 +140,12 @@ Linux checks and never skips.
 - With the player's `bios.min`, cMini starts at that program's own reset address. PokeMini's
   libretro core takes the address from its free program and runs the player's from there.
 
+- In colour, a mirrored or turned-over sprite takes its quarters' colours with it (PokeMini leaves
+  them where they were; its test build is corrected). And the colour picture follows what the game
+  does to the LCD: off, moved up, turned over, all dark, inverted. PokeMini's stays as it was.
+
 ## Known gaps
 
 - Infrared has not been tried with a real game or on two real phones.
-- No colour games (neither has PokeMini's libretro core).
+- No colour file for a real game has been tried.
 - Not yet played on a phone: Built, untested.

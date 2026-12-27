@@ -7,7 +7,10 @@ use std::collections::VecDeque;
 
 #[path = "common/flash.rs"]
 mod flash;
+#[path = "common/coloured.rs"]
+mod coloured;
 
+use continuum_mini::colour::ColourMap;
 use continuum_mini::link::{Pad, Phones};
 use continuum_mini::machine::Machine;
 use continuum_mini::{bios, ports};
@@ -111,6 +114,22 @@ fn both_phones_run_the_same_two_consoles_and_a_byte_the_app_writes_reaches_both(
     assert!(b.ram(SENT) > 10);
     assert_eq!((a.link.mismatches(), b.link.mismatches()), (0, 0));
     assert!(a.link.checks() > 2 && b.link.checks() > 2);
+}
+
+/// One player has the game's colour file and the other doesn't: the colours are only that phone's
+/// picture, and the consoles stay the same two on both.
+#[test]
+fn colours_on_one_phone_only_change_nothing_between_them() {
+    let (mut a, mut b, mut now) = joined(2);
+    a.m.set_colours(Some(ColourMap::read(&coloured::colours()).unwrap().into()));
+    a.link.meet_again();
+    a.held = ports::A;
+    play(&mut a, &mut b, &mut now, 300, 2);
+    assert!(a.m.colours.is_some() && b.m.colours.is_none());
+    assert!(b.link.other_console().is_some_and(|m| m.colours.is_none()));
+    assert_eq!((a.link.mismatches(), b.link.mismatches()), (0, 0));
+    assert!(a.link.checks() > 2);
+    assert_eq!((a.ram(SENT), b.ram(SEEN)), (1, 1));
 }
 
 /// The two copies of a console come apart (which nothing here should do): the phones notice and
