@@ -1,4 +1,4 @@
-//! P8 performance guardrail: repeatable headless ms/frame for the four workloads the
+//! P8 performance guardrail: repeatable headless ms/frame for the workloads the
 //! programme watches. Each test warms up, times 120 frames, prints the number and asserts
 //! only a loose 2x-target guardrail — the shared VM (1.5 CPUs) jitters, so the exact
 //! numbers live in p8-report.md and the test just catches a large regression.

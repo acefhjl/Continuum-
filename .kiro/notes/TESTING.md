@@ -7,6 +7,27 @@ Every older section is history. Do not ask the 192 passes again.
 No discs, no swapping discs, no second phone, no online, until they say otherwise. The TV check
 is still open.
 
+## The build after 262 (27 December 2026): cBoy's four phases
+
+Pick cBoy first (Settings, Cores).
+
+1. Play a busy Advance game for ten minutes (a racing game, a boss fight). It stays at full speed and
+   the phone doesn't get hotter than before. If it does: ⋯, Core settings, set "Advance picture
+   drawing" to Standard, and say if that helped.
+2. Open three Advance games you know. The picture looks right, with nothing flickering or missing.
+3. Open four Game Boy and Game Boy Color games. They start straight into the game, look right, sound
+   right, and have no new clicks or pops.
+4. Load a cBoy save state from before this install, one Game Boy and one Advance. It carries on.
+5. A Super Game Boy game with its border on (Donkey Kong, Space Invaders). Its extra sounds play along
+   with the game's own. ⋯, Core settings, "Super Game Boy sound" turns them off.
+6. Two Game Boys on one phone with Pokémon Gold, Silver or Crystal: Mystery Gift over infrared goes
+   through.
+7. Optional, with the e-Reader's own game file: put card files (.raw or .bin) in a folder named Cards
+   next to it in the Continuum folder in Files. Start it, choose Scan Card, then ⋯, Insert disc, and
+   pick the card.
+8. Optional, an unlicensed "many games in one" Advance cartridge bigger than 32 MB: the menu opens and
+   the games on it start.
+
 ## Build 262 (26 December 2026, evening): achievements, Steady sound, cBoy's picture timing
 
 https://github.com/acefhjl/Continuum-/releases/download/build-262-54b5878/Continuum-262.ipa

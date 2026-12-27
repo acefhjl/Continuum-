@@ -1,5 +1,14 @@
 # What is finished, and what is not
 
+**27 December 2026, the build after 262: cBoy's four phases. In the build the owner asked for.**
+- The Advance picture is drawn dot by dot (Exact, the default) or a line at a time (Standard).
+- Gambatte 5,204 of 5,225 (5,126 before), AGE 66 of 67, SameSuite's sound 69 of 70.
+- New: Color infrared, Super Game Boy sound, the Advance cable for 2 to 4 players (the app joins two
+  phones), the e-Reader with card files, unlicensed Advance multi-game cartridges, and camera and
+  rumble in states shared with SameBoy.
+- **Untested on a phone**, and no real e-Reader, multi-game cartridge or infrared game was tried.
+  Steps in TESTING.md, first section.
+
 **27 December 2026: achievements, Steady sound and cBoy's picture timing. In build 262, handed over.**
 - Achievements can unlock. In the app none ever could, on any emulator. Tested through the app's own
   calls for GB, GBC and GBA.

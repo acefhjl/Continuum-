@@ -5,7 +5,40 @@ Paste this to start a new chat:
 > Continue Continuum (repo 2c2bhdhw9z-cell/Continuum-). Read `.kiro/steering/owner-rules.md`,
 > then `.kiro/notes/HANDOFF.md`, then carry on.
 
-## START HERE (27 December 2026): achievements, Steady sound, cBoy's STAT, and the build after 261
+## START HERE (27 December 2026, the build after 262): cBoy's four phases
+
+The owner asked for all of it in one message, for ONE build at the end, and for a stop with the exact
+error if that build fails. A new build after it needs a new yes.
+
+- **Advance picture, two drawers** (`gba/dots.rs` Exact, `gba/ppu.rs` Standard; `cboy_gba_renderer`).
+  Exact goes dot by dot, with the memories' waits, and is the default. hw-test's ten picture programs
+  are judged: seven match NanoBoyAdvance dot for dot, `mode2` follows the photo of a console, the two
+  menus' pages are checked one by one. "Layer toggle 2" is NOT solved: 14 dots off in Standard, 24 in
+  Exact, 8 in NanoBoyAdvance. hw-test's `exact-timing` has one count of seven that differs in Exact
+  (its loop starts where the time before it says; NanoBoyAdvance misses it too).
+- **Game Boy and Color**: Gambatte 5,204 of 5,225, AGE 66 of 67, SameSuite's sound 69 of 70. Memory
+  comes up in a fixed pattern (`Bus::power_on_ram`), with the logo's tiles there but never shown.
+- **Infrared** (`ir.rs`): the Color's port and HuC1 and HuC3's, on one phone and between two. Between
+  two phones the pulses keep their length but an answer cannot be quick.
+- **Super Game Boy sound** (`sgb_sound.rs`, `spc700.rs`, `sdsp.rs`): a game's own sound program runs
+  for real. The built-in effects are ours, made to stand in: the originals are Nintendo's samples.
+- **Shared states** (`bess.rs`): camera, rumble and HuC3's clock, checked both ways with SameBoy 1.0.5.
+- **Advance cable for 2 to 4** (`gba/sio.rs`, protocol `cboy-advance-link-2`): both phones need this
+  build. The app's own netplay still joins two phones only.
+- **e-Reader** (`gba/ereader.rs`, `cards.rs`): the scanner's registers and camera; cards are `.raw` or
+  `.bin` files in a "Cards" folder beside the game, offered as discs (Insert disc in the game menu).
+  Never tried with the real e-Reader cartridge: there is no copy here.
+- **Unlicensed Advance boards** (`gba/multicart.rs`, `cboy_gba_multicart`): over 32 MiB with a menu, and
+  patched games with two halves of save. The registers come from public knowledge of those carts and
+  were tried with made-up cartridges only. Vast Fame's scrambled boards and the 64 MiB video
+  cartridges are not there.
+- **States** keep loading: everything new comes after the old layout (`SND2`, `SGBS`, `INFR`, and
+  `EREA`, `MULT` on the Advance).
+- **Left**: Gambatte 21 (cgb: bgen, palettes in mode 3, dma 6, lcd_offset 2, ly0, scx in mode 3; dmg:
+  enable_display, scx in mode 3), AGE `oam-write-dmgC` (its table disagrees with the console's others),
+  SameSuite `channel_1_freq_change_timing-cgb0BC` (SameBoy misses it too).
+
+## Earlier (27 December 2026): achievements, Steady sound, cBoy's STAT, and the build after 261
 
 The owner asked for this round and for one build at the end of it. BUILD 262 (54b5878) PASSED and was handed
 over; the owner tests it next (TESTING.md, first section). A new build needs a new yes.
