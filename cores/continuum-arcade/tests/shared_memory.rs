@@ -106,6 +106,21 @@ const LAYOUTS: &[Layout] = &[
         watchdog: None,
     },
     Layout {
+        // Measured on a build of FinalBurn Neo's libretro core made on 27 December 2026.
+        sets: &["galaga", "gatsbee", "digdug"],
+        size: 0x1400,
+        pieces: &[(0, 0x8000, 0xC00), (0xC00, 0x9000, 0x400), (0x1000, 0x9800, 0x400)],
+        scrolls: None,
+        watchdog: Some((0x6830, false)),
+    },
+    Layout {
+        sets: &["xevious"],
+        size: 0x5800,
+        pieces: &[(0, 0x7800, 0x1000), (0x1800, 0x9000, 0x800), (0x2800, 0xA000, 0x800), (0x3800, 0xB000, 0x2000)],
+        scrolls: None,
+        watchdog: Some((0x6830, false)),
+    },
+    Layout {
         sets: &["dkongjr"],
         size: 0x2314,
         pieces: &[(0, 0x6000, 0x1000), (0x1000, 0x7000, 0x400), (0x1B00, 0x7400, 0x400)],

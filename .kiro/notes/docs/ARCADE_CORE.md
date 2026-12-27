@@ -24,7 +24,7 @@ to one line: "Arcade games aren't playable right now. We're building our own arc
 
 ## What it plays
 
-All 199 sets, generated from `cores/continuum-arcade/src/set_list.rs` (its `name` and `title`
+All 308 sets, generated from `cores/continuum-arcade/src/set_list.rs` (its `name` and `title`
 fields), grouped by board, the parents and best-known games first and each clone after its
 parent. A split clone's zip needs its parent's zip next to it ("How a game is recognised").
 
@@ -205,6 +205,40 @@ real Radar Scope has been played on it.
 
 Out: `radarscp1` (the TRS01 board), which needs a speech chip and has a bad PROM dump.
 
+### Namco's Galaga, Dig Dug and Xevious (23 sets, 27 December 2026)
+
+- **Galaga's board (8):** `galaga`, `galagao`, `galagamw`, `galagamk`, `galagamf`, and three bootlegs:
+  `gallag`, `nebulbee` (whose boards never had the explosion chip, so they have no explosions, as in
+  MAME) and `gatsbee` (a second bank of letters).
+- **Xevious's (9):** `xevious`, `xeviousa` to `xeviousd`, Super Xevious `sxevious` and `sxeviousj`, and
+  the bootlegs `xevios` and `battles2`, whose crossed ROM pins are put back in `sets.rs`.
+- **Dig Dug's (6):** `digdug`, `digdug1`, `digdugat`, `digdugat1`, `digsid`, `dzigzag`. The 64 bytes that
+  keep its high scores are the game's battery save, and Restart keeps them.
+
+`src/galaga.rs` is all three boards: three Z80s in step, an instruction at a time, their interrupts,
+reset line and watchdog, the pictures (Galaga's stars, Dig Dug's grounds, Xevious's two layers and its
+ground map), and Pac-Man's sound chip. `src/namco_io.rs` is the 06xx and the helper chips on it
+(51xx: sticks, buttons and coins; 53xx: Dig Dug's switches; 50xx: Xevious's score check; 54xx: the
+explosions), which are Fujitsu MB88s (`src/mb88.rs`) with programs of their own.
+`src/namco_54xx.rs` is the filters the explosions go through.
+
+**The helper chips' programs** are in `51xx.bin`, `54xx.bin` and so on, which MAME keeps in zips of
+their own (`namco51.zip`). cArcade uses them when they're in the game's zip or in their own zip beside it,
+by CRC32. Most copies of a game don't have them, so without one a stand-in of ours answers as the
+chip is documented to: the coins, credits, starts, sticks and Xevious's check all work. The one thing
+that differs is the explosions: the 54xx's program shapes the noise, so without it their shape is our own.
+
+**Proof.** Eleven runs of our own programs, with made-up pictures and helper programs written for the test
+(`test-programs/galaga/helpers.py`), match MAME 0.289 on all 2,366 frames, pixel for pixel: letters,
+sprites, stars, Dig Dug's and Xevious's pictures, the three Z80s counting how far each got between
+interrupts through resets and a watchdog bite, every helper chip's pins at the speeds the games use, the
+kept memory with any control byte, and the ground map. The sound chip and the three explosion
+filters are within 5% in level, 0.5% in pitch, and 0.98 alike in spectrum. `tests/galaga_mame.rs` made
+the references; `tests/galaga_board.rs` checks them everywhere.
+
+**Not proved:** no real Galaga, Dig Dug or Xevious has run on it, with the real helper programs or
+with the stand-ins. Left out: Bosconian (a speech chip and its own picture) and `battles`.
+
 ## How the second round's Pac-Man boards are proved
 
 `src/pacman.rs` takes a `Mods` per set: how its program ROMs are wired (Eyes' and Piranha's D3/D5
@@ -316,10 +350,7 @@ states round-trip mid-run. See "The 8035" and "The Donkey Kong boards in the app
    left out for now (the Pac-Man driver's encrypted games like Eyes and Mr. TNT, Crush Roller and
    Ponpoko; the Galaxian driver's Jump Bug, King & Balloon and Pisces; Donkey Kong's Radar Scope
    and Braze's kits; each board's section lists them), and 7z files as well as zips.
-2. **Namco's Galaga, Dig Dug and Xevious.** The most-wanted Z80 games left. Three Z80s and
-   Pac-Man's own sound chip, plus Namco's helper chips, which are tiny Fujitsu 4-bit processors
-   (they read the controls and coins, and on Galaga and Xevious make the explosions). A small new
-   processor, nothing like the Z80's size.
+2. **Namco's Galaga, Dig Dug and Xevious.** Done, 27 December 2026 ("What it plays").
 3. **More Z80 boards with the AY-3-8910 we already have:** Capcom's 1942, Konami's Time Pilot and
    Pooyan (nearly the same sound board as Scramble's), and Tehkan's Bomb Jack. Mostly new picture
    hardware; the processors and sound chips are done.
@@ -354,6 +385,8 @@ states round-trip mid-run. See "The 8035" and "The Donkey Kong boards in the app
 4. Open Donkey Kong. ✅ It plays with music and sound, the stick only goes four ways (no
    diagonals), and button **1** jumps (B on a controller).
 5. Open Donkey Kong Jr. ✅ It plays with music and sound.
+   Galaga, Dig Dug or Xevious. ✅ Each plays with sound: Galaga's stars drift, Dig Dug's stick goes four
+   ways, Xevious's button **2** bombs.
 6. In any of them, tap **COIN**, then **START**. ✅ A credit goes in and the game starts.
 7. Tap **⋯ → Core settings…**. ✅ That cabinet's own switches are there in plain words, like
    lives, extra life, coins and cabinet.
@@ -391,6 +424,8 @@ states round-trip mid-run. See "The 8035" and "The Donkey Kong boards in the app
 | `ay8910.rs` | The AY-3-8910, two of them on Konami's sound board (written and proven, see below) |
 | `galaxian_sound.rs` | Galaxian's and Moon Cresta's analogue sound, approximated (written, see below) |
 | `dkong.rs` | Nintendo's Donkey Kong board |
+| `galaga.rs` | Namco's Galaga, Dig Dug and Xevious boards |
+| `namco_io.rs`, `mb88.rs`, `namco_54xx.rs` | Those boards' input controller and helper chips, the processor in them, and the explosions' filters |
 | `mcs48.rs` | The Intel 8035 that plays Donkey Kong's music into a DAC (written and proven, see below) |
 | `dkong_sound.rs` | Donkey Kong's analogue sound effects, approximated |
 | `libretro.rs`, `options.rs` | The entry points, and the DIP switches as core options (written) |
@@ -418,8 +453,9 @@ Arcade games are zips named after the game (`pacman.zip`), holding the board's R
    needs is there by name and size, it still plays. That's a homebrew or a hack on that board,
    which MAME also runs (with a warning). The log names the chips that differ.
 6. **Otherwise it refuses with one plain sentence**, never a crash. For a game it doesn't know:
-   "Our arcade emulator can't play this one yet. Right now it plays Pac-Man, Ms. Pac-Man, Galaxian,
-   Scramble, Frogger, Amidar, Jump Bug, Donkey Kong, Donkey Kong Jr., Radar Scope and games on the same boards." The sentence is built from the boards that are switched on. For a split
+   "Our arcade emulator can't play this one yet. Right now it plays Pac-Man, Ms. Pac-Man, Galaga, Dig
+   Dug, Xevious, Galaxian, Scramble, Frogger, Amidar, Jump Bug, Donkey Kong, Donkey Kong Jr., Radar Scope
+   and games on the same boards." The sentence is built from the boards that are switched on. For a split
    clone with no parent: "This one needs mspacman.zip next to it." For a missing or bad chip:
    "This copy of Pac-Man is missing a piece. A complete copy of pacman.zip fixes it."
 
@@ -854,6 +890,8 @@ and the driver's other machines (Crush Roller, Ms. Pac-Man Champion Edition, Pon
 | Pac-Man's | 1815h | 0400 = 4C00-4FFF, 1000 = 5060-506F, 1010 = 4400-47FF, 1410 = 4000-43FF |
 | Galaxian's | 1840h | 0000 = work RAM, 1000 = video RAM, 1400 = object RAM, 1800 = its even bytes again (Frogger's with the halves swapped) |
 | Konami's, King & Balloon | 1C40h | as Galaxian's, then the sound Z80's 1 KB at 1840 |
+| Galaga's, Dig Dug's | 1400h | 0000 = 8000-8BFF, 0C00 = 9000-93FF, 1000 = 9800-9BFF |
+| Xevious's | 5800h | 0000 = 7800-87FF, 1800 = 9000-97FF, 2800 = A000-A7FF, 3800 = B000-CFFF |
 | Donkey Kong's | 2314h | 0000 = 6000-6BFF (Jr. 6000-6FFF), 1000 = 7000-73FF, 1B00 = 7400-77FF |
 
 Not measured: `pengojpm` (it wouldn't load there), and where King & Balloon's and Frogger's sound

@@ -21,6 +21,7 @@
 
 mod common;
 mod dkong;
+mod galaga;
 mod galaxian;
 mod konami;
 mod measure;
@@ -404,7 +405,7 @@ fn a_game_it_cant_play_is_one_plain_sentence() {
         assert!(!load(&p), "{name} loaded");
         last_log_line()
     };
-    let plays = "Our arcade emulator can\u{2019}t play this one yet. Right now it plays Pac-Man, Ms. Pac-Man, Galaxian, Scramble, Frogger, Amidar, Jump Bug, Donkey Kong, Donkey Kong Jr., Radar Scope and games on the same boards.";
+    let plays = "Our arcade emulator can\u{2019}t play this one yet. Right now it plays Pac-Man, Ms. Pac-Man, Galaga, Dig Dug, Xevious, Galaxian, Scramble, Frogger, Amidar, Jump Bug, Donkey Kong, Donkey Kong Jr., Radar Scope and games on the same boards.";
     assert_eq!(refuse("sf2.zip", &[("sf2_30a.bin".into(), vec![1; 4096])]), plays);
     assert_eq!(refuse("my game.zip", &[]), plays);
     let mut short = files(&case("video"));
@@ -687,6 +688,64 @@ fn the_donkey_kong_boards_play_through_the_entry_points() {
                 failures.push(format!("{}: frame {}'s sound isn't the board's", c.name, i + 1));
                 break;
             }
+        }
+        eprintln!("{}: {} frames through the entry points, as on MAME", c.name, got.len());
+        retro_unload_game();
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// The Galaga, Dig Dug and Xevious test programs through the entry points, each zipped as its MAME set with
+/// the helper chips' programs inside or in their own zips beside it: every frame is MAME's, the sound is the
+/// board's on both channels, and Dig Dug's kept bytes are the battery save.
+#[test]
+fn the_galaga_boards_play_through_the_entry_points() {
+    use continuum_arcade::galaga::Galaga;
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failures = Vec::new();
+    for (n, c) in galaga::cases().into_iter().enumerate() {
+        frontend();
+        let dir = work_dir(&format!("galaga-{}", c.name));
+        let mut files = galaga::files(&c);
+        for (kind, program) in galaga::helpers(c.variant) {
+            let (name, _, set) = kind.file();
+            if n % 2 == 0 {
+                files.push((name.into(), program));
+            } else {
+                write_zip(&dir.join(format!("{set}.zip")), &[(name.to_string(), program)]);
+            }
+        }
+        let zip = dir.join(format!("{}.zip", c.set));
+        write_zip(&zip, &files);
+        assert!(load(&zip), "{}: {}", c.name, last_log_line());
+        let want = galaga::Reference::read(&c).video;
+        let mut board = Galaga::new(c.variant, &galaga::roms(&c)).unwrap();
+        board.set_ports(c.ports);
+        OUT.lock().unwrap().samples.clear();
+        // Up to where the test presses something.
+        let frames = c.events.first().map_or(c.frames, |e| e.0 - 1);
+        let got = run(frames);
+        let sound = std::mem::take(&mut OUT.lock().unwrap().samples);
+        for (i, (w, h, frame)) in got.iter().enumerate() {
+            assert_eq!((*w, *h), (224, 288), "{}: the picture is upright", c.name);
+            board.run_frame();
+            if galaga::video_hash(frame) != want[i] {
+                failures.push(format!("{}: frame {} isn't MAME's", c.name, i + 1));
+                break;
+            }
+            let theirs: Vec<i16> = board.audio().iter().flat_map(|&s| [s, s]).collect();
+            if sound[i * 792 * 2..(i + 1) * 792 * 2] != theirs[..] {
+                failures.push(format!("{}: frame {}'s sound isn't the board's", c.name, i + 1));
+                break;
+            }
+        }
+        if c.set == "digdug" {
+            assert_eq!(retro_get_memory_size(0), 64);
+            unsafe { *retro_get_memory_data(0).cast::<u8>().add(9) = 0x42 };
+            retro_reset();
+            assert_eq!(unsafe { *retro_get_memory_data(0).cast::<u8>().add(9) }, 0x42, "Restart keeps the scores");
+        } else {
+            assert_eq!(retro_get_memory_size(0), 0);
         }
         eprintln!("{}: {} frames through the entry points, as on MAME", c.name, got.len());
         retro_unload_game();

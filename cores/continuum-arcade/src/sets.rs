@@ -11,7 +11,9 @@
 use std::path::{Path, PathBuf};
 
 use crate::dkong;
+use crate::galaga;
 use crate::galaxian;
+use crate::namco_io::Kind;
 use crate::pacman::{self, Variant};
 use crate::zip::Zip;
 
@@ -25,6 +27,9 @@ pub enum Board {
     Galaxian(galaxian::Variant, galaxian::Rotation, u8),
     /// Donkey Kong's board or Donkey Kong Jr.'s.
     Dkong(dkong::Variant),
+    /// Namco's three-Z80 boards (Galaga, Dig Dug, Xevious), and whether two of the set's ROMs are wired
+    /// crosswise (two Xevious bootlegs).
+    Galaga(galaga::Variant, bool),
 }
 
 /// What an input bit is, on a set whose inputs are generated from MAME's port lists.
@@ -167,12 +172,27 @@ fn headline(board: Board) -> &'static str {
         Board::Dkong(dkong::Variant::DonkeyKongBraze | dkong::Variant::DonkeyKongBrazeBanked) => "Donkey Kong",
         Board::Dkong(dkong::Variant::DonkeyKongJrBraze) => "Donkey Kong Jr.",
         Board::Dkong(dkong::Variant::RadarScope) => "Radar Scope",
+        Board::Galaga(galaga::Variant::DigDug, _) => "Dig Dug",
+        Board::Galaga(galaga::Variant::Xevious, _) => "Xevious",
+        Board::Galaga(..) => "Galaga",
     }
 }
 
 /// The order the boards are named in.
-const HEADLINES: &[&str] =
-    &["Pac-Man, Ms. Pac-Man", "Galaxian", "Scramble", "Frogger", "Amidar", "Jump Bug", "Donkey Kong", "Donkey Kong Jr.", "Radar Scope"];
+const HEADLINES: &[&str] = &[
+    "Pac-Man, Ms. Pac-Man",
+    "Galaga",
+    "Dig Dug",
+    "Xevious",
+    "Galaxian",
+    "Scramble",
+    "Frogger",
+    "Amidar",
+    "Jump Bug",
+    "Donkey Kong",
+    "Donkey Kong Jr.",
+    "Radar Scope",
+];
 
 /// What a player reads when cArcade doesn't know a game, built from the boards it plays.
 pub fn plays_now() -> String {
@@ -238,6 +258,9 @@ pub struct Found {
     /// that board, which plays anyway (MAME runs it too, after a warning).
     pub differing: Vec<&'static str>,
     archives: Vec<Archive>,
+    /// The programs of the board's helper chips (Galaga's boards), the ones that were found: each is a set of
+    /// its own (namco51.zip), and many copies of a game carry it or lack it.
+    helpers: Vec<(Kind, Vec<u8>)>,
 }
 
 /// Looks up the archive of a set next to the game: `<name>.zip` or `<name>.7z` in the same folder,
@@ -285,9 +308,45 @@ fn complete(spec: &SetSpec, places: &[Option<Place>]) -> bool {
     spec.roms.iter().zip(places).all(|(r, p)| !r.needed || p.is_some())
 }
 
+/// The helper chips' programs for a Galaga board: in the game's own zip or its parents', or in the chip's
+/// own zip next to them. A game with chips that aren't its set's (a homebrew) may bring its own of
+/// those too, by name.
+fn find_helpers(found: &Found, parent_zip: &dyn Fn(&str) -> Option<Archive>) -> Vec<(Kind, Vec<u8>)> {
+    let Board::Galaga(variant, _) = found.spec.board else { return Vec::new() };
+    let by_name = !found.differing.is_empty();
+    let look = |zip: &Zip, kind: Kind| -> Option<Vec<u8>> {
+        let (name, size, _) = kind.file();
+        let fits = |e: &&crate::zip::Entry| e.size == size as u64;
+        let entries = || zip.entries().iter().enumerate();
+        let place = entries()
+            .find(|(_, e)| fits(e) && e.crc == kind.crc())
+            .or_else(|| entries().find(|(_, e)| by_name && fits(e) && e.base_name() == name))?
+            .0;
+        zip.read(place).ok()
+    };
+    variant
+        .helpers()
+        .iter()
+        .filter_map(|&(_, kind)| {
+            let program = found
+                .archives
+                .iter()
+                .find_map(|a| look(&a.zip, kind))
+                .or_else(|| look(&parent_zip(kind.file().2)?.zip, kind))?;
+            Some((kind, program))
+        })
+        .collect()
+}
+
 /// Recognises the game. `stem` is the zip's file name without `.zip`; `parent_zip` finds the zip of
 /// a set next to the game, if it's there.
-pub fn identify(
+pub fn identify(game: Archive, parent_zip: &dyn Fn(&str) -> Option<Archive>) -> Result<Found, Refusal> {
+    let mut found = identify_set(game, parent_zip)?;
+    found.helpers = find_helpers(&found, parent_zip);
+    Ok(found)
+}
+
+fn identify_set(
     game: Archive,
     parent_zip: &dyn Fn(&str) -> Option<Archive>,
 ) -> Result<Found, Refusal> {
@@ -315,7 +374,7 @@ pub fn identify(
         let archives = with_parents(spec, game);
         let places = by_crc(spec, &archives);
         if complete(spec, &places) {
-            return Ok(Found { spec, places, differing: Vec::new(), archives });
+            return Ok(Found { spec, places, differing: Vec::new(), archives, helpers: Vec::new() });
         }
         // Keep the game's own zip for the steps below.
         let game = archives.into_iter().next().expect("the game's own zip");
@@ -349,7 +408,7 @@ fn identify_unnamed(
     if let Some((spec, _)) = best {
         let archives = vec![own];
         let places = by_crc(spec, &archives);
-        return Ok(Found { spec, places, differing: Vec::new(), archives });
+        return Ok(Found { spec, places, differing: Vec::new(), archives, helpers: Vec::new() });
     }
     // Split clones under another name: their own chips here, the rest in their parent's zip.
     let mut best_split: Option<(&'static SetSpec, usize)> = None;
@@ -364,7 +423,7 @@ fn identify_unnamed(
             let archives = with_parents(spec, own);
             let places = by_crc(spec, &archives);
             if complete(spec, &places) {
-                return Ok(Found { spec, places, differing: Vec::new(), archives });
+                return Ok(Found { spec, places, differing: Vec::new(), archives, helpers: Vec::new() });
             }
             // Its own chips are here and its parent's aren't.
             if archives.len() == 1 {
@@ -409,7 +468,7 @@ fn identify_unnamed(
         places.push(by_name);
     }
     if all_there {
-        return Ok(Found { spec, places, differing, archives });
+        return Ok(Found { spec, places, differing, archives, helpers: Vec::new() });
     }
     // 4. Not playable: say what would fix it.
     let missing_from_parent = spec.romof.is_some()
@@ -521,6 +580,31 @@ impl Found {
         }
     }
 
+    /// The Galaga boards' ROMs, as MAME lays them out, `crossed` with the bits of two Xevious bootlegs' ROMs put
+    /// back in the original's order, and the helper chips' programs.
+    pub fn galaga_roms(&self, regions: &[Vec<u8>], crossed: bool) -> galaga::Roms {
+        let get = |tag: &str| self.region(regions, tag).to_vec();
+        let mut roms = galaga::Roms {
+            main: get("maincpu"),
+            sub: get("sub"),
+            sound: get("sub2"),
+            gfx: [get("gfx1"), get("gfx2"), get("gfx3"), get("gfx4")],
+            proms: get("proms"),
+            wave: get("namco"),
+            helpers: self.helpers.clone(),
+        };
+        if crossed {
+            let swap = |bytes: Option<&mut [u8]>, bits: [u8; 8]| {
+                for b in bytes.into_iter().flatten() {
+                    *b = bits.iter().fold(0, |v, &bit| v << 1 | (*b >> bit & 1));
+                }
+            };
+            swap(roms.gfx[2].get_mut(0x5000..0x7000), [1, 3, 5, 7, 0, 2, 4, 6]);
+            swap(roms.gfx[3].get_mut(..0x1000), [3, 7, 5, 1, 2, 6, 4, 0]);
+        }
+        roms
+    }
+
     /// The Pac-Man board's ROMs, from the regions as MAME's sets lay them out: maincpu, gfx1
     /// (tiles then sprites), proms (the palette, then the colour lookup at 20h) and namco (the
     /// sound PROM).
@@ -589,6 +673,10 @@ mod tests {
                 Board::Galaxian(..) => &["maincpu", "gfx1", "proms"],
                 Board::Dkong(dkong::Variant::RadarScope) => &["maincpu", "soundcpu", "gfx1", "gfx2", "gfx3", "proms"],
                 Board::Dkong(_) => &["maincpu", "soundcpu", "gfx1", "gfx2", "proms"],
+                Board::Galaga(galaga::Variant::DigDug | galaga::Variant::Xevious, _) => {
+                    &["maincpu", "sub", "sub2", "gfx1", "gfx2", "gfx3", "gfx4", "proms", "namco"]
+                }
+                Board::Galaga(..) => &["maincpu", "sub", "sub2", "gfx1", "gfx2", "proms", "namco"],
             };
             for t in needs {
                 assert!(tags.contains(t), "{} has no {t}", s.name);
@@ -608,7 +696,7 @@ mod tests {
     fn the_known_boards_are_named_to_the_player() {
         assert_eq!(
             Refusal::Unknown.line(),
-            "Our arcade emulator can\u{2019}t play this one yet. Right now it plays Pac-Man, Ms. Pac-Man, Galaxian, Scramble, Frogger, Amidar, Jump Bug, Donkey Kong, Donkey Kong Jr., Radar Scope and games on the same boards."
+            "Our arcade emulator can\u{2019}t play this one yet. Right now it plays Pac-Man, Ms. Pac-Man, Galaga, Dig Dug, Xevious, Galaxian, Scramble, Frogger, Amidar, Jump Bug, Donkey Kong, Donkey Kong Jr., Radar Scope and games on the same boards."
         );
         assert_eq!(
             Refusal::NeedsParent { parent: "mspacman".into() }.line(),

@@ -419,6 +419,7 @@ mod tests {
                 crate::sets::Board::Pacman(..) => ["IN0", "IN1", "DSW1", "DSW2"],
                 crate::sets::Board::Galaxian(..) => ["IN0", "IN1", "IN2", "IN3"],
                 crate::sets::Board::Dkong(..) => ["IN0", "IN1", "IN2", "DSW0"],
+                crate::sets::Board::Galaga(..) => ["IN0", "IN1", "DSWA", "DSWB"],
             };
             for &(port, mask, value) in set.factory {
                 // King & Balloon's FAKE port (service and speech switches, read through IN0 bit

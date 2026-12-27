@@ -7,6 +7,16 @@ Every older section is history. Do not ask the 192 passes again.
 No discs, no swapping discs, no second phone, no online, until they say otherwise. The TV check
 is still open.
 
+## Next install, not built yet: arcade (27 December 2026)
+
+Only with arcade games you have. The zip keeps its own name, like galaga.zip.
+
+1. Open Galaga, Dig Dug or Xevious. It plays with sound. COIN, then START, begins a game. In Xevious button 1
+   shoots and button 2 bombs.
+2. Dig Dug: get a high score, close the game and open it again. The score is still there.
+3. ⋯, Core settings, in one of them. Its own switches are there, like lives and extra life.
+4. Make a save state in the middle of a game, play on, load it. You're back where you saved.
+
 ## Next install, not built yet: cGear (27 December 2026)
 
 Pick cGear first (Settings, Cores).

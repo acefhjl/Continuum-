@@ -5,6 +5,15 @@ Paste this to start a new chat:
 > Continue Continuum (repo 2c2bhdhw9z-cell/Continuum-). Read `.kiro/steering/owner-rules.md`,
 > then `.kiro/notes/HANDOFF.md`, then carry on.
 
+## cArcade: Galaga, Dig Dug, Xevious (27 December 2026, on master, in no install yet)
+
+- `src/galaga.rs`, `namco_io.rs`, `namco_54xx.rs`; how it works, what proves it and what doesn't:
+  `docs/ARCADE_CORE.md`, "Namco's Galaga, Dig Dug and Xevious". Tests: `galaga_board.rs` everywhere,
+  `galaga_mame.rs` where `CARCADE_MAME` points at MAME 0.289 (`CARCADE_PEEK=8a00,20` shows both sides' memory).
+- `make-set-list.py` was re-run whole: the older sets came out unchanged (`FAMILY_KEYS` keeps Donkey Kong's
+  settings names, which Radar Scope would have taken).
+- When it ships, add Radar Scope, Galaga, Dig Dug and Xevious to the README's arcade lines.
+
 ## cMini (27 December 2026, on master, in no install yet)
 
 Infrared between two phones, cheat codes, unofficial colours (the owner said yes, 11:58 AM), the

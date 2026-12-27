@@ -1,5 +1,10 @@
 # What is finished, and what is not
 
+**27 December 2026: cArcade plays Galaga, Dig Dug and Xevious. On master, in no install yet.**
+- 23 more sets, with their clones and bootlegs; 308 in all. Picture and sound match MAME on our own test
+  programs. **No real copy of any of them has been run**, and on a copy without Namco's helper chips'
+  files (most copies) the explosions' shape is our own. `docs/ARCADE_CORE.md`, "Namco's Galaga".
+
 **27 December 2026: the GameCube shares its memory. On master, in no install yet.**
 - Achievements and memory search work with GameCube games, compressed discs (CISO, RVZ) included. Tested
   through the app's own calls with a small disc of our own. **Built, untested**: no real game, no phone.

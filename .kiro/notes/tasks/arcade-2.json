@@ -52,21 +52,24 @@
     },
     {
       "id": "B2",
-      "done": false,
+      "done": true,
       "title": "Galaga",
-      "detail": "Three Z80s, the 06xx, 51xx, 54xx, the 05xx starfield, Namco's sound chip (we have it), video. Proven against MAME, set list, switches, app."
+      "detail": "Three Z80s, the 06xx, 51xx, 54xx, the 05xx starfield, Namco's sound chip (we have it), video. Proven against MAME, set list, switches, app.",
+      "result": "27 December: Galaga's board is in (8 sets, src/galaga.rs, namco_io.rs, namco_54xx.rs), matching MAME 0.289 on our programs; with the helper chips' programs when the player has them, a stand-in of ours when not."
     },
     {
       "id": "B3",
-      "done": false,
+      "done": true,
       "title": "Dig Dug",
-      "detail": "Galaga's board family with Dig Dug's video and the 53xx."
+      "detail": "Galaga's board family with Dig Dug's video and the 53xx.",
+      "result": "27 December: Dig Dug is in (6 sets), its picture, 53xx and kept high scores matching MAME 0.289 on our programs."
     },
     {
       "id": "B4",
-      "done": false,
+      "done": true,
       "title": "Xevious",
-      "detail": "Its video (two scrolling layers), the 50xx and 54xx."
+      "detail": "Its video (two scrolling layers), the 50xx and 54xx.",
+      "result": "27 December: Xevious is in (9 sets), its layers, sprites, ground map and 50xx matching MAME 0.289 on our programs. Left out: battles (its fourth Z80)."
     },
     {
       "id": "C1",

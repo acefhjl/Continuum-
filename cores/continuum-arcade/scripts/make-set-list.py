@@ -13,9 +13,9 @@ Which sets go in, and on which board layout, is decided below (BOARDS), set by s
 MAME's driver runs each one: only sets that run on exactly the hardware cArcade models. A board's
 sets are only switched on in cArcade once the board is proven (.kiro/notes/docs/ARCADE_CORE.md).
 
-The Galaxian family (Galaxian, Moon Cresta and Konami's Scramble boards) and the Donkey Kong board
-are chosen from the GAME() lines of MAME's galaxian.cpp and dkong.cpp instead (GALAXIAN_MACHINES and
-DKONG_MACHINES below: the machine and init each of our board variants matches, and no set MAME
+The Galaxian family (Galaxian, Moon Cresta and Konami's Scramble boards), the Donkey Kong board and
+Namco's Galaga boards are chosen from the GAME() lines of MAME's galaxian.cpp, dkong.cpp and galaga.cpp
+instead (GALAXIAN_MACHINES, DKONG_MACHINES and NAMCO_MACHINES below: the machine and init each of our board variants matches, and no set MAME
 flags as not working or imperfect), and their sets' inputs and DIP switches are generated too: MAME is started on each set with zero-filled stand-ins for its
 ROMs (no real ROM is needed or read) and a Lua script lists every input port's fields: which bit
 is which control, active high or low, and what the port reads at rest. The switches' names and
@@ -193,16 +193,45 @@ DKONG_SET_REGIONS = {
     "maguila": {"maincpu": 0x10000, "soundcpu": 0x1000, "gfx1": 0x2000, "gfx2": 0x4000, "proms": 0x320},
 }
 
+# Namco's three-Z80 boards (src/galaga.rs): (machine, init) in the GAME() lines of MAME's galaga.cpp ->
+# our board variant, and whether two of its ROMs are wired crosswise (two Xevious bootlegs). MAME
+# marks the bootlegs without Namco's chips as imperfect in sound because it plays them with those
+# chips' own behaviour (or without the explosions), as cArcade does. Left out: Bosconian (its speech
+# chip and its own picture), Battles (set 1), whose fourth Z80 does the helper chips' work.
+NAMCO_MACHINES = {
+    ("galaga", "init_galaga"): ("NVariant::Galaga", False),
+    ("gatsbee", "init_galaga"): ("NVariant::Gatsbee", False),
+    ("galagab", "init_galaga"): ("NVariant::Gallag", False),
+    ("digdug", "empty_init"): ("NVariant::DigDug", False),
+    ("dzigzag", "empty_init"): ("NVariant::DigDug", False),
+    ("xevious", "init_xevious"): ("NVariant::Xevious", False),
+    ("xevious", "init_xevios"): ("NVariant::Xevious", True),
+}
+# The regions the board reads and how long each is at least. The sound chip's second PROM (its
+# timing) is never read.
+NAMCO_REGIONS = {
+    "NVariant::Galaga": {"maincpu": 0x4000, "sub": 0x1000, "sub2": 0x1000, "gfx1": 0x1000, "gfx2": 0x2000, "proms": 0x220, "namco": 0x100},
+    "NVariant::Gatsbee": {"maincpu": 0x4000, "sub": 0x1000, "sub2": 0x1000, "gfx1": 0x2000, "gfx2": 0x2000, "proms": 0x220, "namco": 0x100},
+    "NVariant::Gallag": {"maincpu": 0x4000, "sub": 0x1000, "sub2": 0x1000, "gfx1": 0x1000, "gfx2": 0x2000, "proms": 0x220, "namco": 0x100},
+    "NVariant::DigDug": {"maincpu": 0x4000, "sub": 0x2000, "sub2": 0x1000, "gfx1": 0x800, "gfx2": 0x4000, "gfx3": 0x1000, "gfx4": 0x1000, "proms": 0x220, "namco": 0x100},
+    "NVariant::Xevious": {"maincpu": 0x4000, "sub": 0x2000, "sub2": 0x1000, "gfx1": 0x1000, "gfx2": 0x2000, "gfx3": 0x7000, "gfx4": 0x4000, "proms": 0xb00, "namco": 0x100},
+}
+
 # How a switch is worded for players: MAME's name -> our label, or None to leave it at the factory
 # setting and not offer it (service and test switches, unknown ones).
 SWITCH_WORDS = {
     "Lives": "Lives", "Bonus Life": "Extra life", "Coinage": "Coins", "Coin A": "Coins (left)",
     "Coin B": "Coins (right)", "Cabinet": "Cabinet", "Difficulty": "Difficulty",
     "Demo Sounds": "Sound in demo", "Free Play": "Free play", "Allow Continue": "Continue",
-    "Game Time": "Time", "Language": "Language", "Players": "Players",
+    "Game Time": "Time", "Language": "Language", "Players": "Players", "Flags Award Bonus Life": "Flags give a life", "2 Credits Game": "2 credits start",
     "Service Mode": None, "Unknown": None, "Unused": None, "Flip Screen": None, "Test": None,
     "Freeze": None, "Debug": None, "Rack Test": None, "Invulnerability": None, "Infinite Lives": None,
 }
+
+
+# Switch families that keep the name they had before an older game joined them (Radar Scope has Donkey
+# Kong's switches), so the settings players chose still count.
+FAMILY_KEYS = {"radarscp": ("dkong", "Donkey Kong")}
 
 
 def value_words(text):
@@ -219,6 +248,8 @@ def value_words(text):
         return "Cocktail table"
     if re.fullmatch(r"\d{4,}", t):
         return f"{int(t):,}"
+    # Bonus lives: "20K, 60K, Every 60K" and "20K and 60K Only".
+    t = re.sub(r", Every (?=\d+K$)", ", then every ", re.sub(r"(?<=\dK) Only$", " only", t))
     return re.sub(r"\s+", " ", t)
 
 
@@ -395,15 +426,20 @@ manager.machine:exit()
 """
 
 
-def dump_ports(mame, mach):
+def dump_ports(mame, mach, machines=None):
     """Starts MAME on the set with zero-filled stand-ins for its ROMs and lists its input ports:
-    {tag: (value at rest, [(mask, defvalue, token, class, player, way, cocktail)])}."""
+    {tag: (value at rest, [(mask, defvalue, token, class, player, way, cocktail)])}. `machines` finds
+    the chips that come in sets of their own (Namco's helper chips)."""
     name = mach.get("name")
     with tempfile.TemporaryDirectory() as tmp:
         d = Path(tmp) / "roms" / name
         d.mkdir(parents=True)
         for r in mach.findall("rom"):
             (d / r.get("name")).write_bytes(bytes(int(r.get("size"))))
+        for ref in {r.get("name") for r in mach.findall("device_ref")} if machines else ():
+            for r in machines[ref].findall("rom") if ref in machines else ():
+                (d.parent / ref).mkdir(exist_ok=True)
+                (d.parent / ref / r.get("name")).write_bytes(bytes(int(r.get("size"))))
         (Path(tmp) / "dump.lua").write_text(DUMP_LUA)
         env = dict(os.environ, SDL_VIDEODRIVER="dummy", SDL_AUDIODRIVER="dummy")
         subprocess.run([mame, name, "-rompath", str(Path(tmp) / "roms"), "-video", "none", "-sound", "none",
@@ -474,14 +510,33 @@ def galaxian_sets(src_dir, mame, machines, out, families):
     return count
 
 
-def emit_generated(mame, mach, regions, roms, board, tags_in, out, families, unread=frozenset(), port_mach=None):
+def switch_values(mach, switch):
+    """A switch's settings: (value, words, whether it's the factory one). A setting that means something
+    else at one position of another switch (Namco's bonus lives, with the most lives) says both."""
+    out = []
+    for v in switch.findall("dipvalue"):
+        value, words, cond = int(v.get("value")), value_words(v.get("name")), v.find("condition")
+        same = next((i for i, o in enumerate(out) if o[0] == value), None)
+        if same is None:
+            out.append((value, words, v.get("default") == "yes"))
+        elif out[same][1] != words:
+            if cond is None or cond.get("relation") != "eq":
+                fail(f"{mach.get('name')}: {switch.get('name')}'s {value:#x} means two things")
+            other = next(d for d in mach.findall("dipswitch")
+                         if d.get("tag") == cond.get("tag") and d.get("mask") == cond.get("mask"))
+            at = next(o.get("name") for o in other.findall("dipvalue") if o.get("value") == cond.get("value"))
+            out[same] = (value, f"{out[same][1]} (with {at} {other.get('name').lower()}: {words})", out[same][2])
+    return out
+
+
+def emit_generated(mame, mach, regions, roms, board, tags_in, out, families, unread=frozenset(), port_mach=None, machines=None):
     """Writes one generated set's SetSpec into `out`: its inputs from MAME's port lists (ports
     `tags_in`, in the board's order), its switches from -listxml (sharing a family in `families`
     with sets whose switches are the same), its chips and regions. `port_mach` lets a bootleg use
     the original machine with the same INPUT_PORTS when zero stand-in ROMs crash its own init."""
     name = mach.get("name")
     xroms = mach.findall("rom")
-    ports = dump_ports(mame, port_mach if port_mach is not None else mach)
+    ports = dump_ports(mame, port_mach if port_mach is not None else mach, machines)
     rest = [ports.get(t, [0, []])[0] & 0xFF for t in tags_in]
     inputs, four_way = [], False
     # In bit order: MAME's Lua lists a port's fields in no fixed order.
@@ -508,13 +563,14 @@ def emit_generated(mame, mach, regions, roms, board, tags_in, out, families, unr
         words = SWITCH_WORDS.get(d.get("name"), d.get("name") if len(d.get("name")) <= 20 else None)
         if words is None or f":{tag}" not in tags_in:
             continue
-        values = [(int(v.get("value")), value_words(v.get("name")), v.get("default") == "yes") for v in d.findall("dipvalue")]
+        values = switch_values(mach, d)
         switches.append((tags_in.index(f":{tag}"), int(d.get("mask")), words, tuple(values)))
     sig = tuple(switches)
     fam = next((i for i, f in enumerate(families) if f["sig"] == sig), None)
     if fam is None:
         fam = len(families)
-        families.append({"sig": sig, "key": name, "title": mach.find("description").text.split(" (")[0]})
+        key, title = FAMILY_KEYS.get(name, (name, mach.find("description").text.split(" (")[0]))
+        families.append({"sig": sig, "key": key, "title": title})
     factory = {}
     for d in mach.findall("dipswitch"):
         t = d.get("tag").lstrip(":")
@@ -652,6 +708,45 @@ def dkong_sets(src_dir, mame, machines, out, families):
     return count
 
 
+def namco_sets(src_dir, mame, machines, out, families):
+    """Writes the SetSpecs of Namco's three-Z80 boards into `out` (their switches into `families`), chosen
+    as NAMCO_MACHINES says."""
+    text = (src_dir / "src/mame/namco/galaga.cpp").read_text()
+    blocks = {m.group(1): m.group(2) for m in re.finditer(r"ROM_START\(\s*(\w+)\s*\)(.*?)ROM_END", text, re.S)}
+    count = 0
+    for name, mach_fn, init, cls, rot, flags, inp in galaxian_games(text):
+        variant, crossed = NAMCO_MACHINES.get((mach_fn, init), (None, False))
+        bad = [b for b in GALAXIAN_BAD_FLAGS if b in flags.replace("IMPERFECT_SOUND", "")]
+        if variant is None or bad or rot != "ROT90":
+            continue
+        mach = machines.get(name)
+        if mach is None or name not in blocks:
+            print(f"  skipped {name}: not in this MAME")
+            continue
+        regions, roms = parse_block(name, blocks[name])
+        sizes = {r["tag"]: r["size"] for r in regions}
+        wanted = NAMCO_REGIONS[variant]
+        if any(sizes.get(t, 0) < n for t, n in wanted.items()):
+            print(f"  skipped {name}: regions {sorted(sizes.items())} aren't the board's")
+            continue
+        xroms = mach.findall("rom")
+        listed = sorted((r.get("name"), int(r.get("size")), int(r.get("crc"), 16)) for r in xroms if r.get("crc"))
+        parsed = sorted((r["name"], r["size"], r["crc"]) for r in roms)
+        if listed != parsed:
+            fail(f"{name}: its ROM_START block and -listxml disagree:\n{parsed}\n{listed}")
+        read, unread = set(), set()
+        for reg in regions:
+            # What the board reads of the PROM regions ends where the list above says.
+            end = wanted[reg["tag"]] if reg["tag"] in ("proms", "namco") else 0x10000
+            for op in reg["ops"]:
+                if op[0] == "load":
+                    (read if reg["tag"] in wanted and op[2] < end else unread).add(op[1])
+        emit_generated(mame, mach, regions, roms, f"Board::Galaga({variant}, {str(crossed).lower()})",
+                       [":IN0", ":IN1", ":DSWA", ":DSWB"], out, families, unread - read, machines=machines)
+        count += 1
+    return count
+
+
 def cstr(v):
     return 'c"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
@@ -712,6 +807,7 @@ def main():
         "// Don't edit by hand: change the script's lists and run it again.",
         "",
         "use crate::dkong::Variant as DVariant;",
+        "use crate::galaga::Variant as NVariant;",
         "use crate::galaxian::{Konami, Rotation, Variant as GVariant};",
         "use crate::options::{Switch, SwitchFamily};",
         "use crate::pacman::{GfxWiring, Mods, Protection, Scramble, Turn, Variant, VectorWiring};",
@@ -812,6 +908,7 @@ def main():
     dkong = dkong_sets(src_dir, mame, machines, out, families)
     # After the others, so their switch families keep their keys.
     pacman_more = pacman_generated_sets(src_dir, mame, machines, out, families)
+    namco = namco_sets(src_dir, mame, machines, out, families)
     out.append("];")
     write_families(families, out)
     text = "\n".join(out) + "\n"
@@ -820,7 +917,7 @@ def main():
     dest = Path(__file__).resolve().parent.parent / "src" / "set_list.rs"
     dest.write_text(text)
     print(f"wrote {dest}: {sum(len(b['sets']) for b in BOARDS)} + {pacman_more} Pac-Man board sets, {galaxian} Galaxian family sets, "
-          f"{dkong} Donkey Kong board sets, {len(families)} switch families")
+          f"{dkong} Donkey Kong board sets, {namco} Galaga board sets, {len(families)} switch families")
 
 
 if __name__ == "__main__":
