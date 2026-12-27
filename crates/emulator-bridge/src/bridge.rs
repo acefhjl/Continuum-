@@ -2658,11 +2658,39 @@ impl EmulatorBridge {
         if !achievements.is_game_loaded() {
             return;
         }
+        Self::achievements_memory(achievements, session);
+        achievements.do_frame();
+    }
+
+    /// Points rcheevos at the running core's memory as it is now.
+    #[cfg(feature = "native-core")]
+    fn achievements_memory(achievements: &mut crate::achievements::Achievements, session: &Session) {
         let core = &session.core;
         achievements.set_memory(core.memory_map(), |id| {
             core.memory_region(id).map(|r| (r.as_ptr(), r.len()))
         });
-        achievements.do_frame();
+    }
+
+    /// Hands a server's answer to rcheevos, with the game's memory there to be read.
+    ///
+    /// The answer that brings a game's set is where rcheevos tries every address the set watches,
+    /// once, and gives up for good on each achievement whose address reads as nothing. Memory used
+    /// to be pointed at only once a set was loaded, so every achievement of every game was given up
+    /// on before its first frame.
+    #[cfg(feature = "native-core")]
+    pub fn achievements_complete_request(
+        &mut self,
+        id: u64,
+        http_status: i32,
+        body: &[u8],
+    ) -> Result<(), BridgeError> {
+        self.achievements_mut()?;
+        if let (Some(achievements), Some(session)) = (self.achievements.as_mut(), self.session.as_ref()) {
+            Self::achievements_memory(achievements, session);
+        }
+        self.achievements_mut()?
+            .complete_request(id, http_status, body)
+            .map_err(BridgeError::Achievements)
     }
 
     /// Tells rcheevos the machine jumped (reset, state load). A no-op without a loaded set.

@@ -297,11 +297,7 @@ impl ContinuumEngine {
     ) -> Result<(), EngineError> {
         #[cfg(feature = "native-core")]
         {
-            let mut bridge = self.lock();
-            let achievements = bridge.achievements_mut()?;
-            achievements
-                .complete_request(id, http_status, &body)
-                .map_err(|reason| EngineError::Achievements { reason })
+            Ok(self.lock().achievements_complete_request(id, http_status, &body)?)
         }
         #[cfg(not(feature = "native-core"))]
         {
@@ -414,3 +410,6 @@ impl ContinuumEngine {
         }
     }
 }
+
+#[cfg(all(test, feature = "native-core"))]
+mod tests;

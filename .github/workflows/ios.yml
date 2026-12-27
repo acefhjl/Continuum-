@@ -112,7 +112,7 @@ jobs:
           restore-keys: checks-cargo-${{ runner.os }}-
 
       - name: Rust tests
-        run: cargo test --workspace --features emulator-bridge/native-core
+        run: cargo test --workspace --features emulator-bridge/native-core,emulator-bridge/uniffi-bindings
 
       # Default lint levels, not -D warnings: a clippy error stops the build, a warning does not.
       # Build 180 shipped with a clippy error nobody saw, because nothing here ran it.
