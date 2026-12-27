@@ -30,6 +30,11 @@ pub const MEMORY_GAMECUBE_CARD_B: u32 = 0x5C01;
 /// `persist_battery_save` keeps for that core. Asking for it runs a copy of the game for a second.
 pub const MEMORY_MINI_POWER_OFF_SAVE: u32 = 0x5C02;
 
+/// Not libretro's: the parts of a compressed GameCube disc that say which game it is, from
+/// Continuum GC (`cores/continuum-gc/src/memory_map.rs`, `identity`). rcheevos reads a plain disc
+/// image itself, but none of the compressed kinds. See `EmulatorBridge::achievements_load_game`.
+pub const MEMORY_GAMECUBE_DISC_IDENTITY: u32 = 0x5C03;
+
 /// A readable name for a region id, for status lines. Never empty.
 pub fn region_name(id: u32) -> &'static str {
     match id {
@@ -40,6 +45,7 @@ pub fn region_name(id: u32) -> &'static str {
         MEMORY_SEGACD_RAM_CART => "save cartridge",
         MEMORY_GAMECUBE_CARD_B => "memory card B",
         MEMORY_MINI_POWER_OFF_SAVE => "save RAM after switching off",
+        MEMORY_GAMECUBE_DISC_IDENTITY => "the disc's identity",
         _ => "unknown memory region",
     }
 }
@@ -81,6 +87,7 @@ mod tests {
         assert_eq!(MEMORY_VIDEO_RAM, 3);
         assert_ne!(MEMORY_SEGACD_RAM_CART, MEMORY_GAMECUBE_CARD_B);
         assert_ne!(MEMORY_MINI_POWER_OFF_SAVE, MEMORY_GAMECUBE_CARD_B);
+        assert_ne!(MEMORY_GAMECUBE_DISC_IDENTITY, MEMORY_MINI_POWER_OFF_SAVE);
     }
 
     #[test]

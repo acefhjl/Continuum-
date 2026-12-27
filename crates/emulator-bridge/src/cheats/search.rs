@@ -24,7 +24,8 @@
 //! one filter would be eight megabytes of `u32` for nothing. After the first filter it is a sorted
 //! list of the survivors. The two snapshots are one copy of the region each.
 //!
-//! Values are little endian. See the note on endianness in [`super::poke`].
+//! Values are little endian, unless the region's own are not ([`RamSearch::big_endian`]). See the
+//! note on byte order in [`super::poke`].
 
 /// How wide a value the search reads at each address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +120,8 @@ pub struct RamSearch {
     width: SearchWidth,
     /// Step between candidate addresses: 1, or the width when the search is aligned.
     step: usize,
+    /// The console stores its numbers most significant byte first.
+    big_endian: bool,
     start: Vec<u8>,
     previous: Vec<u8>,
     /// `None` means every address (see the module note). Sorted ascending once materialised.
@@ -157,6 +160,7 @@ impl RamSearch {
         Ok(Self {
             width,
             step: if aligned { width.bytes() } else { 1 },
+            big_endian: false,
             start: ram.to_vec(),
             previous: ram.to_vec(),
             candidates: None,
@@ -164,8 +168,24 @@ impl RamSearch {
         })
     }
 
+    /// Reads values most significant byte first when `on`, as a GameCube game stores them.
+    pub fn big_endian(mut self, on: bool) -> Self {
+        self.big_endian = on;
+        self
+    }
+
     pub fn width(&self) -> SearchWidth {
         self.width
+    }
+
+    /// The value at `offset`, in the region's own byte order.
+    fn value(&self, ram: &[u8], offset: usize) -> Option<u32> {
+        let value = read_value(ram, offset, self.width)?;
+        Some(if self.big_endian {
+            value.swap_bytes() >> (32 - 8 * self.width.bytes())
+        } else {
+            value
+        })
     }
 
     pub fn filters_applied(&self) -> u32 {
@@ -207,21 +227,20 @@ impl RamSearch {
                 ));
             }
         }
-        let width = self.width;
-        let (start, previous) = (&self.start, &self.previous);
+        let search = &*self;
         let keep = |address: u32| -> bool {
             let offset = address as usize;
             let (Some(now), Some(prev), Some(first)) = (
-                read_value(ram, offset, width),
-                read_value(previous, offset, width),
-                read_value(start, offset, width),
+                search.value(ram, offset),
+                search.value(&search.previous, offset),
+                search.value(&search.start, offset),
             ) else {
                 return false;
             };
             filter.keeps(now, prev, first, mask)
         };
-        let survivors: Vec<u32> = match self.candidates.take() {
-            Some(list) => list.into_iter().filter(|&a| keep(a)).collect(),
+        let survivors: Vec<u32> = match &self.candidates {
+            Some(list) => list.iter().copied().filter(|&a| keep(a)).collect(),
             None => {
                 let count = self.all_count();
                 (0..count)
@@ -246,8 +265,8 @@ impl RamSearch {
             let offset = address as usize;
             Some(SearchHit {
                 address,
-                current: read_value(ram, offset, self.width)?,
-                previous: read_value(&self.previous, offset, self.width)?,
+                current: self.value(ram, offset)?,
+                previous: self.value(&self.previous, offset)?,
             })
         };
         match &self.candidates {
@@ -289,6 +308,21 @@ mod tests {
         assert_eq!(read_value(&ram, 1, SearchWidth::Bits32), Some(0x0504_0302));
         assert_eq!(read_value(&ram, 2, SearchWidth::Bits32), None);
         assert_eq!(read_value(&ram, usize::MAX, SearchWidth::Bits16), None);
+    }
+
+    #[test]
+    fn a_big_endian_search_reads_the_consoles_own_numbers() {
+        // 300 coins at 4, spent down to 299: the low byte is the second one.
+        let r0 = ram(&[(4, 0x01), (5, 0x2C)], 16);
+        let mut search = RamSearch::start(&r0, SearchWidth::Bits16, true).unwrap().big_endian(true);
+        assert_eq!(search.filter(&r0, SearchFilter::EqualTo(300)).unwrap(), 1);
+        let r1 = ram(&[(4, 0x01), (5, 0x2B)], 16);
+        assert_eq!(search.filter(&r1, SearchFilter::DecreasedBy(1)).unwrap(), 1);
+        assert_eq!(search.results(&r1, 9)[0], SearchHit { address: 4, current: 299, previous: 299 });
+        let wide = RamSearch::start(&[1, 2, 3, 4], SearchWidth::Bits32, true).unwrap().big_endian(true);
+        assert_eq!(wide.results(&[1, 2, 3, 4], 1)[0].current, 0x0102_0304);
+        let narrow = RamSearch::start(&[7], SearchWidth::Bits8, true).unwrap().big_endian(true);
+        assert_eq!(narrow.results(&[7], 1)[0].current, 7);
     }
 
     #[test]

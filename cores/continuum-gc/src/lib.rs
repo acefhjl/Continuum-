@@ -20,6 +20,7 @@ pub mod hw;
 pub mod libretro;
 pub mod machine;
 pub mod memcard;
+pub mod memory_map;
 pub mod notice;
 pub mod options;
 pub mod sd;

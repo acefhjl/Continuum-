@@ -19,6 +19,7 @@ pub fn console_id(system: &str) -> Option<u32> {
         "sms" => 11,           // RC_CONSOLE_MASTER_SYSTEM, line 26
         "ps1" => 12,           // RC_CONSOLE_PLAYSTATION, line 27
         "gg" => 15,            // RC_CONSOLE_GAME_GEAR, line 30
+        "gamecube" => 16,      // RC_CONSOLE_GAMECUBE, line 31
         "ds" => 18,            // RC_CONSOLE_NINTENDO_DS, line 33
         "atari2600" => 25,     // RC_CONSOLE_ATARI_2600, line 40
         "sg1000" => 33,        // RC_CONSOLE_SG1000, line 48
@@ -69,7 +70,7 @@ mod tests {
             ("wswan", 53), ("ngp", 14), ("pcecd", 76), ("sgx", 8), ("amiga", 35), ("c64", 30),
             ("dos", 26), ("jaguar", 17), ("lynx", 13), ("atari7800", 51), ("atari5200", 50),
             ("arcade", 27), ("pokemini", 24), ("vb", 28), ("saturn", 39), ("segacd", 9),
-            ("sega32x", 10), ("dreamcast", 40),
+            ("sega32x", 10), ("dreamcast", 40), ("gamecube", 16),
         ] {
             assert_eq!(console_id(system), Some(id), "{system}");
         }

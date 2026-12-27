@@ -554,7 +554,8 @@ impl Machine {
         if let Some(f) = self.fast.as_mut() {
             f.clear();
         }
-        self.hw.mem1 = s.mem1;
+        // In place: the frontend was told where main memory is (memory_map.rs).
+        self.hw.mem1.copy_from_slice(&s.mem1);
         self.hw.mem2 = s.mem2;
         self.hw.aram = s.aram;
         self.hw.pi = s.pi;

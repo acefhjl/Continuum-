@@ -153,6 +153,8 @@ struct Core {
     /// and how many context resets it had sent when the GPU drawer was last tried.
     gpu_wanted: bool,
     gpu_tried_at: u32,
+    /// `MEMORY_DISC_IDENTITY`, worked out the first time the engine asks.
+    identity: Option<Vec<u8>>,
 }
 
 // ---------------------------------------------------------------------- the graphics chip
@@ -549,6 +551,7 @@ impl Core {
             overlaid: false,
             gpu_wanted: false,
             gpu_tried_at: 0,
+            identity: None,
         }
     }
 
@@ -909,6 +912,9 @@ pub unsafe extern "C" fn retro_load_game(game: *const RetroGameInfo) -> bool {
             } else {
                 log_line("drawing on the processor (the Drawing setting)");
             }
+            let map = crate::memory_map::game_cube(&mut c.machine.hw.mem1);
+            let mut map = crate::memory_map::Map { descriptors: map.as_ptr(), num_descriptors: map.len() as u32 };
+            env(crate::memory_map::ENV_SET_MEMORY_MAPS, &mut map as *mut crate::memory_map::Map as *mut c_void);
             *core() = Some(c);
             true
         }
@@ -1137,32 +1143,41 @@ pub extern "C" fn retro_get_region() -> u32 {
 }
 /// `RETRO_MEMORY_SAVE_RAM`: the memory card in slot A, which keeps the existing `.srm` file.
 const MEMORY_SAVE_RAM: u32 = 0;
+/// `RETRO_MEMORY_SYSTEM_RAM`: the console's main memory (memory_map.rs has it by address).
+const MEMORY_SYSTEM_RAM: u32 = 2;
 /// Continuum's extra libretro memory region for the card in slot B. The engine keeps it beside
 /// the `.srm` as `.gcb`, without changing old slot-A saves.
 const MEMORY_CARD_B: u32 = 0x5C01;
+/// Another of Continuum's own: what a compressed disc's game is known by (`memory_map::identity`).
+/// Nothing for a program or a plain image, which the engine reads itself.
+const MEMORY_DISC_IDENTITY: u32 = 0x5C03;
 
-/// A memory card's bytes. Valid until the game is unloaded: neither card is reallocated while a
-/// game runs.
+/// The loaded game's memory of this kind: where it starts and how long it is, if it has any.
+/// Valid until the game is unloaded: none of these is moved while a game runs.
+fn memory(id: u32) -> Option<(*mut c_void, usize)> {
+    let mut guard = core();
+    let core = guard.as_mut()?;
+    let hw = &mut core.machine.hw;
+    let bytes = match id {
+        MEMORY_SAVE_RAM => &mut hw.cards[0],
+        MEMORY_CARD_B => &mut hw.cards[1],
+        MEMORY_SYSTEM_RAM => &mut hw.mem1,
+        MEMORY_DISC_IDENTITY => core.identity.get_or_insert_with(|| match hw.disc.as_mut() {
+            Some(d) if !d.is_plain() => crate::memory_map::identity(d.as_mut()),
+            _ => Vec::new(),
+        }),
+        _ => return None,
+    };
+    (!bytes.is_empty()).then(|| (bytes.as_mut_ptr().cast(), bytes.len()))
+}
+
 #[no_mangle]
 pub extern "C" fn retro_get_memory_data(id: u32) -> *mut c_void {
-    let slot = match id {
-        MEMORY_SAVE_RAM => 0,
-        MEMORY_CARD_B => 1,
-        _ => return std::ptr::null_mut(),
-    };
-    match core().as_mut() {
-        Some(c) if !c.machine.hw.cards[slot].is_empty() => c.machine.hw.cards[slot].as_mut_ptr() as *mut c_void,
-        _ => std::ptr::null_mut(),
-    }
+    memory(id).map_or(std::ptr::null_mut(), |(p, _)| p)
 }
 #[no_mangle]
 pub extern "C" fn retro_get_memory_size(id: u32) -> usize {
-    let slot = match id {
-        MEMORY_SAVE_RAM => 0,
-        MEMORY_CARD_B => 1,
-        _ => return 0,
-    };
-    core().as_ref().map_or(0, |c| c.machine.hw.cards[slot].len())
+    memory(id).map_or(0, |(_, n)| n)
 }
 
 /// Now, as seconds since 1 January 2000 on the phone's clock in its own time zone (what a

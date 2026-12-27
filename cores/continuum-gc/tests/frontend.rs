@@ -3,7 +3,7 @@
 
 use continuum_gc::libretro::*;
 use std::ffi::{c_void, CString};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 static FRAMES: AtomicU32 = AtomicU32::new(0);
 static LAST_W: AtomicU32 = AtomicU32::new(0);
@@ -18,6 +18,8 @@ static RUMBLE_PORTS: AtomicU32 = AtomicU32::new(0);
 /// Memory-card choices returned to the core: 0 means an empty slot.
 static CARD_A_BLOCKS: AtomicU32 = AtomicU32::new(251);
 static CARD_B_BLOCKS: AtomicU32 = AtomicU32::new(0);
+/// Where the core said main memory is.
+static MEM1: AtomicUsize = AtomicUsize::new(0);
 /// The picture's pixel at (6, 4): white where the read-out's first letter is.
 static CORNER: AtomicU32 = AtomicU32::new(0);
 
@@ -99,6 +101,15 @@ unsafe extern "C" fn env(cmd: u32, data: *mut c_void) -> bool {
             *(data as *mut bool) = READOUT_CHANGED.swap(false, Ordering::SeqCst);
             true
         }
+        // SET_MEMORY_MAPS: main memory, whole, at the console's own address.
+        0x10024 => {
+            let map = &*(data as *const continuum_gc::memory_map::Map);
+            assert_eq!(map.num_descriptors, 1);
+            let d = &*map.descriptors;
+            assert_eq!((d.start, d.len), (0x8000_0000, 24 << 20));
+            MEM1.store(d.ptr as usize, Ordering::SeqCst);
+            true
+        }
         74 => {
             JIT_ASKED.store(true, Ordering::SeqCst);
             *(data as *mut bool) = false;
@@ -171,6 +182,14 @@ fn loads_runs_and_saves_through_the_libretro_calls() {
     assert!(!retro_get_memory_data(0).is_null());
     assert_eq!(retro_get_memory_size(0x5C01), 0, "slot B stays empty by default");
     assert!(retro_get_memory_data(0x5C01).is_null());
+    // The game's memory: the same bytes through the map and as system RAM, as the console has
+    // them (the program's first instruction, most significant byte first).
+    let mem1 = MEM1.load(Ordering::SeqCst);
+    assert!(mem1 != 0, "the memory map was published");
+    assert_eq!((retro_get_memory_data(2) as usize, retro_get_memory_size(2)), (mem1, 24 << 20));
+    let word = |at: usize| unsafe { std::ptr::read((mem1 + at) as *const [u8; 4]) };
+    assert_eq!(word(0x3100), 0x3C60_CC00u32.to_be_bytes());
+    assert_eq!(retro_get_memory_size(0x5C03), 0, "a program has no disc to be known by");
     assert!(JIT_ASKED.load(Ordering::SeqCst), "the core asks the engine about JIT");
     assert!(!JIT_ALLOWED.load(Ordering::SeqCst));
     for _ in 0..3 {
@@ -202,7 +221,11 @@ fn loads_runs_and_saves_through_the_libretro_calls() {
     let mut buf = vec![0u8; size];
     assert!(unsafe { retro_serialize(buf.as_mut_ptr() as *mut c_void, size) });
     retro_run();
+    // Loading a state puts memory back in the same place.
+    unsafe { std::ptr::write((mem1 + 0x3100) as *mut [u8; 4], [0; 4]) };
     assert!(unsafe { retro_unserialize(buf.as_ptr() as *const c_void, size) });
+    assert_eq!(retro_get_memory_data(2) as usize, mem1);
+    assert_eq!(word(0x3100), 0x3C60_CC00u32.to_be_bytes());
     retro_unload_game();
     assert_eq!(RUMBLE_PORTS.load(Ordering::SeqCst) & 0xF, 0, "unloading stops every motor");
 

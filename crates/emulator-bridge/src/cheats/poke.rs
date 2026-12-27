@@ -17,6 +17,10 @@
 //! map every frame instead of indexing `SYSTEM_RAM`. Old three-field codes mean what they always
 //! did.
 //!
+//! On a console that stores its numbers most significant byte first (the map's descriptor says
+//! `RETRO_MEMDESC_BIGENDIAN`: the GameCube's does) a fifth field says so, `poke:80001234:0064:2:bus:be`,
+//! so the code shows the number the search showed.
+//!
 //! ## Cheat-file pokes
 //!
 //! A RetroArch `.cht` RAM cheat (`cheatN_handler = 1`) gives an address in RetroArch's OWN cheat
@@ -32,12 +36,12 @@
 //!
 //! ## Byte order
 //!
-//! Little endian, because every system Continuum runs that has a RAM worth searching stores
+//! Little endian, because nearly every system Continuum runs that has a RAM worth searching stores
 //! multi-byte values that way in the buffer libretro exposes, and the search reads them the same
 //! way. One rule for both halves is what makes "make a cheat from this address" write back the
 //! exact value the search displayed.
 //!
-//! The one exception is a cheat-file poke whose entry says `cheatN_big_endian = true`: RetroArch's
+//! Two exceptions: a bus poke in big-endian memory, above, and a cheat-file poke whose entry says `cheatN_big_endian = true`: RetroArch's
 //! `cheat_manager_apply_retro_cheats` writes that cheat most significant byte first, so the file's
 //! author chose the order and it is kept, as a fifth field: `poke:8010:03E8:2:cht:be`.
 
@@ -50,7 +54,7 @@ pub const BUS_SUFFIX: &str = "bus";
 /// The fourth field of a cheat-file poke. See the module note.
 pub const CHT_SUFFIX: &str = "cht";
 
-/// The fifth field of a big-endian cheat-file poke. See the module note on byte order.
+/// The fifth field of a big-endian bus or cheat-file poke. See the module note on byte order.
 pub const BIG_ENDIAN_SUFFIX: &str = "be";
 
 /// One poke.
@@ -67,8 +71,8 @@ pub struct Poke {
     /// `address` is a RetroArch cheat-manager address, from a `.cht` RAM cheat. Never set together
     /// with `bus`.
     pub cht: bool,
-    /// Written most significant byte first. Only ever set on a `cht` poke wider than one byte: it
-    /// is the only kind whose source can ask for it, and a single byte has no order.
+    /// Written most significant byte first. Only ever set on a `cht` or `bus` poke wider than one
+    /// byte: a single byte has no order.
     pub big_endian: bool,
 }
 
@@ -101,6 +105,12 @@ impl Poke {
         Self::new(address, value, bytes).map(|poke| Self { bus: true, ..poke })
     }
 
+    /// The same poke, written most significant byte first. A one-byte poke has no order and stays
+    /// as it is.
+    pub fn big_endian(self) -> Self {
+        Self { big_endian: self.bytes > 1, ..self }
+    }
+
     /// A poke at a RetroArch cheat-manager address, from a `.cht` RAM cheat. See the module note.
     ///
     /// `big_endian` is dropped for a one-byte poke, which has no byte order, so that two pokes
@@ -118,7 +128,9 @@ impl Poke {
         let digits = usize::from(self.bytes) * 2;
         // A console address is shown whole ($03001234); a RAM offset, which is what a cheat-file
         // address is too, as at least four digits.
-        let (suffix, address_digits) = if self.bus {
+        let (suffix, address_digits) = if self.bus && self.big_endian {
+            (format!(":{BUS_SUFFIX}:{BIG_ENDIAN_SUFFIX}"), 8)
+        } else if self.bus {
             (format!(":{BUS_SUFFIX}"), 8)
         } else if self.cht && self.big_endian {
             (format!(":{CHT_SUFFIX}:{BIG_ENDIAN_SUFFIX}"), 4)
@@ -159,6 +171,9 @@ impl Poke {
             [_, _, _, mode, order] if is(mode, CHT_SUFFIX) && is(order, BIG_ENDIAN_SUFFIX) => {
                 (false, true, true)
             }
+            [_, _, _, mode, order] if is(mode, BUS_SUFFIX) && is(order, BIG_ENDIAN_SUFFIX) => {
+                (true, false, true)
+            }
             _ => {
                 return Err(format!(
                     "'{trimmed}' should be poke:ADDRESS:VALUE:BYTES, for example poke:00C0:63:1 \
@@ -181,7 +196,7 @@ impl Poke {
             .parse()
             .map_err(|_| format!("the width in '{trimmed}' should be 1, 2 or 4"))?;
         if bus {
-            Self::new_bus(address, value, bytes)
+            Self::new_bus(address, value, bytes).map(|p| if big_endian { p.big_endian() } else { p })
         } else if cht {
             Self::new_cht(address, value, bytes, big_endian)
         } else {
@@ -190,7 +205,7 @@ impl Poke {
     }
 
     /// The bytes this poke writes, in the order they go into memory: little endian, or most
-    /// significant first for a big-endian cheat-file poke. See the module note on byte order.
+    /// significant first for a big-endian poke. See the module note on byte order.
     pub fn value_bytes(&self) -> Vec<u8> {
         self.ordered_bytes()[..usize::from(self.bytes)].to_vec()
     }
@@ -276,9 +291,16 @@ mod tests {
         assert_eq!(Poke::parse("poke:8010:63:1:cht:be").unwrap(), cht);
         assert_eq!(Poke::new_cht(0x8010, 0x63, 1, true).unwrap(), cht);
 
-        // Byte order is only ever a fifth field after `cht`.
+        // The same for a bus poke in big-endian memory.
+        let coins = Poke::new_bus(0x8000_1234, 300, 2).unwrap().big_endian();
+        assert_eq!(coins.code(), "poke:80001234:012C:2:bus:be");
+        assert_eq!(Poke::parse(&coins.code()).unwrap(), coins);
+        assert_eq!(coins.value_bytes(), [0x01, 0x2C]);
+        assert!(!Poke::new_bus(0x8000_1234, 3, 1).unwrap().big_endian().big_endian);
+
+        // Byte order is only ever a fifth field after `cht` or `bus`.
         assert!(Poke::parse("poke:8010:63:1:be").is_err());
-        assert!(Poke::parse("poke:8010:63:1:bus:be").is_err());
+        assert!(Poke::parse("poke:8010:63:1:bus:le").is_err());
         assert!(Poke::parse("poke:8010:63:1:cht:le").is_err());
         assert!(Poke::parse("poke:8010:63:1:cht:be:x").is_err());
         assert!(

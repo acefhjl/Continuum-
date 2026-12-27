@@ -2488,6 +2488,21 @@ impl EmulatorBridge {
         }
     }
 
+    /// Where a region's numbers are stored most significant byte first, the console address of its
+    /// first byte. `None` for little-endian memory. System RAM is told by the descriptor that
+    /// covers the same buffer.
+    fn big_endian_base(session: &Session, region: SearchRegion) -> Option<u32> {
+        let map = session.core.memory_map();
+        let desc = match region {
+            SearchRegion::Mapped { index, .. } => map.get(index),
+            SearchRegion::SystemRam => {
+                let ram = session.core.memory_region(crate::memory::MEMORY_SYSTEM_RAM)?;
+                map.iter().find(|d| d.host() == ram.as_ptr() as usize)
+            }
+        }?;
+        (desc.flags & crate::memory_maps::MEMDESC_BIGENDIAN != 0).then_some(desc.start as u32)
+    }
+
     /// The console address of offset 0 of a search region.
     fn search_base(region: SearchRegion) -> u32 {
         match region {
@@ -2513,7 +2528,9 @@ impl EmulatorBridge {
                     BridgeError::Memory(format!("memory region '{key}' could not be read"))
                 }
             })?;
-            RamSearch::start(ram, width, aligned).map_err(BridgeError::Memory)?
+            RamSearch::start(ram, width, aligned)
+                .map_err(BridgeError::Memory)?
+                .big_endian(Self::big_endian_base(session, region).is_some())
         };
         let count = search.count();
         session.search = Some(search);
@@ -2589,9 +2606,17 @@ impl EmulatorBridge {
             .as_ref()
             .filter(|s| s.search.is_some())
             .map_or(SearchRegion::SystemRam, |s| s.search_region);
-        let poke = match region {
-            SearchRegion::SystemRam => Poke::new(address, value, bytes),
-            SearchRegion::Mapped { .. } => Poke::new_bus(address, value, bytes),
+        let big_endian = self.session.as_ref().and_then(|s| Self::big_endian_base(s, region));
+        let poke = match (region, big_endian) {
+            // Only a bus poke can say its byte order, so system RAM's go by the console's address.
+            (SearchRegion::SystemRam, Some(base)) => {
+                Poke::new_bus(base.wrapping_add(address), value, bytes).map(Poke::big_endian)
+            }
+            (SearchRegion::Mapped { .. }, Some(_)) => {
+                Poke::new_bus(address, value, bytes).map(Poke::big_endian)
+            }
+            (SearchRegion::SystemRam, None) => Poke::new(address, value, bytes),
+            (SearchRegion::Mapped { .. }, None) => Poke::new_bus(address, value, bytes),
         };
         poke.map(|p| p.code()).map_err(BridgeError::Cheat)
     }
@@ -2728,9 +2753,20 @@ impl EmulatorBridge {
     /// is the game's) and a login (rcheevos refuses otherwise, and says so through an event).
     #[cfg(feature = "native-core")]
     pub fn achievements_load_game(&mut self, system: &str, path: &str) -> Result<(), BridgeError> {
-        if self.session.is_none() {
-            return Err(BridgeError::NoSession);
-        }
+        let session = self.session.as_ref().ok_or(BridgeError::NoSession)?;
+        // A compressed GameCube disc: rcheevos reads only plain images, so it gets one with just
+        // the parts it looks at. It has read them by the time `load_game` returns.
+        let laid_out = (session.core_id == "continuum_gc")
+            .then(|| session.core.memory_region(crate::memory::MEMORY_GAMECUBE_DISC_IDENTITY))
+            .flatten()
+            .and_then(|parts| match crate::achievements::gamecube::lay_out(parts) {
+                Ok(file) => Some(file),
+                Err(why) => {
+                    log::warn!("the disc's identity could not be laid out: {why}");
+                    None
+                }
+            });
+        let path = laid_out.as_ref().map_or(path, |file| file.path());
         let achievements = self.achievements_mut()?;
         if achievements.is_game_loaded() {
             achievements.unload_game();

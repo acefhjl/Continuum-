@@ -22,6 +22,7 @@
 
 pub mod console;
 pub mod disc;
+pub mod gamecube;
 pub mod memory_map;
 
 #[cfg(feature = "native-core")]

@@ -12,6 +12,10 @@ pub trait Disc: Send {
     /// Fills `buf` from `offset` in the plain image. Bytes past the end read as zero.
     fn read(&mut self, offset: u64, buf: &mut [u8]) -> std::io::Result<()>;
     fn size(&self) -> u64;
+    /// Whether the file is the plain image itself, readable by anything that knows discs.
+    fn is_plain(&self) -> bool {
+        false
+    }
 }
 
 /// A plain disc image file (.iso / .gcm).
@@ -40,6 +44,9 @@ impl Disc for PlainImage {
     }
     fn size(&self) -> u64 {
         self.size
+    }
+    fn is_plain(&self) -> bool {
+        true
     }
 }
 

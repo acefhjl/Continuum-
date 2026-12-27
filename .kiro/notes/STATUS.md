@@ -1,5 +1,9 @@
 # What is finished, and what is not
 
+**27 December 2026: the GameCube shares its memory. On master, in no install yet.**
+- Achievements and memory search work with GameCube games, compressed discs (CISO, RVZ) included. Tested
+  through the app's own calls with a small disc of our own. **Built, untested**: no real game, no phone.
+
 **27 December 2026: cArcade shares its working memory. On master, in no install yet.**
 - Achievements and memory search can read arcade games now. **Built, untested on a phone.**
   Details in `docs/ARCADE_CORE.md`, "Shared memory".
