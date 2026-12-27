@@ -78,7 +78,8 @@ fn main() {
             let full = |bit: u16| if held & bit != 0 { 255 } else { 0 };
             m.hw.si.pads[0].triggers = (full(continuum_gc::hw::pad::L), full(continuum_gc::hw::pad::R));
         }
-        m.run_field(m.cpu_hz / 60);
+        // A little more than a field (59.94 a second), so each call ends at a field, not short of one.
+        m.run_field(m.cpu_hz / 50);
         if shots.contains(&f) {
             if let Some((w, h, px)) = m.hw.vi_picture() {
                 let mut ppm = format!("P6 {w} {h} 255\n").into_bytes();

@@ -38,6 +38,9 @@ pub enum Kind {
     Card,
     /// Nintendo's own (dsp_zelda.rs).
     Zelda,
+    /// AESND as it was in 2012 (libogc 1.8.11): no unsigned samples, and pause, loop and
+    /// "once" one bit lower. Last, so save states keep their numbering.
+    AesndOld,
 }
 
 /// Frames in one AESND block (96 stereo frames at 48 kHz, 2 ms).
@@ -96,10 +99,11 @@ fn identify(code: &[u8], ector: u32) -> Kind {
     let has = |a: u16, b: u16| w.windows(2).any(|p| p[0] == a && p[1] == b);
     // AESND: "lri $acc0.m, #0xface" (its command mails start 0xFACE).
     if has(0x009E, 0xFACE) && has(0x009E, 0xCDD1) {
-        return Kind::Aesnd;
+        // The older one compares its "terminate" word directly: "cmpi $acc1.m, #0xdead".
+        return if has(0x0380, 0xDEAD) { Kind::AesndOld } else { Kind::Aesnd };
     }
     // ASND: "cmpi $acc1.m, #0x111" ... "#0x666" (its command words).
-    if has(0x0381, 0x0111) && has(0x0381, 0x0666) && has(0x0381, 0x0123) {
+    if has(0x0380, 0x0111) && has(0x0380, 0x0666) && has(0x0380, 0x0123) {
         return Kind::Asnd;
     }
     if ector == CARD_CRC {
@@ -228,8 +232,8 @@ impl Hw {
         }
         if mail >> 16 == 0xCDD1 {
             match mail & 0xFFFF {
-                // Task switch: the next task's transfers follow (ASND takes 8 mails, AESND 10).
-                0x0001 => self.dsp.hle.switch_left = if self.dsp.hle.kind == Kind::Aesnd { 10 } else { 8 },
+                // Task switch: the next task's transfers follow, ten mails.
+                0x0001 => self.dsp.hle.switch_left = 10,
                 // Back to the boot ROM.
                 0x0002 => {
                     self.dsp.ucode = None;
@@ -242,7 +246,7 @@ impl Hw {
         }
         match self.dsp.hle.kind {
             Kind::Asnd => self.asnd_mail(mail),
-            Kind::Aesnd => self.aesnd_mail(mail),
+            Kind::Aesnd | Kind::AesndOld => self.aesnd_mail(mail),
             _ => {}
         }
     }
@@ -449,9 +453,11 @@ impl Hw {
                 let out = self.dsp.hle.aesnd_out;
                 let bytes: Vec<u8> = self.dsp.hle.aesnd_buf.iter().flat_map(|s| s.to_be_bytes()).collect();
                 self.dma_write(out, &bytes);
-                self.dsp_mail_irq(0xDCD1_0002);
+                // "Request", not "done" (0xDCD10002): the library only starts the next block
+                // once its request callback has seen this. Anything else and it plays silence
+                // for ever.
+                self.dsp_mail_irq(0xDCD1_0004);
             }
-            0x0200 => self.dsp_mail_irq(0xDCD1_0002),
             _ => {}
         }
     }
@@ -491,7 +497,9 @@ impl Hw {
         let flags_h = rd16(&v, 40);
         let flags_l = rd16(&v, 42);
         let start = rd32(&v, 4);
-        if flags_l & 0x08 == 0 && flags_h & 0x4000 != 0 && start != 0 {
+        let old = self.dsp.hle.kind == Kind::AesndOld;
+        let paused = flags_l & if old { 0x04 } else { 0x08 } != 0;
+        if !paused && flags_h & 0x4000 != 0 && start != 0 {
             let end = rd32(&v, 8);
             let mut cur = rd32(&v, 12);
             let freq = ((rd16(&v, 22) as u32) << 16) | rd16(&v, 24) as u32;
@@ -501,7 +509,7 @@ impl Hw {
             let (vol_l, vol_r) = (rd16(&v, 32) as i16 as i32, rd16(&v, 34) as i16 as i32);
             let stereo = flags_l & 1 != 0;
             let wide = flags_l & 2 != 0;
-            let unsigned = flags_l & 4 != 0;
+            let unsigned = !old && flags_l & 4 != 0;
             let mut first = 0;
             let delay = rd32(&v, 36);
             if delay != 0 {
@@ -561,5 +569,98 @@ impl Hw {
         wr16(&mut v, 40, fh);
         self.dma_write(pb, &v);
         self.dsp_mail_irq(0xDCD1_0004);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The words that tell the two AESND versions apart, as each one's code has them.
+    fn aesnd_code(old: bool) -> Vec<u8> {
+        let dead: [u16; 2] = if old { [0x0380, 0xDEAD] } else { [0x009E, 0xDEAD] };
+        [0x009E, 0xCDD1, 0x009E, 0xFACE, dead[0], dead[1]].iter().flat_map(|w: &u16| w.to_be_bytes()).collect()
+    }
+
+    /// One block of a voice with these low flag bits, sent through the library's mails; the
+    /// block's bytes, and the DSP's answers.
+    fn play(old: bool, flags_l: u16) -> (Vec<u8>, Vec<u32>) {
+        const PB: u32 = 0x1000;
+        const OUT: u32 = 0x2000;
+        let mut hw = Hw::new(false);
+        hw.dsp_boot(&aesnd_code(old));
+        let mut answers = Vec::new();
+        let mut take = |hw: &mut Hw| {
+            answers.push(hw.dsp.dsp_mbox | 0x8000_0000);
+            hw.dsp.dsp_mbox_full = false;
+            hw.dsp_deliver();
+        };
+        take(&mut hw);
+        hw.aram[..0x200].fill(0x20);
+        let mut pb = [0u8; 64];
+        pb[0..4].copy_from_slice(&OUT.to_be_bytes());
+        pb[4..8].copy_from_slice(&0x10u32.to_be_bytes()); // start, end, current
+        pb[8..12].copy_from_slice(&0xF0u32.to_be_bytes());
+        pb[12..16].copy_from_slice(&0x10u32.to_be_bytes());
+        pb[22..24].copy_from_slice(&1u16.to_be_bytes()); // one sample a frame
+        pb[32..34].copy_from_slice(&255u16.to_be_bytes());
+        pb[34..36].copy_from_slice(&255u16.to_be_bytes());
+        pb[40..42].copy_from_slice(&0xC000u16.to_be_bytes()); // used, running
+        pb[42..44].copy_from_slice(&flags_l.to_be_bytes());
+        hw.dma_write(PB, &pb);
+        for mail in [0xFACE_0080, 0x8000_0000 | PB, 0xFACE_0010] {
+            hw.dsp_hle_mail(mail);
+        }
+        take(&mut hw);
+        hw.dsp_hle_mail(0xFACE_0100);
+        take(&mut hw);
+        (hw.dma_read(OUT, AESND_FRAMES * 4), answers)
+    }
+
+    /// Each finished voice and the finished block are "requests" (0xDCD10004): the library
+    /// mixes the next block only after its request callback has run for the last one.
+    #[test]
+    fn aesnd_asks_for_the_next_block() {
+        for old in [true, false] {
+            let (block, answers) = play(old, 3);
+            assert_eq!(answers, [0xDCD1_0000, 0xDCD1_0004, 0xDCD1_0004], "old {old}");
+            assert!(block[4..].iter().any(|b| *b != 0), "old {old}: the voice is in the block");
+        }
+    }
+
+    /// ASND is told apart by its command words as "cmpi $acc1.m" (0x0380) has them, plays a
+    /// 16-bit mono voice and answers every command with a request.
+    #[test]
+    fn asnd_is_recognised_and_plays() {
+        let code: Vec<u8> = [0x0380u16, 0x0111, 0x0295, 0x00AF, 0x0380, 0x0123, 0x0295, 0x00A2, 0x0380, 0x0666]
+            .iter().flat_map(|w| w.to_be_bytes()).collect();
+        let mut hw = Hw::new(false);
+        hw.dsp_boot(&code);
+        assert_eq!(hw.dsp.hle.kind, Kind::Asnd);
+        hw.dsp.outbox.clear();
+        hw.dsp.dsp_mbox_full = false;
+        hw.dma_write(0x4000, &[0x20; 0x2000]);
+        let mut v = [0u8; 64];
+        v[0..4].copy_from_slice(&0x2000u32.to_be_bytes()); // the block
+        v[8..12].copy_from_slice(&0x0002_0001u32.to_be_bytes()); // step 2, 16-bit mono
+        v[12..16].copy_from_slice(&0x4000u32.to_be_bytes());
+        v[16..20].copy_from_slice(&0x6000u32.to_be_bytes());
+        v[20..24].copy_from_slice(&48000u32.to_be_bytes());
+        v[32..36].copy_from_slice(&0x00FF_00FFu32.to_be_bytes());
+        hw.dma_write(0x1000, &v);
+        for mail in [0x8000_0123, 0x8000_1000, 0x8000_0111, 0x8000_0666] {
+            hw.dsp_hle_mail(mail);
+        }
+        assert_eq!(hw.dsp.dsp_mbox | 0x8000_0000, 0xDCD1_0004);
+        assert!(hw.dma_read(0x2000, 4096)[64..].iter().any(|b| *b != 0));
+    }
+
+    /// Bit 2 pauses a voice in the 2012 version and means unsigned samples in the newer one,
+    /// where bit 3 pauses (and in the old one loops).
+    #[test]
+    fn aesnd_versions_have_their_own_flags() {
+        let silent = |old, flags| play(old, flags).0.iter().all(|b| *b == 0);
+        assert!(silent(true, 3 | 4) && !silent(true, 3 | 8));
+        assert!(!silent(false, 3 | 4) && silent(false, 3 | 8));
     }
 }
