@@ -5,7 +5,7 @@
 //! rasteriser (draw.rs) in screen space, one job per primitive.
 
 use super::draw::{Job, Target};
-use super::efb::{PeState, EFB_HEIGHT, EFB_WIDTH};
+use super::efb::{PeState, AA_HEIGHT, EFB_HEIGHT, EFB_WIDTH};
 use super::tev::Pipeline;
 use super::vertex::OutVertex;
 use super::{Gx, Ram};
@@ -33,7 +33,19 @@ pub(super) struct Setup {
     pub vp: [f32; 6],
     pub cull: u32,
     pub need_lod: [bool; 8],
+    /// Stored pixels, each way, for one of the console's: everything here in pixels (the scissor,
+    /// the viewport, widths) is in stored ones.
+    pub scale: usize,
+    /// Anti-aliasing, when it is on: where each pixel's three samples are, in sixteenths of a
+    /// pixel, for the four pixels of each 2x2 square.
+    pub samples: Option<Samples>,
 }
+
+pub(super) type Samples = [[(i32, i32); 3]; 4];
+
+/// How far a line's or a point's far side reaches into the texture, by its register code: a
+/// fraction of the whole texture.
+const TEXTURE_REACH: [f32; 8] = [0.0, 1.0 / 16.0, 1.0 / 8.0, 1.0 / 4.0, 1.0 / 2.0, 1.0, 1.0, 1.0];
 
 impl Gx {
     pub(super) fn rasterize_primitive(&mut self, ram: &mut Ram, prim: u8, v: &[OutVertex]) {
@@ -84,6 +96,12 @@ impl Gx {
         if tris.is_empty() {
             return;
         }
+        // With anti-aliasing a row's pixels have samples in rows another helper draws, so what was
+        // queued without it is drawn first, and the other way round.
+        if s.samples.is_some() != self.samples_queued {
+            self.sync();
+            self.samples_queued = s.samples.is_some();
+        }
         // The graphics chip draws them, when it is drawing; if it fails, the CPU takes over from
         // this primitive on.
         if let Some(g) = self.gpu.get() {
@@ -93,8 +111,8 @@ impl Gx {
             }
         }
         let target = Target::new(&mut self.efb_color, &mut self.efb_depth);
-        let n = self.draw.submit(Job { setup: Arc::new(s), tris, target });
-        self.stats.pixels += n;
+        let seen = self.draw.submit(Job { setup: Arc::new(s), tris, target });
+        self.add_seen(&seen);
     }
 
     fn setup(&mut self, ram: &Ram) -> Setup {
@@ -109,7 +127,16 @@ impl Gx {
         let top = (tl & 0x7FF) as i32 - offy;
         let right = ((br >> 12) & 0x7FF) as i32 - offx + 1;
         let bottom = (br & 0x7FF) as i32 - offy + 1;
-        let sc = (left.max(0), top.max(0), right.min(EFB_WIDTH as i32), bottom.min(EFB_HEIGHT as i32));
+        let scale = self.efb_color.scale();
+        let samples = self.antialiased().then(|| {
+            // Twelfths of a pixel in the registers.
+            let at = |v: u32| ((v & 15) * 16 + 6) as i32 / 12;
+            std::array::from_fn(|p| std::array::from_fn(|k| (at(self.bp[1 + p] >> (8 * k)), at(self.bp[1 + p] >> (8 * k + 4)))))
+        });
+        let rows = if samples.is_some() { AA_HEIGHT } else { EFB_HEIGHT };
+        let by = scale as i32;
+        let sc = (left.max(0) * by, top.max(0) * by, right.min(EFB_WIDTH as i32) * by, bottom.min(rows as i32) * by);
+        let f = scale as f32;
         let vp = [0x101A, 0x101B, 0x101C, 0x101D, 0x101E, 0x101F].map(|r| f32::from_bits(self.xfreg(r)));
         let num_tex = (gen & 15) as usize;
         let mut need_lod = [false; 8];
@@ -129,8 +156,10 @@ impl Gx {
             num_chans: ((gen >> 4) & 7).min(2) as usize,
             num_tex: num_tex.min(8),
             sc,
-            off: (offx as f32, offy as f32),
-            vp,
+            off: (offx as f32 * f, offy as f32 * f),
+            vp: [vp[0] * f, vp[1] * f, vp[2], vp[3] * f, vp[4] * f, vp[5]],
+            scale,
+            samples,
             cull: (gen >> 14) & 3,
             need_lod,
             pipe,
@@ -194,14 +223,28 @@ impl Gx {
             return;
         }
         let (pa, pb) = (self.to_screen(s, a), self.to_screen(s, b));
-        let width = ((self.bp[0x22] & 0xFF) as f32 / 6.0).max(1.0 / 6.0);
+        let reg = self.bp[0x22];
+        let width = ((reg & 0xFF) as f32 / 6.0).max(1.0 / 6.0) * s.scale as f32;
         let (dx, dy) = (pb.x - pa.x, pb.y - pa.y);
         // The width goes along the minor axis.
-        let (ox, oy) = if dx.abs() >= dy.abs() { (0.0, width / 2.0) } else { (width / 2.0, 0.0) };
+        let (ox, oy) = if dx.abs() >= dy.abs() { (0.0, width / 2.0 * field_height(reg)) } else { (width / 2.0, 0.0) };
         let shift = |p: &Screen, sx: f32, sy: f32| Screen { x: p.x + sx, y: p.y + sy, ..*p };
-        let q = [shift(&pa, -ox, -oy), shift(&pb, -ox, -oy), shift(&pb, ox, oy), shift(&pa, ox, oy)];
+        let mut q = [shift(&pa, -ox, -oy), shift(&pb, -ox, -oy), shift(&pb, ox, oy), shift(&pa, ox, oy)];
+        // The far side's texture coordinate (s) reaches further into the texture.
+        let reach = TEXTURE_REACH[((reg >> 16) & 7) as usize];
+        for t in self.reaching(s, reach, 18) {
+            for v in &mut q[2..] {
+                reach_into(v, t, 0, reach);
+            }
+        }
         out.push([q[0], q[1], q[2]]);
         out.push([q[0], q[2], q[3]]);
+    }
+
+    /// The texture coordinates that reach further on the far side of lines (`bit` 18 of each
+    /// coordinate's size register) or points (19).
+    fn reaching(&self, s: &Setup, reach: f32, bit: u32) -> Vec<usize> {
+        (0..s.num_tex).filter(|t| reach > 0.0 && self.bp[0x30 + 2 * t] & (1 << bit) != 0).collect()
     }
 
     fn point(&mut self, s: &Setup, a: &OutVertex, out: &mut Vec<[Screen; 3]>) {
@@ -209,11 +252,37 @@ impl Gx {
             return;
         }
         let p = self.to_screen(s, a);
-        let h = (((self.bp[0x22] >> 8) & 0xFF) as f32 / 6.0).max(1.0 / 6.0) / 2.0;
+        let reg = self.bp[0x22];
+        let h = (((reg >> 8) & 0xFF) as f32 / 6.0).max(1.0 / 6.0) / 2.0 * s.scale as f32;
+        let v = h * field_height(reg);
         let shift = |sx: f32, sy: f32| Screen { x: p.x + sx, y: p.y + sy, ..p };
-        let q = [shift(-h, -h), shift(h, -h), shift(h, h), shift(-h, h)];
+        let mut q = [shift(-h, -v), shift(h, -v), shift(h, v), shift(-h, v)];
+        // The right side reaches further along s and the bottom along t: a point shows a picture.
+        let reach = TEXTURE_REACH[((reg >> 19) & 7) as usize];
+        for t in self.reaching(s, reach, 19) {
+            reach_into(&mut q[1], t, 0, reach);
+            reach_into(&mut q[2], t, 0, reach);
+            reach_into(&mut q[2], t, 1, reach);
+            reach_into(&mut q[3], t, 1, reach);
+        }
         out.push([q[0], q[1], q[2]]);
         out.push([q[0], q[2], q[3]]);
+    }
+}
+
+/// Moves vertex `v`'s texture coordinate `t` along s (0) or t (1) by `reach` of the texture.
+fn reach_into(v: &mut Screen, t: usize, axis: usize, reach: f32) {
+    let k = 8 + 3 * t;
+    v.attr[k + axis] += reach * v.attr[k + 2];
+}
+
+/// Half when a program draws one field at a time and says its pixels are twice as tall as they
+/// are wide (so that lines and points keep their shape), from the line and point register.
+fn field_height(reg: u32) -> f32 {
+    if reg & (1 << 22) != 0 {
+        0.5
+    } else {
+        1.0
     }
 }
 

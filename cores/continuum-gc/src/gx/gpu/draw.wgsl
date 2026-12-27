@@ -7,8 +7,9 @@
 // logic operations Metal does not have, 24-bit depth Apple GPUs do not have, early depth with the
 // alpha test after it, three EFB pixel formats). Here every pixel is owned by exactly one thread,
 // which applies the primitives to it in the order the program sent them, exactly as the CPU
-// drawer's helper threads do; the EFB is the same 640x528 colour and depth words the CPU code
-// reads for copies, clears and peeks.
+// drawer's helper threads do; the EFB is the same colour and depth words the CPU code reads for
+// copies, clears and peeks (640x528 pixels of the console's, or that many times as wide and as
+// tall when the player wants a sharper picture; three planes of samples with anti-aliasing).
 //
 // Two kernels per chunk of triangles (gpu/mod.rs `flush`):
 //   setup:  one thread per triangle: fixed-point vertices, winding, bounding box, edges and the
@@ -19,9 +20,6 @@
 // Integers are exact. Floating point follows the CPU code's formulas; values are worked out per
 // pixel rather than stepped along the row, so a colour or depth can differ by one in the last
 // place (gpu/mod.rs tests measure it).
-
-const EFB_W: i32 = 640;
-const EFB_PIXELS: u32 = 337920u; // 640 * 528; the depth words follow the colour words
 
 // A triangle as the CPU hands it over: [state, 0, then 3 vertices of VERT_WORDS].
 const TRI_WORDS: u32 = 112u;
@@ -56,6 +54,16 @@ const S_STAGES: u32 = 66u;
 const STAGE_WORDS: u32 = 5u;
 const S_MAPS: u32 = 146u;
 const MAP_WORDS: u32 = 27u;
+const S_MORE: u32 = 362u;     // M_ bits
+const S_SAMPLES: u32 = 363u;  // per pixel of a 2x2 square: three samples' x | y << 5, 10 bits each
+const S_FOG_CENTER: u32 = 367u;
+const S_FOG_FURTHER: u32 = 368u; // 10 of them
+
+const M_SAMPLES: u32 = 1u;    // anti-aliasing: three samples a pixel
+const M_Z16: u32 = 2u;        // 16-bit depth, its kind in bits 2-3
+const M_DITHER: u32 = 16u;
+const M_FULL_COLOR: u32 = 32u;
+const M_FOG_RANGE: u32 = 64u;
 
 // PE word bits.
 const PE_Z_ENABLE: u32 = 1u;
@@ -73,6 +81,10 @@ struct Params {
     count: u32,    // triangles in the chunk
     tile_x0: u32,  // the tiles the raster kernel covers (its workgroup 0 is this tile)
     tile_y0: u32,
+    width: i32,    // EFB pixels in a row
+    depth_at: u32, // where the depth words start in `efb`
+    plane: u32,    // words from one plane of samples to the next
+    pixel: f32,    // the size of one EFB pixel in the console's pixels
 }
 
 var<immediate> pc: Params;
@@ -206,11 +218,15 @@ fn triangle_setup(i: u32) -> vec4<i32> {
     let maxy = max(y[0], max(y[1], y[2]));
     let sc0 = states[st + S_SC0];
     let sc1 = states[st + S_SC1];
-    // Pixels whose centres (16 * px + 8) are inside the box, and inside the scissor.
-    let px0 = max(ceil16(minx - 8), lo16(sc0));
-    let px1 = min((maxx - 8) >> 4u, lo16(sc1) - 1);
-    let py0 = max(ceil16(miny - 8), hi16(sc0));
-    let py1 = min((maxy - 8) >> 4u, hi16(sc1) - 1);
+    // Pixels whose centres (16 * px + 8) are inside the box, and inside the scissor. With
+    // anti-aliasing, pixels any part of which is (a sample can be a little past its pixel's edge).
+    let aa = (states[st + S_MORE] & M_SAMPLES) != 0u;
+    let low = select(8, 20, aa);
+    let high = select(8, 0, aa);
+    let px0 = max(ceil16(minx - low), lo16(sc0));
+    let px1 = min((maxx - high) >> 4u, lo16(sc1) - 1);
+    let py0 = max(ceil16(miny - low), hi16(sc0));
+    let py1 = min((maxy - high) >> 4u, hi16(sc1) - 1);
     if (px0 > px1 || py0 > py1) {
         boxes[t] = EMPTY;
         return EMPTY;
@@ -263,18 +279,29 @@ var<workgroup> flags: array<u32, 64>;
 var<workgroup> picked: array<u32, 64>;
 var<workgroup> picked_count: u32;
 var<workgroup> skip_block: u32;
-var<workgroup> tile_drawn: atomic<u32>;
+// What the tile's threads drew: pixels, then the pixel counts and the box (`count`, `seen`).
+var<workgroup> tile_counts: array<atomic<u32>, 6>;
+var<workgroup> tile_box: array<atomic<i32>, 4>;
+
+// This thread's counts: pixels drawn, into and out of the early depth test, into and out of the
+// late one, into blending; and the box around the pixels blended.
+var<private> count: array<u32, 6>;
+var<private> seen: vec4<i32> = vec4<i32>(32767, 32767, -1, -1);
 
 @compute @workgroup_size(64)
 fn raster(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     if (li == 0u) {
-        atomicStore(&tile_drawn, 0u);
+        for (var k = 0u; k < 6u; k++) {
+            atomicStore(&tile_counts[k], 0u);
+        }
+        for (var k = 0u; k < 4u; k++) {
+            atomicStore(&tile_box[k], select(-1, 32767, k < 2u));
+        }
     }
     let tx = i32((pc.tile_x0 + wg.x) * 16u);
     let ty = i32((pc.tile_y0 + wg.y) * 16u);
     let lx = i32(li & 15u);
     let ly = i32(li >> 4u);
-    var drawn = 0u;
     for (var base = 0u; base < pc.count; base += 64u) {
         // A block of 64 triangles none of which touches this tile is skipped whole.
         if (li == 0u) {
@@ -307,47 +334,66 @@ fn raster(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index)
         }
         let n = workgroupUniformLoad(&picked_count);
         for (var k = 0u; k < n; k++) {
-            drawn += triangle(picked[k], tx + lx, ty + ly);
+            triangle(picked[k], tx + lx, ty + ly);
         }
         workgroupBarrier();
     }
-    // The tile's pixel count, then one addition to the total per tile (not per thread: 64
-    // threads a tile adding to one word would queue up behind each other).
-    if (drawn != 0u) {
-        atomicAdd(&tile_drawn, drawn);
+    // The tile's counts, then one addition to the total per tile (not per thread: 64 threads a
+    // tile adding to one word would queue up behind each other).
+    for (var k = 0u; k < 6u; k++) {
+        if (count[k] != 0u) {
+            atomicAdd(&tile_counts[k], count[k]);
+        }
+    }
+    if (seen.z >= 0) {
+        atomicMin(&tile_box[0], seen.x);
+        atomicMin(&tile_box[1], seen.y);
+        atomicMax(&tile_box[2], seen.z);
+        atomicMax(&tile_box[3], seen.w);
     }
     workgroupBarrier();
     if (li == 0u) {
-        let n = atomicLoad(&tile_drawn);
-        if (n != 0u) {
-            atomicAdd(&counters[0], n);
+        for (var k = 0u; k < 6u; k++) {
+            let n = atomicLoad(&tile_counts[k]);
+            if (n != 0u) {
+                atomicAdd(&counters[k], n);
+            }
+        }
+        // The box: least left and top, most right and bottom, each plus one (0: nothing yet).
+        let right = atomicLoad(&tile_box[2]);
+        if (right >= 0) {
+            atomicMax(&counters[8], u32(32767 - atomicLoad(&tile_box[0])));
+            atomicMax(&counters[9], u32(32767 - atomicLoad(&tile_box[1])));
+            atomicMax(&counters[10], u32(right + 1));
+            atomicMax(&counters[11], u32(atomicLoad(&tile_box[3]) + 1));
         }
     }
 }
 
 // This thread's four pixels of the tile (one column, every fourth row) for one triangle.
-fn triangle(t: u32, px: i32, py0: i32) -> u32 {
+fn triangle(t: u32, px: i32, py0: i32) {
     let b = boxes[t];
     if (px < b.x || px > b.z) {
-        return 0u;
+        return;
     }
     let sb = t * SETUP_WORDS;
-    var drawn = 0u;
+    let st = setups[sb + U_STATE];
+    let aa = (states[st + S_MORE] & M_SAMPLES) != 0u;
     for (var r = 0; r < 16; r += 4) {
         let py = py0 + r;
         if (py < b.y || py > b.w) {
             continue;
         }
-        if (inside(sb, px, py) && pixel(sb, px, py)) {
-            drawn += 1u;
+        if (aa) {
+            pixel_samples(sb, st, px, py);
+        } else if (inside(sb, px * 16 + 8, py * 16 + 8)) {
+            pixel(sb, st, px, py);
         }
     }
-    return drawn;
 }
 
-fn inside(sb: u32, px: i32, py: i32) -> bool {
-    let cx = px * 16 + 8;
-    let cy = py * 16 + 8;
+// Whether a place (in sixteenths of a pixel) is inside the triangle.
+fn inside(sb: u32, cx: i32, cy: i32) -> bool {
     for (var e = 0u; e < 3u; e++) {
         let o = sb + 5u * e;
         let dx = si(setups[o]);
@@ -364,20 +410,119 @@ fn plane(o: u32, fx: f32, fy: f32) -> f32 {
     return fl(setups[o]) + fl(setups[o + 1u]) * fx + fl(setups[o + 2u]) * fy;
 }
 
+fn depth24(z: f32) -> u32 {
+    return u32(clamp(z, 0.0, 16777215.0));
+}
+
+fn blended(px: i32, py: i32) {
+    count[5] += 1u;
+    seen = vec4<i32>(min(seen.xy, vec2<i32>(px, py)), max(seen.zw, vec2<i32>(px, py)));
+}
+
 // One pixel through the rest of `raster_triangle`: depth, attributes, the combiner, the depth
-// test and blending. True when it counts as drawn (the CPU drawer's pixel count).
-fn pixel(sb: u32, px: i32, py: i32) -> bool {
-    let st = setups[sb + U_STATE];
+// test and blending.
+fn pixel(sb: u32, st: u32, px: i32, py: i32) {
     let fx = (f32(px) + 0.5) - fl(setups[sb + U_X0]);
     let fy = (f32(py) + 0.5) - fl(setups[sb + U_Y0]);
-    let idx = u32(py * EFB_W + px);
-    let z = plane(sb + U_Z, fx, fy);
-    let zi = u32(clamp(z, 0.0, 16777215.0));
+    let idx = u32(py * pc.width + px);
+    let zi = depth24(plane(sb + U_Z, fx, fy));
     let pe = states[st + S_PE];
+    let more = states[st + S_MORE];
     let early = (pe & PE_Z_EARLY) != 0u;
-    if (early && (pe & PE_Z_ENABLE) != 0u && !depth_test(pe, idx, zi)) {
-        return false;
+    if (early && (pe & PE_Z_ENABLE) != 0u) {
+        count[1] += 1u;
+        if (!depth_test(pe, more, idx, zi)) {
+            return;
+        }
+        count[2] += 1u;
     }
+    let shaded = shade_pixel(sb, st, px, fx, fy, zi);
+    if (shaded.alive == 0u) {
+        return;
+    }
+    count[0] += 1u;
+    if (!early) {
+        count[3] += 1u;
+        if (!depth_test(pe, more, idx, shaded.z)) {
+            return;
+        }
+        count[4] += 1u;
+    }
+    blended(px, py);
+    efb[idx] = blend(pe, more, states[st + S_ALPHA] & 255u, efb[idx], shaded.color, px, py);
+}
+
+// The same with anti-aliasing: three samples a pixel, each with its own depth and its own say in
+// whether the triangle covers it; the colour is worked out once.
+fn pixel_samples(sb: u32, st: u32, px: i32, py: i32) {
+    let places = states[st + S_SAMPLES + u32((py & 1) * 2 + (px & 1))];
+    var covered = 0u;
+    for (var k = 0u; k < 3u; k++) {
+        let sx = i32((places >> (10u * k)) & 31u);
+        let sy = i32((places >> (10u * k + 5u)) & 31u);
+        if (inside(sb, px * 16 + sx, py * 16 + sy)) {
+            covered |= 1u << k;
+        }
+    }
+    if (covered == 0u) {
+        return;
+    }
+    let fx = (f32(px) + 0.5) - fl(setups[sb + U_X0]);
+    let fy = (f32(py) + 0.5) - fl(setups[sb + U_Y0]);
+    let idx = u32(py * pc.width + px);
+    let z = plane(sb + U_Z, fx, fy);
+    let pe = states[st + S_PE];
+    let more = states[st + S_MORE];
+    var depths: array<u32, 3>;
+    for (var k = 0u; k < 3u; k++) {
+        let sx = f32(i32((places >> (10u * k)) & 31u) - 8) / 16.0;
+        let sy = f32(i32((places >> (10u * k + 5u)) & 31u) - 8) / 16.0;
+        depths[k] = depth24(z + fl(setups[sb + U_Z + 1u]) * sx + fl(setups[sb + U_Z + 2u]) * sy);
+    }
+    let early = (pe & PE_Z_EARLY) != 0u;
+    if (early && (pe & PE_Z_ENABLE) != 0u) {
+        count[1] += 1u;
+        for (var k = 0u; k < 3u; k++) {
+            if ((covered & (1u << k)) != 0u && !depth_test(pe, more, idx + k * pc.plane, depths[k])) {
+                covered &= ~(1u << k);
+            }
+        }
+        if (covered == 0u) {
+            return;
+        }
+        count[2] += 1u;
+    }
+    let shaded = shade_pixel(sb, st, px, fx, fy, depth24(z));
+    if (shaded.alive == 0u) {
+        return;
+    }
+    count[0] += 1u;
+    if (!early) {
+        count[3] += 1u;
+        // A depth from a texture is the same for all three.
+        let from_texture = ((states[st + S_MISC] >> 4u) & 3u) != 0u;
+        for (var k = 0u; k < 3u; k++) {
+            if ((covered & (1u << k)) != 0u && !depth_test(pe, more, idx + k * pc.plane, select(depths[k], shaded.z, from_texture))) {
+                covered &= ~(1u << k);
+            }
+        }
+        if (covered == 0u) {
+            return;
+        }
+        count[4] += 1u;
+    }
+    blended(px, py);
+    for (var k = 0u; k < 3u; k++) {
+        if ((covered & (1u << k)) != 0u) {
+            let at = idx + k * pc.plane;
+            efb[at] = blend(pe, more, states[st + S_ALPHA] & 255u, efb[at], shaded.color, px, py);
+        }
+    }
+}
+
+// The combiner for one pixel: its colours and texture coordinates off the triangle's planes, then
+// `shade`.
+fn shade_pixel(sb: u32, st: u32, px: i32, fx: f32, fy: f32, zi: u32) -> Shaded {
     let iw = plane(sb + U_W, fx, fy);
     var w = 0.0;
     if (iw != 0.0) {
@@ -427,15 +572,34 @@ fn pixel(sb: u32, px: i32, py: i32) -> bool {
             }
         }
     }
-    let shaded = shade(st, zi, color, tex, lods);
-    if (shaded.alive == 0u) {
-        return false;
+    // Fog range (tev.rs `FogRange::at`).
+    var further = 1.0;
+    if ((states[st + S_MORE] & M_FOG_RANGE) != 0u) {
+        let d = abs((f32(px) + 0.5) * pc.pixel - fl(states[st + S_FOG_CENTER])) / 32.0;
+        let k = min(u32(d), 9u);
+        var before = 1.0;
+        if (k > 0u) {
+            before = fl(states[st + S_FOG_FURTHER + k - 1u]);
+        }
+        further = before + (fl(states[st + S_FOG_FURTHER + k]) - before) * min(d - f32(k), 1.0);
     }
-    if (!early && !depth_test(pe, idx, shaded.z)) {
-        return true;
+    return shade(st, zi, color, tex, lods, further);
+}
+
+// efb.rs `round_z`: a 24-bit depth as 16 stored bits keep it.
+fn round_z(z: u32, more: u32) -> u32 {
+    var most = 0u;
+    var keep = 16u;
+    switch (more >> 2u) & 3u {
+        case 1u: { most = 3u; keep = 14u; }
+        case 2u: { most = 7u; keep = 13u; }
+        case 3u: { most = 12u; keep = 12u; }
+        default: {}
     }
-    efb[idx] = blend(pe, states[st + S_ALPHA] & 255u, efb[idx], shaded.color);
-    return true;
+    let ones = min(countLeadingZeros(~(z << 8u)), most);
+    let used = select(ones, ones + 1u, ones < most);
+    // The leading ones, their zero, and `keep` bits after it.
+    return z & (16777215u & ~(16777215u >> (used + keep)));
 }
 
 fn z_pass(func: u32, z: u32, old: u32) -> bool {
@@ -451,15 +615,19 @@ fn z_pass(func: u32, z: u32, old: u32) -> bool {
     }
 }
 
-fn depth_test(pe: u32, idx: u32, z: u32) -> bool {
+fn depth_test(pe: u32, more: u32, idx: u32, z0: u32) -> bool {
     if ((pe & PE_Z_ENABLE) == 0u) {
         return true;
     }
-    if (!z_pass((pe >> 1u) & 7u, z, efb[EFB_PIXELS + idx])) {
+    var z = z0;
+    if ((more & M_Z16) != 0u) {
+        z = round_z(z, more);
+    }
+    if (!z_pass((pe >> 1u) & 7u, z, efb[pc.depth_at + idx])) {
         return false;
     }
     if ((pe & PE_Z_UPDATE) != 0u) {
-        efb[EFB_PIXELS + idx] = z;
+        efb[pc.depth_at + idx] = z;
     }
     return true;
 }
@@ -547,7 +715,7 @@ fn present(st: u32, m: u32) -> bool {
 }
 
 // Runs the TEV, the alpha test, the z texture and fog for one pixel (tev.rs `shade`).
-fn shade(st: u32, zin: u32, color: array<vec4<i32>, 2>, tex: array<vec2<f32>, 8>, lods: array<f32, 8>) -> Shaded {
+fn shade(st: u32, zin: u32, color: array<vec4<i32>, 2>, tex: array<vec2<f32>, 8>, lods: array<f32, 8>, further: f32) -> Shaded {
     var res: Shaded;
     let head = states[st + S_HEAD];
     var rows: array<vec4<i32>, 10>;
@@ -812,7 +980,7 @@ fn shade(st: u32, zin: u32, color: array<vec4<i32>, 2>, tex: array<vec2<f32>, 8>
                 ze = fog_a / d;
             }
         }
-        let fv = clamp(ze - fl(states[st + S_FOG_C]), 0.0, 1.0);
+        let fv = clamp(ze * further - fl(states[st + S_FOG_C]), 0.0, 1.0);
         var f = fv;
         if (fog_type == 4u) {
             f = 1.0 - exp2(-8.0 * fv);
@@ -869,7 +1037,8 @@ fn level_sample(mb: u32, level: u32, flags_w: u32, u0: f32, v0: f32, linear: boo
     let wh = states[mb + 6u + 2u * level];
     let w = wh & 65535u;
     let h = wh >> 16u;
-    let inv = 1.0 / f32(1u << level);
+    // More than one stored texel for each of the texture's: a copy of a sharper picture.
+    let inv = f32((flags_w >> 16u) & 7u) / f32(1u << level);
     let u = u0 * inv;
     let v = v0 * inv;
     let ws = flags_w & 3u;
@@ -895,7 +1064,7 @@ fn level_sample(mb: u32, level: u32, flags_w: u32, u0: f32, v0: f32, linear: boo
 }
 
 // texture.rs `sample_decoded`. Map words: 1 flags (wrap s, wrap t << 2, mag linear << 4, min
-// linear << 5, mip << 6, levels << 8, present << 15), 2 lod bias, 3 min lod, 4 max lod, then per
+// linear << 5, mip << 6, levels << 8, present << 15, stored texels per texel << 16), 2 lod bias, 3 min lod, 4 max lod, then per
 // level its first texel in the heap and width | height << 16.
 fn sample(st: u32, m: u32, u: f32, v: f32, lod_in: f32) -> vec4<u32> {
     let mb = st + S_MAPS + m * MAP_WORDS;
@@ -1003,8 +1172,23 @@ fn logic_op(op: u32, s: u32, d: u32) -> u32 {
     }
 }
 
+// efb.rs `quantize_dots`: rounded with the console's 2x2 dot pattern.
+fn quantize_dots(c: vec4<i32>, format: u32, px: i32, py: i32) -> vec4<i32> {
+    var d = (px & 1) * 2;
+    if ((py & 1) != 0) {
+        d = 3 - d;
+    }
+    if (format == 1u) {
+        return quantize(vec4<i32>(c.xyz - (c.xyz >> vec3<u32>(6u)) + d, c.w), format);
+    }
+    let r = c.x - (c.x >> 5u) + 2 * d;
+    let g = c.y - (c.y >> 6u) + d;
+    let b = c.z - (c.z >> 5u) + 2 * d;
+    return quantize(vec4<i32>(r, g, b, c.w), format);
+}
+
 // efb.rs `blend`: the new stored value of an EFB pixel.
-fn blend(pe: u32, dst_alpha: u32, dst_px: u32, src: vec4<i32>) -> u32 {
+fn blend(pe: u32, more: u32, dst_alpha: u32, dst_px: u32, src: vec4<i32>, px: i32, py: i32) -> u32 {
     let dst = unpack(dst_px);
     let format = (pe >> 22u) & 7u;
     let has_alpha = format == 1u;
@@ -1034,7 +1218,15 @@ fn blend(pe: u32, dst_alpha: u32, dst_px: u32, src: vec4<i32>) -> u32 {
     if (dst_alpha_on) {
         out.w = i32(dst_alpha);
     }
-    let q = quantize(out, format);
+    var q: vec4<i32>;
+    if ((more & M_DITHER) != 0u) {
+        q = quantize_dots(out, format, px, py);
+    } else {
+        q = quantize(out, format);
+    }
+    if ((more & M_FULL_COLOR) != 0u) {
+        q = vec4<i32>(out.xyz, q.w);
+    }
     var result = dst;
     if ((pe & PE_COLOR_UPDATE) != 0u) {
         result = vec4<i32>(q.xyz, result.w);

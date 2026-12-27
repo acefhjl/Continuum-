@@ -22,11 +22,14 @@ mod draw;
 mod efb;
 pub mod gpu;
 mod raster;
+pub mod sharp;
 mod tev;
 mod texture;
 mod vertex;
+#[cfg(test)]
+mod tests;
 
-pub use efb::{EfbMem, EFB_HEIGHT, EFB_WIDTH};
+pub use efb::{squeeze_z, unsqueeze_z, EfbMem, EFB_HEIGHT, EFB_WIDTH, MAX_SCALE};
 
 /// Physical memory as the graphics engine's DMA sees it.
 pub struct Ram<'a> {
@@ -155,6 +158,66 @@ const PE_FINISH_EN: u16 = 1 << 1;
 const PE_TOKEN_INT: u16 = 1 << 2;
 const PE_FINISH_INT: u16 = 1 << 3;
 
+/// How the player wants pictures drawn (the core's settings; never in a save state). As it starts,
+/// everything is as the console did it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Look {
+    /// Draw with the console's anti-aliasing when a game asks for it.
+    pub antialias: bool,
+    /// Let games soften the picture as it goes to the TV (the copy filter).
+    pub deflicker: bool,
+    /// Keep every colour whole, where the console kept 5 or 6 bits of each and mixed the rest
+    /// with a dot pattern.
+    pub full_color: bool,
+    /// How much of its width a 3D scene is squeezed to (3/4 shows a 4:3 game's world in 16:9),
+    /// and the same for flat drawing (menus, text).
+    pub squeeze_3d: f32,
+    pub squeeze_2d: f32,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Look { antialias: true, deflicker: true, full_color: false, squeeze_3d: 1.0, squeeze_2d: 1.0 }
+    }
+}
+
+/// What drawing counts for the program: the box around the pixels drawn (left, top, right,
+/// bottom; the console works on 2x2 squares, `Gx::add_seen` widens it to them), and how many
+/// pixels got to and through each stage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Seen {
+    pub pixels: u64,
+    /// Into and out of the early depth test, into and out of the late one, into blending.
+    pub stages: [u64; 5],
+    pub bbox: [i32; 4],
+}
+
+impl Default for Seen {
+    fn default() -> Self {
+        Seen { pixels: 0, stages: [0; 5], bbox: [i32::MAX, i32::MAX, i32::MIN, i32::MIN] }
+    }
+}
+
+impl Seen {
+    /// A pixel at (x, y) got as far as blending.
+    #[inline(always)]
+    fn blended(&mut self, x: i32, y: i32) {
+        self.stages[4] += 1;
+        self.bbox = [self.bbox[0].min(x), self.bbox[1].min(y), self.bbox[2].max(x), self.bbox[3].max(y)];
+    }
+
+    pub fn add(&mut self, o: &Seen) {
+        self.pixels += o.pixels;
+        for k in 0..5 {
+            self.stages[k] += o.stages[k];
+        }
+        for k in 0..2 {
+            self.bbox[k] = self.bbox[k].min(o.bbox[k]);
+            self.bbox[k + 2] = self.bbox[k + 2].max(o.bbox[k + 2]);
+        }
+    }
+}
+
 /// Counters for development read-outs (not part of save states).
 #[derive(Default, Clone, Debug)]
 pub struct Stats {
@@ -226,6 +289,18 @@ pub struct Gx {
     pub tmem: Vec<u8>,
     pub efb_color: EfbMem,
     pub efb_depth: EfbMem,
+    /// The player's choices.
+    #[serde(skip)]
+    pub look: Look,
+    /// Copies kept at a sharper size than main memory's.
+    #[serde(skip)]
+    pub sharp: sharp::Sharp,
+    /// Pixels counted for the program since it last cleared the counters (`Seen::stages`).
+    #[serde(skip)]
+    counted: [u64; 5],
+    /// Whether the last primitive drawn had anti-aliasing.
+    #[serde(skip)]
+    samples_queued: bool,
 
     /// FIFO bytes read but not yet a whole command.
     queue: Vec<u8>,
@@ -299,8 +374,12 @@ impl Gx {
             tev_konst: [[0; 4]; 4],
             pe_regs: [0; 16],
             tmem: vec![0; 1 << 20],
-            efb_color: EfbMem::owned(vec![0; efb::EFB_WIDTH * efb::EFB_HEIGHT]),
-            efb_depth: EfbMem::owned(vec![0x00FF_FFFF; efb::EFB_WIDTH * efb::EFB_HEIGHT]),
+            efb_color: EfbMem::filled(0, 1),
+            efb_depth: EfbMem::filled(0x00FF_FFFF, 1),
+            look: Look::default(),
+            sharp: sharp::Sharp::default(),
+            counted: [0; 5],
+            samples_queued: false,
             queue: Vec::new(),
             tex_cache: Default::default(),
             tex_epoch: 0,
@@ -334,21 +413,60 @@ impl Gx {
     /// Waits for everything queued to be drawn into the EFB.
     pub fn sync(&mut self) {
         let t = std::time::Instant::now();
-        let n = self.draw.wait();
-        self.stats.pixels += n;
+        let seen = self.draw.wait();
+        self.add_seen(&seen);
         if let Some(g) = self.gpu.get() {
             match g.wait() {
-                Ok(n) => self.stats.pixels += n,
+                Ok(seen) => self.add_seen(&seen),
                 Err(e) => self.gpu_failed(&e),
             }
         }
         self.stats.wait_time += t.elapsed();
     }
 
-    /// `sync` for a shared borrow (save states); the pixel count is added at the next `sync`.
+    /// Counts drawn pixels, for the program (its bounding box and pixel counters) and the read-out.
+    fn add_seen(&mut self, s: &Seen) {
+        self.stats.pixels += s.pixels;
+        for (c, n) in self.counted.iter_mut().zip(s.stages) {
+            *c += n;
+        }
+        if s.bbox[0] <= s.bbox[2] {
+            let scale = self.efb_color.scale() as i32;
+            // The console draws in squares of 2x2 pixels, and its box is made of whole ones.
+            let low = |v: i32| (v / scale & !1) as u16;
+            let high = |v: i32| (v / scale | 1) as u16;
+            let r = &mut self.pe_regs[8..12];
+            r[0] = r[0].min(low(s.bbox[0]));
+            r[1] = r[1].max(high(s.bbox[2]));
+            r[2] = r[2].min(low(s.bbox[1]));
+            r[3] = r[3].max(high(s.bbox[3]));
+        }
+    }
+
+    /// Draws every picture at `scale` times the console's size each way from now on (1 to
+    /// `MAX_SCALE`); what the EFB holds is carried over. The GPU drawer, when there is one, is
+    /// taken away (its memory is the old size) and given back.
+    pub fn set_scale(&mut self, scale: usize) -> Option<gpu::GpuDrawer> {
+        let scale = scale.clamp(1, MAX_SCALE);
+        if scale == self.efb_color.scale() {
+            return None;
+        }
+        let g = self.detach_gpu();
+        self.sync();
+        self.efb_color = EfbMem::owned(self.efb_color.at_scale(scale), scale);
+        self.efb_depth = EfbMem::owned(self.efb_depth.at_scale(scale), scale);
+        self.sharp.clear();
+        self.clear_tex_cache();
+        g
+    }
+
+    pub fn scale(&self) -> usize {
+        self.efb_color.scale()
+    }
+
+    /// `sync` for a shared borrow (save states); what was drawn is counted at the next `sync`.
     pub fn wait_idle(&self) {
-        // Pixels counted here are dropped from the development counter; nothing else.
-        let _ = self.draw.wait();
+        self.draw.finish();
         // A failure here shows at the next `sync`, which takes the GPU drawer away.
         self.gpu.wait_shared();
     }
@@ -362,6 +480,7 @@ impl Gx {
             return;
         }
         let (mut color, mut depth) = g.efb();
+        assert_eq!(color.scale(), self.efb_color.scale(), "the GPU drawer is for another picture size");
         color.copy_from_slice(&self.efb_color);
         depth.copy_from_slice(&self.efb_depth);
         self.efb_color = color;
@@ -373,9 +492,15 @@ impl Gx {
     pub fn detach_gpu(&mut self) -> Option<gpu::GpuDrawer> {
         self.sync();
         let g = self.gpu.take()?;
-        self.efb_color = EfbMem::owned(self.efb_color.to_vec());
-        self.efb_depth = EfbMem::owned(self.efb_depth.to_vec());
+        self.own_efb();
         Some(g)
+    }
+
+    /// Moves the EFB out of the graphics chip's memory.
+    fn own_efb(&mut self) {
+        for m in [&mut self.efb_color, &mut self.efb_depth] {
+            *m = EfbMem::owned(m.to_vec(), m.scale());
+        }
     }
 
     /// Whether the graphics chip is drawing.
@@ -393,8 +518,7 @@ impl Gx {
     fn gpu_failed(&mut self, why: &str) {
         if let Some(g) = self.gpu.take() {
             g.poison();
-            self.efb_color = EfbMem::owned(self.efb_color.to_vec());
-            self.efb_depth = EfbMem::owned(self.efb_depth.to_vec());
+            self.own_efb();
             self.gpu_error = Some(why.to_string());
         }
     }
@@ -735,6 +859,19 @@ impl Gx {
                     self.tex_epoch += 1;
                 }
             }
+            // The bounding box (left and right, top and bottom), usually emptied: what is still being
+            // drawn belongs to the old one.
+            0x55 | 0x56 => {
+                self.sync();
+                let k = if reg == 0x55 { 8 } else { 10 };
+                self.pe_regs[k] = (v & 0x3FF) as u16;
+                self.pe_regs[k + 1] = ((v >> 10) & 0x3FF) as u16;
+            }
+            // The pixel counters back to 0.
+            0x57 => {
+                self.sync();
+                self.counted = [0; 5];
+            }
             0x63 => {
                 self.preload_texture(ram, v);
                 self.tex_epoch += 1;
@@ -810,11 +947,29 @@ impl Gx {
 
     // ------------------------------------------------------------------ PE registers (CPU side)
 
-    pub fn pe_read(&self, off: u32) -> u16 {
+    pub fn pe_read(&mut self, off: u32) -> u16 {
+        match off & 0x3E {
+            // The bounding box: everything sent so far must be drawn first.
+            0x10..=0x16 => self.sync(),
+            // The pixel counters, in squares of four pixels, each two halves (low first): into and
+            // out of the early depth test, into and out of the late one, into blending.
+            o @ 0x18..=0x2A => {
+                self.sync();
+                let k = (o - 0x18) as usize / 4;
+                let scale = self.efb_color.scale() as u64;
+                let n = self.counted[k] / (4 * scale * scale);
+                return (n >> if o & 2 == 0 { 0 } else { 16 }) as u16;
+            }
+            0x2C.. => return 0,
+            _ => {}
+        }
         self.pe_regs[((off & 0x1F) / 2) as usize]
     }
 
     pub fn pe_write(&mut self, off: u32, v: u16) {
+        if off & 0x3E >= 0x18 {
+            return;
+        }
         let i = ((off & 0x1F) / 2) as usize;
         if i == 5 {
             // Enables are stored; the two status bits clear on 1.

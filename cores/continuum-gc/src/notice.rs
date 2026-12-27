@@ -94,9 +94,9 @@ pub fn draw(frame: &mut [u32], w: usize, h: usize, lines: &[String]) {
 
 /// Draws `lines` in white on a darkened panel in the top-left corner of the `w` x `h` picture,
 /// over what is there (the speed read-out). The font is drawn at its own size (one pixel per
-/// font pixel) on pictures narrower than 600 pixels, else at twice.
+/// font pixel) on pictures narrower than 600 pixels, else at twice, and more on sharper ones.
 pub fn draw_panel(frame: &mut [u32], w: usize, h: usize, lines: &[String]) {
-    let scale = if w >= 600 { 2 } else { 1 };
+    let scale = if w >= 600 { 2 * (w / 600).max(1) } else { 1 };
     let (cw, lh, pad) = (6 * scale, 9 * scale, 2 * scale);
     let cols = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
     let pw = (cols * cw + 2 * pad).min(w);

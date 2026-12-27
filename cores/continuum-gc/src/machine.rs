@@ -568,7 +568,10 @@ impl Machine {
         let threads = self.hw.gx.draw_threads();
         // The graphics chip keeps drawing: its EFB takes the state's.
         let gpu = self.hw.gx.detach_gpu();
+        let (look, scale) = (self.hw.gx.look, self.hw.gx.scale());
         self.hw.gx = s.gx;
+        self.hw.gx.look = look;
+        self.hw.gx.set_scale(scale);
         self.hw.gx.set_draw_threads(threads);
         if let Some(g) = gpu {
             self.hw.gx.attach_gpu(g);

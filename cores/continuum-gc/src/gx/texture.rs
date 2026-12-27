@@ -11,6 +11,9 @@ use std::sync::Arc;
 /// texture cache (BP 0x66), loads a palette or preloads TMEM, or an EFB copy writes a texture.
 pub struct Decoded {
     pub levels: Vec<(u32, u32, Vec<[u8; 4]>)>,
+    /// How many stored texels, each way, stand for one of the texture's (more than 1 only for a
+    /// copy of a picture drawn sharper, sharp.rs).
+    pub scale: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -302,6 +305,24 @@ impl Gx {
         }
     }
 
+    /// One texel from its stored value (sharp.rs keeps them that way), for the formats an EFB copy
+    /// can write; the bits are read as map `t`'s format, as the console would.
+    pub(super) fn stored_texel(&self, t: &TexMap, v: u32) -> [u8; 4] {
+        match t.fmt {
+            0 => [x4(v & 15); 4],
+            1 => [v as u8; 4],
+            2 => {
+                let i = x4(v & 15);
+                [i, i, i, x4((v >> 4) & 15)]
+            }
+            3 => ia8(v as u16),
+            4 => rgb565(v as u16),
+            5 => rgb5a3(v as u16),
+            6 => [(v >> 16) as u8, (v >> 8) as u8, v as u8, (v >> 24) as u8],
+            _ => self.palette(t, v & 0x3FFF),
+        }
+    }
+
     /// The bytes of one block (as `tex_byte` reads them one at a time, in one go).
     #[inline]
     fn tex_block(&self, ram: &Ram, t: &TexMap, addr: u32, out: &mut [u8]) {
@@ -457,7 +478,11 @@ impl Gx {
             }
         }
         // Not checked since the last possible change: hash what it was decoded from.
-        let hash = self.source_hash(ram, t, &key);
+        let mut hash = self.source_hash(ram, t, &key);
+        // A copy from the EFB kept at a sharper size: a new copy is a new texture.
+        if let Some(serial) = self.sharp.texture_serial(t) {
+            hash ^= serial.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
         if let Some(c) = self.tex_cache.get_mut(&key) {
             if c.hash == hash {
                 c.epoch = epoch;
@@ -471,15 +496,20 @@ impl Gx {
             self.clear_tex_cache();
         }
         let mut levels = Vec::with_capacity(nlev as usize);
+        let mut scale = 1;
+        if let Some((w, h, px, by)) = self.sharp_texture(ram, t) {
+            levels.push((w, h, px));
+            scale = by;
+        }
         let (mut base, mut w, mut h) = (key.addr, t.width, t.height);
-        for _ in 0..nlev {
+        for _ in levels.len()..nlev as usize {
             let px = self.decode_level(ram, t, base, w, h);
             levels.push((w, h, px));
             base += level_bytes(t.fmt, w, h);
             w = (w / 2).max(1);
             h = (h / 2).max(1);
         }
-        let d = Arc::new(Decoded { levels });
+        let d = Arc::new(Decoded { levels, scale });
         self.tex_cache_bytes += d.levels.iter().map(|l| l.2.len() * 4).sum::<usize>();
         self.tex_cache.insert(key, Cached { decoded: d.clone(), hash, epoch });
         d
@@ -597,7 +627,7 @@ fn level_sample(d: &Decoded, level: u32, t: &TexMap, u: f32, v: f32, linear: boo
     let (w, h) = (*w, *h);
     // Dividing by a power of two and multiplying by its reciprocal (also exact in floating
     // point) give the same result; the multiply is several times quicker.
-    let inv = 1.0 / (1u32 << level) as f32;
+    let inv = d.scale as f32 / (1u32 << level) as f32;
     let (u, v) = (u * inv, v * inv);
     let at = |x: u32, y: u32| px[(y * w + x) as usize];
     if !linear {

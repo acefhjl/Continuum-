@@ -6,7 +6,12 @@
   files (most copies) the explosions' shape is our own. `docs/ARCADE_CORE.md`, "Namco's Galaga".
 - Typed cheat codes work in every arcade game, like `4E14:05`. **No code has been tried on a real game.**
 
-**27 December 2026: the GameCube shares its memory. On master, in no install yet.**
+**27 December 2026: GameCube: missing drawing features, picture settings, shared memory. On master, in no install yet.**
+- Drawing: the bounding box and pixel counters games read back, the console's anti-aliasing with its
+  copy filter, 16-bit depth, lines and points that reach into their texture, fog range, the dot
+  pattern. Both drawers; 400 random scenes that use none of them come out as before.
+- New Core settings, Picture: Sharpness (up to 4x), Screen shape (16:9, or a wider view), menus in it,
+  Smooth edges, Soft picture, Colors. The defaults look like the console.
 - Achievements and memory search work with GameCube games, compressed discs (CISO, RVZ) included. Tested
   through the app's own calls with a small disc of our own. **Built, untested**: no real game, no phone.
 

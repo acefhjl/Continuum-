@@ -101,6 +101,7 @@ const PIXEL_FORMAT_XRGB8888: u32 = 1;
 const DEVICE_JOYPAD: u32 = 1;
 const DEVICE_ANALOG: u32 = 5;
 
+/// The biggest picture the console sends to the TV (times the player's sharpness).
 const MAX_W: u32 = 720;
 const MAX_H: u32 = 576;
 const SAMPLE_RATE: f64 = 48_000.0;
@@ -153,6 +154,9 @@ struct Core {
     /// and how many context resets it had sent when the GPU drawer was last tried.
     gpu_wanted: bool,
     gpu_tried_at: u32,
+    /// The screen is 16:9, and 3D scenes are widened to fill it (the Screen shape setting).
+    wide: bool,
+    wider_view: bool,
     /// `MEMORY_DISC_IDENTITY`, worked out the first time the engine asks.
     identity: Option<Vec<u8>>,
 }
@@ -551,6 +555,8 @@ impl Core {
             overlaid: false,
             gpu_wanted: false,
             gpu_tried_at: 0,
+            wide: false,
+            wider_view: false,
             identity: None,
         }
     }
@@ -569,8 +575,14 @@ impl Core {
         };
         // SAFETY: the app's live device; it outlives the game (context_destroy takes the drawer
         // away first if it ever goes).
-        let mut g = match unsafe { crate::gx::gpu::GpuDrawer::new(&h) } {
+        let scale = self.machine.hw.gx.scale();
+        let mut g = match unsafe { crate::gx::gpu::GpuDrawer::with_scale(&h, scale) } {
             Ok(g) => g,
+            Err(e) if scale > 1 => {
+                log_line(&format!("the graphics chip cannot draw {scale} times as sharp ({e}); drawing at the original size"));
+                self.machine.hw.gx.set_scale(1);
+                return self.start_gpu();
+            }
             Err(e) => {
                 log_line(&format!("drawing on the processor: the graphics chip could not be set up: {e}"));
                 return;
@@ -713,8 +725,10 @@ pub unsafe extern "C" fn retro_get_system_info(info: *mut RetroSystemInfo) {
 /// `info` must point to writable memory for one `RetroSystemAvInfo`.
 #[no_mangle]
 pub unsafe extern "C" fn retro_get_system_av_info(info: *mut RetroSystemAvInfo) {
+    let (scale, wide) = core().as_ref().map_or((1, false), |c| (c.machine.hw.gx.scale() as u32, c.wide));
+    let aspect_ratio = if wide { 16.0 / 9.0 } else { 4.0 / 3.0 };
     *info = RetroSystemAvInfo {
-        geometry: RetroGameGeometry { base_width: 640, base_height: 480, max_width: MAX_W, max_height: MAX_H, aspect_ratio: 4.0 / 3.0 },
+        geometry: RetroGameGeometry { base_width: 640 * scale, base_height: 480 * scale, max_width: MAX_W * scale, max_height: MAX_H * scale, aspect_ratio },
         timing: RetroSystemTiming { fps: FPS, sample_rate: SAMPLE_RATE },
     };
 }
@@ -900,6 +914,16 @@ pub unsafe extern "C" fn retro_load_game(game: *const RetroGameInfo) -> bool {
             let controllers = cb().controllers;
             let mut c = Core::new(machine, controllers);
             c.set_readout(read_option(crate::options::speed_readout));
+            let frontend = cb().env;
+            if let Some(env) = frontend {
+                // SAFETY: the frontend's environment callback.
+                unsafe {
+                    (c.wide, c.wider_view) = crate::options::screen_shape(env);
+                    c.machine.hw.gx.look = crate::options::look(env, c.wider_view);
+                    c.machine.hw.gx.set_scale(crate::options::sharpness(env));
+                }
+            }
+            log_line(&format!("picture: sharpness {}x, {}, {:?}", c.machine.hw.gx.scale(), if c.wide { "16:9" } else { "4:3" }, c.machine.hw.gx.look));
             // The graphics chip draws unless the player chose the processor. The app hands its
             // Vulkan device over during this request (or later: retro_run tries again then).
             if read_option(crate::options::gpu_drawing) {
@@ -1003,6 +1027,7 @@ pub extern "C" fn retro_run() {
         // SAFETY: the frontend's environment callback.
         if unsafe { crate::options::changed(env) } {
             core.set_readout(unsafe { crate::options::speed_readout(env) });
+            core.machine.hw.gx.look = unsafe { crate::options::look(env, core.wider_view) };
         }
     }
     // The app handed its graphics chip over after the game started (or again): try it now.

@@ -339,7 +339,7 @@ pub struct Hw {
     /// Video lines run since start (`vi_line_count`).
     vi_lines_run: u64,
     /// The last picture `vi_picture_if_new` converted: its layout and raw bytes.
-    last_xfb: Option<(XfbKey, Vec<u8>)>,
+    last_xfb: Option<(XfbKey, Vec<u8>, Vec<u64>)>,
     /// Telemetry counters.
     pub tel: HwTel,
     /// Audio clock: DMA samples owed, in hundredths of a video line.
@@ -854,19 +854,76 @@ impl Hw {
             self.last_xfb = None;
             return Picture::Off;
         };
-        if let Some((k, r)) = &self.last_xfb {
-            if *k == key && *r == raw {
+        // Which sharper copy each line comes from, when the picture is drawn sharper.
+        let sharp = self.sharp_lines(&key, &raw);
+        if let Some((k, r, s)) = &self.last_xfb {
+            if *k == key && *r == raw && *s == sharp {
                 return Picture::Same;
             }
         }
         let (width, height) = (key.3, key.4);
+        if !sharp.is_empty() {
+            let out = self.sharp_picture(&key, &raw);
+            self.last_xfb = Some((key, raw, sharp));
+            let scale = self.gx.scale() as u32;
+            return Picture::New(width * scale, height * scale, out);
+        }
         let mut out = vec![0u32; (width * height) as usize];
         for (o, px) in out.chunks_exact_mut(2).zip(raw.chunks_exact(4)) {
             o[0] = yuv_to_rgb(px[0], px[1], px[3]);
             o[1] = yuv_to_rgb(px[2], px[1], px[3]);
         }
-        self.last_xfb = Some((key, raw));
+        self.last_xfb = Some((key, raw, sharp));
         Picture::New(width, height, out)
+    }
+
+    /// Where line `y` of the picture is in main memory (`xfb_raw`).
+    fn xfb_line((top, bottom, stride, _, _, progressive): &XfbKey, y: u32) -> u32 {
+        let (base, row) = if *progressive { (*top, y) } else if y.is_multiple_of(2) { (*top, y / 2) } else { (*bottom, y / 2) };
+        (base + row * stride) & 0x1FFF_FFFF
+    }
+
+    /// The serial number of the sharper copy each line on the screen is from (0: none, the program
+    /// drew that line itself); empty when no line is.
+    fn sharp_lines(&self, key: &XfbKey, raw: &[u8]) -> Vec<u64> {
+        if self.gx.sharp.is_empty() {
+            return Vec::new();
+        }
+        let lines: Vec<u64> = raw
+            .chunks_exact(key.3 as usize * 2)
+            .zip(0..)
+            .map(|(line, y)| self.gx.sharp.picture_line(Self::xfb_line(key, y), line).map_or(0, |l| l.serial))
+            .collect();
+        if lines.iter().all(|s| *s == 0) {
+            return Vec::new();
+        }
+        lines
+    }
+
+    /// The picture at the sharper size: each line's sharper rows, or, where there are none, the
+    /// console's pixels repeated.
+    fn sharp_picture(&self, key: &XfbKey, raw: &[u8]) -> Vec<u32> {
+        let (width, height, scale) = (key.3 as usize, key.4 as usize, self.gx.scale());
+        let row = width * scale;
+        let mut out = vec![0u32; row * height * scale];
+        for ((y, line), rows) in (0..).zip(raw.chunks_exact(width * 2)).zip(out.chunks_exact_mut(row * scale)) {
+            let found = self.gx.sharp.picture_line(Self::xfb_line(key, y), line).filter(|l| l.scale == scale);
+            let have = found.as_ref().map_or(0, |l| l.width.min(row));
+            if have < row {
+                let own: Vec<u32> = line.chunks_exact(4).flat_map(|p| [yuv_to_rgb(p[0], p[1], p[3]), yuv_to_rgb(p[2], p[1], p[3])]).collect();
+                for r in rows.chunks_exact_mut(row) {
+                    for x in have..row {
+                        r[x] = own[x / scale];
+                    }
+                }
+            }
+            if let Some(l) = found {
+                for (r, from) in rows.chunks_exact_mut(row).zip(l.rows.chunks_exact(l.width)) {
+                    r[..have].copy_from_slice(&from[..have]);
+                }
+            }
+        }
+        out
     }
 
     /// The framebuffer VI shows, as raw YUYV rows in display order, with what decides its layout.
@@ -900,6 +957,13 @@ impl Hw {
     }
 
     pub fn vi_picture(&mut self) -> Option<(u32, u32, Vec<u32>)> {
+        if self.gx.scale() > 1 {
+            self.last_xfb = None;
+            return match self.vi_picture_if_new_inner() {
+                Picture::New(w, h, px) => Some((w, h, px)),
+                _ => None,
+            };
+        }
         let dcr = self.vi.regs[1];
         if dcr & 1 == 0 {
             return None;

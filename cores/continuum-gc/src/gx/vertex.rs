@@ -288,11 +288,15 @@ impl Gx {
         // Projection (XF 0x1020-0x1026).
         let pp: Vec<f32> = (0..6).map(|k| f32::from_bits(self.xfreg(0x1020 + k))).collect();
         let ortho = self.xfreg(0x1026) & 1 != 0;
+        let squeeze = if ortho { self.look.squeeze_2d } else { self.look.squeeze_3d };
         o.clip = if ortho {
             [pp[0] * view[0] + pp[1], pp[2] * view[1] + pp[3], pp[4] * view[2] + pp[5], 1.0]
         } else {
             [pp[0] * view[0] + pp[1] * view[2], pp[2] * view[1] + pp[3] * view[2], pp[4] * view[2] + pp[5], -view[2]]
         };
+        // The player's widescreen settings (1 when they are off): the world, or flat drawing, is
+        // squeezed toward the middle, and the wider screen stretches it back.
+        o.clip[0] *= squeeze;
 
         // Colour channels.
         for c in 0..2 {

@@ -16,9 +16,10 @@
 //! (`Gx::gpu_failed`) and the reason goes to the log.
 
 use super::draw::{Band, Job, Target};
-use super::efb::{EfbMem, EFB_HEIGHT, EFB_WIDTH};
+use super::efb::{EfbMem, AA_HEIGHT, EFB_HEIGHT, EFB_WIDTH};
 use super::raster::{Screen, Setup};
 use super::texture::Decoded;
+use super::Seen;
 use ash::vk;
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -28,7 +29,6 @@ use std::sync::{Arc, Mutex};
 static SPIRV: &[u8] = include_bytes!("draw.spv");
 
 // The layouts draw.wgsl reads (its constants have the same names).
-const EFB_PIXELS: usize = EFB_WIDTH * EFB_HEIGHT;
 const TRI_WORDS: usize = 112;
 const VERT_WORDS: usize = 36;
 const SETUP_WORDS: usize = 128;
@@ -53,7 +53,13 @@ const STAGE_WORDS: usize = 5;
 const S_MAPS: usize = 146;
 const MAP_WORDS: usize = 27;
 const MAX_LEVELS: usize = 11;
-pub const STATE_WORDS: usize = S_MAPS + 8 * MAP_WORDS;
+const S_MORE: usize = S_MAPS + 8 * MAP_WORDS;
+const S_SAMPLES: usize = S_MORE + 1;
+const S_FOG_CENTER: usize = S_SAMPLES + 4;
+const S_FOG_FURTHER: usize = S_FOG_CENTER + 1;
+pub const STATE_WORDS: usize = S_FOG_FURTHER + 10;
+/// The kernels' push constants (draw.wgsl `Params`).
+const PARAM_WORDS: usize = 8;
 
 /// Triangles between two waits (the buffers are emptied at every wait).
 const MAX_TRIS: usize = 16384;
@@ -67,8 +73,9 @@ const STATE_CAP: usize = 1 << 20;
 const HEAP_BYTES: [usize; 3] = [128 << 20, 64 << 20, 32 << 20];
 /// Vertices further out than this (pixels) are clipped in screen space first, so the
 /// kernels' 32-bit edge arithmetic stays exact (draw.wgsl `mul2`); the guard band keeps
-/// ordinary games far inside it.
-const LIMIT: f32 = 4000.0;
+/// ordinary games far inside it. (`mul2` holds for 8000; the box they are clipped to must lie
+/// inside this at every picture size.)
+const LIMIT: f32 = 7000.0;
 
 /// What the frontend (or a test) hands over: an instance, its physical device, a device on it
 /// and a queue that can run compute work.
@@ -222,6 +229,8 @@ impl Drop for Buffer {
 pub struct GpuDrawer {
     ctx: Arc<Ctx>,
     efb: Arc<Buffer>,
+    /// How many pixels, each way, stand for one of the console's.
+    scale: usize,
     states: Buffer,
     tris: Buffer,
     /// Written and read only by the kernels (bound in the descriptor set).
@@ -252,7 +261,9 @@ pub struct GpuDrawer {
     /// Textures in the heap, by the decoded texture's address (kept alive here, so the address
     /// cannot be reused), and where their first texel is.
     textures: HashMap<usize, (u32, Arc<Decoded>)>,
-    pending_pixels: u64,
+    pending: Seen,
+    /// Whether what is queued has anti-aliasing (`submit`).
+    samples: bool,
     pub stats: GpuStats,
     /// What the device is (for the log).
     pub device_name: String,
@@ -269,6 +280,14 @@ impl GpuDrawer {
     /// # Safety
     /// The handles must be live and stay live until the drawer is dropped.
     pub unsafe fn new(h: &Handles) -> Result<GpuDrawer, String> {
+        Self::with_scale(h, 1)
+    }
+
+    /// `new`, for a picture `scale` times the console's size each way (`Gx::set_scale`).
+    ///
+    /// # Safety
+    /// As `new`.
+    pub unsafe fn with_scale(h: &Handles, scale: usize) -> Result<GpuDrawer, String> {
         let entry = ash::Entry::from_static_fn(ash::StaticFn { get_instance_proc_addr: h.get_instance_proc_addr });
         let instance = ash::Instance::load(entry.static_fn(), h.instance);
         let device = ash::Device::load(instance.fp_v1_0(), h.device);
@@ -276,12 +295,15 @@ impl GpuDrawer {
         let memory = instance.get_physical_device_memory_properties(h.physical);
         let device_name = std::ffi::CStr::from_ptr(props.device_name.as_ptr()).to_string_lossy().into_owned();
         let limits = props.limits;
-        if limits.max_compute_work_group_invocations < 64 || limits.max_push_constants_size < 16 {
+        if limits.max_compute_work_group_invocations < 64 || (limits.max_push_constants_size as usize) < 4 * PARAM_WORDS {
             return Err(format!("{device_name} cannot run the drawing kernels"));
         }
         let ctx = Arc::new(Ctx { device, memory, queue: h.queue, lock: h.queue_lock, poisoned: false.into() });
         let max_buffer = limits.max_storage_buffer_range as usize;
-        let efb = Arc::new(Buffer::new(&ctx, 2 * EFB_PIXELS * 4)?);
+        if 8 * EfbMem::words(scale) > max_buffer {
+            return Err(format!("{device_name} has no room for a picture {scale} times the size"));
+        }
+        let efb = Arc::new(Buffer::new(&ctx, 8 * EfbMem::words(scale))?);
         let states = Buffer::new(&ctx, STATE_CAP * 4)?;
         let tris = Buffer::new(&ctx, MAX_TRIS * TRI_WORDS * 4)?;
         let setups = Buffer::new(&ctx, MAX_TRIS * SETUP_WORDS * 4)?;
@@ -312,7 +334,7 @@ impl GpuDrawer {
             })
             .collect();
         let set_layout = d.create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings), None).map_err(vk_err("descriptor set layout"))?;
-        let push = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::COMPUTE).offset(0).size(16)];
+        let push = [vk::PushConstantRange::default().stage_flags(vk::ShaderStageFlags::COMPUTE).offset(0).size(4 * PARAM_WORDS as u32)];
         let set_layouts = [set_layout];
         let layout = d.create_pipeline_layout(&vk::PipelineLayoutCreateInfo::default().set_layouts(&set_layouts).push_constant_ranges(&push), None).map_err(vk_err("pipeline layout"))?;
         let stage = |name: &'static std::ffi::CStr| vk::PipelineShaderStageCreateInfo::default().stage(vk::ShaderStageFlags::COMPUTE).module(shader).name(name);
@@ -338,6 +360,7 @@ impl GpuDrawer {
         Ok(GpuDrawer {
             ctx: ctx.clone(),
             efb,
+            scale,
             states,
             tris,
             _setups: setups,
@@ -362,7 +385,8 @@ impl GpuDrawer {
             last: None,
             heap_used: 0,
             textures: HashMap::new(),
-            pending_pixels: 0,
+            pending: Seen::default(),
+            samples: false,
             stats: GpuStats::default(),
             device_name: format!("{device_name}, {heap_mb} MB for textures"),
         })
@@ -374,7 +398,11 @@ impl GpuDrawer {
         let keep: Arc<dyn std::any::Any + Send + Sync> = self.efb.clone();
         // SAFETY: the buffer holds both halves and `keep` keeps it alive; the drawer only lets the
         // graphics chip at them between a submit and the next wait (module notes).
-        unsafe { (EfbMem::mapped(p, EFB_PIXELS, keep.clone()), EfbMem::mapped(p.add(EFB_PIXELS), EFB_PIXELS, keep)) }
+        unsafe { (EfbMem::mapped(p, self.scale, keep.clone()), EfbMem::mapped(p.add(EfbMem::words(self.scale)), self.scale, keep)) }
+    }
+
+    pub fn scale(&self) -> usize {
+        self.scale
     }
 
     /// After a failure: nothing is destroyed from now on (see `Ctx::poisoned`).
@@ -386,6 +414,12 @@ impl GpuDrawer {
 
     /// Queues one primitive's triangles (what the CPU drawer would make one `Job` of).
     pub(in crate::gx) fn submit(&mut self, s: &Setup, tris: &[[Screen; 3]]) -> Result<(), String> {
+        // With anti-aliasing a tile's pixels have samples in other tiles' rows, so what was queued
+        // without it is drawn first, and the other way round.
+        if s.samples.is_some() != self.samples {
+            self.finish()?;
+            self.samples = s.samples.is_some();
+        }
         let nattr = 8 + 3 * s.num_tex;
         let mut st = self.state(s)?;
         for t in tris {
@@ -395,7 +429,7 @@ impl GpuDrawer {
             if t.iter().all(|v| v.x.abs() < LIMIT && v.y.abs() < LIMIT) {
                 self.triangle(&mut st, s, t, nattr)?;
             } else {
-                for piece in clip_far(t, nattr) {
+                for piece in clip_far(t, nattr, self.scale) {
                     self.triangle(&mut st, s, &piece, nattr)?;
                 }
             }
@@ -521,15 +555,18 @@ impl GpuDrawer {
         let b = std::mem::replace(&mut self.chunk_box, EMPTY_BOX);
         // The tiles the chunk's vertices span (a pixel either side for the rounding to 1/16).
         let tile = |v: f32, max: u32| ((v / 16.0).floor().clamp(0.0, max as f32)) as u32;
-        let (cols, rows) = ((EFB_WIDTH / 16) as u32 - 1, (EFB_HEIGHT / 16) as u32 - 1);
+        let (width, scale) = (EFB_WIDTH * self.scale, self.scale);
+        let (cols, rows) = ((width / 16) as u32 - 1, (EFB_HEIGHT * scale / 16) as u32 - 1);
         let (tx0, ty0) = (tile(b[0] - 1.0, cols), tile(b[1] - 1.0, rows));
         let (tx1, ty1) = (tile(b[2] + 1.0, cols).max(tx0), tile(b[3] + 1.0, rows).max(ty0));
         let (cb, fence) = self.next_cmd()?;
         let d = &self.ctx.device;
-        let words = |a: u32, b: u32, c: u32, e: u32| -> [u8; 16] {
-            let mut o = [0u8; 16];
-            for (k, v) in [a, b, c, e].into_iter().enumerate() {
-                o[4 * k..4 * k + 4].copy_from_slice(&v.to_ne_bytes());
+        let words = |a: u32, b: u32, c: u32, e: u32| -> [u8; 4 * PARAM_WORDS] {
+            let mut o = [0u8; 4 * PARAM_WORDS];
+            let plane = (width * AA_HEIGHT * scale) as u32;
+            let all = [a, b, c, e, width as u32, EfbMem::words(scale) as u32, plane, (1.0 / scale as f32).to_bits()];
+            for (o, v) in o.chunks_exact_mut(4).zip(all) {
+                o.copy_from_slice(&v.to_ne_bytes());
             }
             o
         };
@@ -618,8 +655,12 @@ impl GpuDrawer {
         }
         self.used = 0;
         let c = self.counters.words();
-        self.pending_pixels += c[0] as u64;
-        c[0] = 0;
+        let mut seen = Seen { pixels: c[0] as u64, stages: std::array::from_fn(|k| c[1 + k] as u64), ..Default::default() };
+        if c[10] != 0 {
+            seen.bbox = [32767 - c[8] as i32, 32767 - c[9] as i32, c[10] as i32 - 1, c[11] as i32 - 1];
+        }
+        self.pending.add(&seen);
+        c[..12].fill(0);
         Ok(())
     }
 
@@ -632,11 +673,17 @@ impl GpuDrawer {
         self.last = None;
     }
 
-    /// Waits until everything queued is drawn into the EFB. Returns the pixels drawn since the
-    /// last wait.
-    pub fn wait(&mut self) -> Result<u64, String> {
+    /// Waits until everything queued is drawn into the EFB. Returns what was drawn since the last
+    /// wait.
+    pub fn wait(&mut self) -> Result<Seen, String> {
+        self.finish()?;
+        Ok(std::mem::take(&mut self.pending))
+    }
+
+    /// `wait`, keeping what was drawn for the next one.
+    fn finish(&mut self) -> Result<(), String> {
         if self.tris_used == 0 && self.used == 0 {
-            return Ok(std::mem::take(&mut self.pending_pixels));
+            return Ok(());
         }
         self.flush()?;
         self.idle()?;
@@ -649,7 +696,7 @@ impl GpuDrawer {
             self.textures.clear();
             self.stats.heap_resets += 1;
         }
-        Ok(std::mem::take(&mut self.pending_pixels))
+        Ok(())
     }
 }
 
@@ -770,12 +817,29 @@ fn pack_state(s: &Setup, heap: &[Option<u32>; 8], w: &mut [u32; STATE_WORDS]) {
             | ((st.ras as u32 & 7) << 23);
         w[o + 4] = st.ind;
     }
+    w[S_MORE] = b(s.samples.is_some())
+        | (b(pe.z16.is_some()) << 1)
+        | ((pe.z16.unwrap_or(0) as u32 & 3) << 2)
+        | (b(pe.dither) << 4)
+        | (b(pe.full_color) << 5)
+        | (b(p.fog_range.is_some()) << 6);
+    if let Some(samples) = &s.samples {
+        for (o, square) in w[S_SAMPLES..].iter_mut().zip(samples) {
+            *o = square.iter().enumerate().fold(0, |a, (k, (x, y))| a | ((*x as u32 & 31) | ((*y as u32 & 31) << 5)) << (10 * k));
+        }
+    }
+    if let Some(r) = &p.fog_range {
+        w[S_FOG_CENTER] = r.center.to_bits();
+        for (o, k) in w[S_FOG_FURTHER..].iter_mut().zip(r.further) {
+            *o = k.to_bits();
+        }
+    }
     for m in 0..8 {
         let (Some(d), Some(at)) = (&p.tex[m], heap[m]) else { continue };
         let t = &p.maps[m];
         let o = S_MAPS + MAP_WORDS * m;
         let nlev = d.levels.len().min(MAX_LEVELS);
-        w[o + 1] = (t.wrap_s & 3) | ((t.wrap_t & 3) << 2) | (b(t.mag_linear) << 4) | (b(t.min_linear) << 5) | ((t.mip & 3) << 6) | ((nlev as u32) << 8) | (1 << 15);
+        w[o + 1] = (t.wrap_s & 3) | ((t.wrap_t & 3) << 2) | (b(t.mag_linear) << 4) | (b(t.min_linear) << 5) | ((t.mip & 3) << 6) | ((nlev as u32) << 8) | (1 << 15) | ((d.scale & 7) << 16);
         w[o + 2] = t.lod_bias.to_bits();
         w[o + 3] = t.min_lod.to_bits();
         w[o + 4] = t.max_lod.to_bits();
@@ -791,7 +855,7 @@ fn pack_state(s: &Setup, heap: &[Option<u32>; 8], w: &mut [u32; STATE_WORDS]) {
 /// A triangle with a vertex beyond `LIMIT`, clipped in screen space to a box well outside the
 /// EFB. Every attribute here (x, y, z, 1/w and the attributes divided by w) is linear across
 /// the screen, so the pieces draw the same pixels.
-fn clip_far(t: &[Screen; 3], nattr: usize) -> Vec<[Screen; 3]> {
+fn clip_far(t: &[Screen; 3], nattr: usize, scale: usize) -> Vec<[Screen; 3]> {
     let lerp = |a: &Screen, b: &Screen, f: f32| {
         let mut o = *a;
         o.x = a.x + (b.x - a.x) * f;
@@ -804,11 +868,12 @@ fn clip_far(t: &[Screen; 3], nattr: usize) -> Vec<[Screen; 3]> {
         o
     };
     let edge = 2048.0f32;
+    let (width, height) = ((EFB_WIDTH * scale) as f32, (EFB_HEIGHT * scale) as f32);
     let planes: [&dyn Fn(&Screen) -> f32; 4] = [
         &|v| v.x + edge,
-        &|v| (EFB_WIDTH as f32 + edge) - v.x,
+        &|v| (width + edge) - v.x,
         &|v| v.y + edge,
-        &|v| (EFB_HEIGHT as f32 + edge) - v.y,
+        &|v| (height + edge) - v.y,
     ];
     let mut poly: Vec<Screen> = t.to_vec();
     for plane in planes {
@@ -864,9 +929,8 @@ impl Slot {
     pub(in crate::gx) fn wait_shared(&self) {
         let mut g = self.0.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(g) = g.as_mut() {
-            if let Ok(n) = g.wait() {
-                g.pending_pixels += n;
-            }
+            // A failure shows at the next `wait`.
+            let _ = g.finish();
         }
     }
 }
@@ -884,6 +948,9 @@ pub struct Comparison {
     pub depth_differ: usize,
     /// The largest depth difference.
     pub depth_max: u32,
+    /// What each drawer counted for the program (the bounding box and the pixel counters).
+    pub cpu_seen: Seen,
+    pub gpu_seen: Seen,
     pub cpu_drawn: u64,
     pub gpu_drawn: u64,
 }
@@ -901,23 +968,25 @@ impl std::fmt::Display for Comparison {
 /// Draws `work` with the CPU drawer and with `g` from the same starting EFB, and compares.
 /// The drawer's own EFB is used (and left holding the result).
 pub(in crate::gx) fn compare(g: &mut GpuDrawer, start_color: &[u32], start_depth: &[u32], work: &[(Arc<Setup>, Vec<[Screen; 3]>)]) -> Result<Comparison, String> {
-    let mut color = start_color.to_vec();
-    let mut depth = start_depth.to_vec();
-    let mut cpu_drawn = 0;
+    // The starting pixels over and over, as many as the drawer's size takes.
+    let start = |from: &[u32]| EfbMem::owned(from.iter().copied().cycle().take(EfbMem::words(g.scale)).collect(), g.scale);
+    let (mut color, mut depth) = (start(start_color), start(start_depth));
+    let (start_color, start_depth) = (color.to_vec(), depth.to_vec());
+    let mut cpu_seen = Seen::default();
     for (s, tris) in work {
         let job = Job { setup: s.clone(), tris: tris.clone(), target: Target::new(&mut color, &mut depth) };
-        cpu_drawn += job.run(Band::ALL);
+        job.run(Band::ALL, &mut cpu_seen);
     }
     g.wait()?;
     let (mut gc, mut gd) = g.efb();
-    gc.copy_from_slice(start_color);
-    gd.copy_from_slice(start_depth);
+    gc.copy_from_slice(&start_color);
+    gd.copy_from_slice(&start_depth);
     for (s, tris) in work {
         g.submit(s, tris)?;
     }
-    let gpu_drawn = g.wait()?;
-    let mut c = Comparison { pixels: EFB_PIXELS, cpu_drawn, gpu_drawn, ..Default::default() };
-    for i in 0..EFB_PIXELS {
+    let gpu_seen = g.wait()?;
+    let mut c = Comparison { pixels: gc.len(), cpu_seen, gpu_seen, cpu_drawn: cpu_seen.pixels, gpu_drawn: gpu_seen.pixels, ..Default::default() };
+    for i in 0..gc.len() {
         if gd[i] != depth[i] {
             c.depth_differ += 1;
             c.depth_max = c.depth_max.max(gd[i].abs_diff(depth[i]));
@@ -940,7 +1009,7 @@ mod scene;
 /// a description of every primitive whose colours differ by more than 4 anywhere.
 #[doc(hidden)]
 pub fn picture_check_each(g: &mut GpuDrawer, seed: u64, primitives: usize) -> Result<Vec<(usize, Comparison, String)>, String> {
-    let (color, depth, work) = scene::random_work(seed, primitives, false);
+    let (color, depth, work) = scene::random_work(seed, primitives, false, g.scale);
     let mut out = Vec::new();
     for (i, w) in work.iter().enumerate() {
         let c = compare(g, &color, &depth, std::slice::from_ref(w))?;
@@ -984,7 +1053,7 @@ pub fn picture_check(g: &mut GpuDrawer, seed: u64, primitives: usize) -> Result<
 /// `picture_check`, with vertices far off the screen when `far` (tests).
 #[doc(hidden)]
 pub fn picture_check_with(g: &mut GpuDrawer, seed: u64, primitives: usize, far: bool) -> Result<Comparison, String> {
-    let (color, depth, work) = scene::random_work(seed, primitives, far);
+    let (color, depth, work) = scene::random_work(seed, primitives, far, g.scale);
     let c = compare(g, &color, &depth, &work)?;
     g.heap_used = 0;
     g.textures.clear();

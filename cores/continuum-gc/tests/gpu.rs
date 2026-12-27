@@ -24,6 +24,24 @@ fn each_primitive() {
     }
 }
 
+/// Development: where a run of random primitives starts to come out differently (GPU_SEED).
+#[test]
+#[ignore]
+fn first_difference() {
+    let Some(vk) = vulkan() else { return };
+    // SAFETY: live handles, outliving the drawer.
+    let mut g = unsafe { GpuDrawer::new(&vk.handles) }.expect("GPU drawer");
+    let seed: u64 = std::env::var("GPU_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let mut last = 0;
+    for n in 1..=120 {
+        let c = picture_check(&mut g, 0x5EED_0000 + seed, n).unwrap();
+        if c.differ_4 > last + 100 {
+            eprintln!("primitive {}: {c}", n - 1);
+        }
+        last = c.differ_4;
+    }
+}
+
 #[test]
 fn the_kernels_in_the_core_are_the_ones_in_draw_wgsl() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/gx/gpu");
@@ -31,6 +49,35 @@ fn the_kernels_in_the_core_are_the_ones_in_draw_wgsl() {
     let spv = shader_build::compile(&wgsl).unwrap();
     let embedded = std::fs::read(format!("{dir}/draw.spv")).unwrap();
     assert!(spv == embedded, "src/gx/gpu/draw.spv is out of date: cargo run --example shaders");
+}
+
+/// What the drawers count for the program is the same but for the odd pixel: pixels into and out
+/// of the depth tests and into blending, and the box around what was drawn.
+fn seen_the_same(c: &continuum_gc::gx::gpu::Comparison, what: &str) {
+    let (a, b) = (&c.cpu_seen, &c.gpu_seen);
+    for k in 0..5 {
+        assert!(a.stages[k].abs_diff(b.stages[k]) * 1000 <= a.stages[k].max(1000), "{what}: {a:?} on the processor, {b:?}");
+        let (p, q) = (a.bbox[k.min(3)], b.bbox[k.min(3)]);
+        assert!(p.abs_diff(q) <= 1, "{what}: {a:?} on the processor, {b:?}");
+    }
+}
+
+/// The sharper picture sizes: the same work over a bigger EFB (its rows, its planes of samples
+/// and its depths are elsewhere in memory) comes out the same.
+#[test]
+fn the_gpu_draws_the_same_at_every_size() {
+    let Some(vk) = vulkan() else {
+        eprintln!("no Vulkan on this machine: GPU drawer not tested");
+        return;
+    };
+    for scale in 2..=continuum_gc::gx::MAX_SCALE {
+        // SAFETY: live handles, outliving the drawer.
+        let mut g = unsafe { GpuDrawer::with_scale(&vk.handles, scale) }.expect("GPU drawer");
+        let c = picture_check(&mut g, 0x517E_0000 + scale as u64, 120).expect("drawn");
+        eprintln!("{scale} times: {c}");
+        assert!(c.differ_4 * 1000 < c.pixels / (scale * scale), "{scale} times: {c}");
+        seen_the_same(&c, &format!("{scale} times"));
+    }
 }
 
 /// Random primitives over every combiner, texture, depth, blending and format setting, drawn by
@@ -53,6 +100,7 @@ fn the_gpu_draws_what_the_cpu_draws() {
         eprintln!("seed {seed}: {c}");
         let drawn_apart = c.gpu_drawn.abs_diff(c.cpu_drawn);
         assert!(drawn_apart * 1000 <= c.cpu_drawn, "seed {seed}: {} pixels drawn, {} on the processor", c.gpu_drawn, c.cpu_drawn);
+        seen_the_same(&c, &format!("seed {seed}"));
         px += c.pixels;
         differ += c.differ;
         differ_4 += c.differ_4;

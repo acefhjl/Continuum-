@@ -4,9 +4,9 @@
 //! EFB formats, over a random starting EFB. Used by the check the core runs when it starts the
 //! GPU drawer on a phone (`crate::gx::gpu_picture_check`) and by the tests.
 
-use super::super::efb::{PeState, EFB_HEIGHT, EFB_WIDTH};
+use super::super::efb::{PeState, AA_HEIGHT, EFB_HEIGHT, EFB_WIDTH};
 use super::super::raster::{Screen, Setup};
-use super::super::tev::{alpha_operand, color_operand, Pipeline, Stage};
+use super::super::tev::{alpha_operand, color_operand, FogRange, Pipeline, Stage};
 use super::super::texture::{Decoded, TexMap};
 use std::sync::Arc;
 
@@ -55,7 +55,7 @@ fn texture(r: &mut Rng, mip: bool) -> (Arc<Decoded>, u32, u32) {
         lw = (lw / 2).max(1);
         lh = (lh / 2).max(1);
     }
-    (Arc::new(Decoded { levels }), w, h)
+    (Arc::new(Decoded { levels, scale: 1 }), w, h)
 }
 
 fn stage(r: &mut Rng, num_tex: usize, indirect: bool) -> Stage {
@@ -165,6 +165,7 @@ fn setup(r: &mut Rng) -> Setup {
         fog_b: r.f(0.5, 2.0),
         fog_c: r.f(-0.5, 0.5),
         fog_color: [r.below(256) as i32, r.below(256) as i32, r.below(256) as i32],
+        fog_range: r.chance(2).then(|| FogRange { center: r.f(0.0, 640.0), further: std::array::from_fn(|k| 1.0 + k as f32 * 0.07) }),
         ztex_op: if r.chance(6) { 1 + r.below(2) } else { 0 },
         ztex_fmt: r.below(3),
         ztex_bias: r.next() & 0xFF_FFFF,
@@ -190,15 +191,25 @@ fn setup(r: &mut Rng) -> Setup {
         alpha_update: r.chance(2),
         dst_alpha: if r.chance(5) { Some(r.below(256) as u8) } else { None },
         format: [0, 0, 1, 1, 2, 3][r.below(6) as usize],
+        ..Default::default()
     };
+    let pe = PeState {
+        z16: if pe.format == 2 { Some(r.below(4) as u8) } else { None },
+        dither: matches!(pe.format, 1 | 2) && r.chance(2),
+        ..pe
+    };
+    let full_color = !pe.dither && r.chance(6);
+    let pe = PeState { full_color, ..pe };
+    let samples = (pe.format == 2 && !r.chance(3)).then(|| std::array::from_fn(|_| std::array::from_fn(|_| (r.below(21) as i32, r.below(21) as i32))));
+    let rows = if samples.is_some() { AA_HEIGHT } else { EFB_HEIGHT } as i32;
     let sc = if r.chance(4) {
         let x0 = r.below(400) as i32;
         let y0 = r.below(300) as i32;
-        (x0, y0, (x0 + 1 + r.below(400) as i32).min(EFB_WIDTH as i32), (y0 + 1 + r.below(300) as i32).min(EFB_HEIGHT as i32))
+        (x0, y0, (x0 + 1 + r.below(400) as i32).min(EFB_WIDTH as i32), (y0 + 1 + r.below(300) as i32).min(rows))
     } else {
-        (0, 0, EFB_WIDTH as i32, EFB_HEIGHT as i32)
+        (0, 0, EFB_WIDTH as i32, rows)
     };
-    Setup { pipe, pe, num_chans: r.below(3) as usize, num_tex, sc, off: (0.0, 0.0), vp: [0.0; 6], cull: 0, need_lod }
+    Setup { pipe, pe, num_chans: r.below(3) as usize, num_tex, sc, off: (0.0, 0.0), vp: [0.0; 6], cull: 0, need_lod, scale: 1, samples }
 }
 
 fn vertex(r: &mut Rng, cx: f32, cy: f32, size: f32, num_tex: usize, flat_z: Option<f32>) -> Screen {
@@ -225,14 +236,15 @@ fn vertex(r: &mut Rng, cx: f32, cy: f32, size: f32, num_tex: usize, flat_z: Opti
 /// A starting EFB and `primitives` random primitives; with `far`, some vertices are far off the
 /// screen (thousands of pixels), where the GPU drawer cuts triangles down first.
 #[allow(clippy::type_complexity)]
-pub(in crate::gx) fn random_work(seed: u64, primitives: usize, far: bool) -> (Vec<u32>, Vec<u32>, Vec<(Arc<Setup>, Vec<[Screen; 3]>)>) {
+pub(in crate::gx) fn random_work(seed: u64, primitives: usize, far: bool, scale: usize) -> (Vec<u32>, Vec<u32>, Vec<(Arc<Setup>, Vec<[Screen; 3]>)>) {
     let mut r = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let n = EFB_WIDTH * EFB_HEIGHT;
     let color: Vec<u32> = (0..n).map(|_| r.next()).collect();
     let depth: Vec<u32> = (0..n).map(|_| r.next() & 0xFF_FFFF).collect();
     let mut work = Vec::new();
     for _ in 0..primitives {
-        let s = setup(&mut r);
+        let mut s = setup(&mut r);
+        s.scale = scale;
         let ntris = 1 + r.below(4) as usize;
         let size = if r.chance(5) { 400.0 } else { r.f(2.0, 90.0) };
         let (cx, cy) = (r.f(-20.0, EFB_WIDTH as f32 + 20.0), r.f(-20.0, EFB_HEIGHT as f32 + 20.0));

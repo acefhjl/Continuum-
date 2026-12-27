@@ -80,6 +80,25 @@ pub struct PixelIn<'a> {
     pub color: [[i32; 4]; 2],
     /// Texture coordinates in texels (after the setup unit's scaling) and their LOD.
     pub tex: &'a [[f32; 3]; 8],
+    /// How much further the pixel is than its depth says (`FogRange`; 1 without it).
+    pub further: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FogRange {
+    /// In the console's pixels.
+    pub center: f32,
+    pub further: [f32; 10],
+}
+
+impl FogRange {
+    /// How much further a pixel `x` (the middle of it, in the console's pixels) is.
+    pub fn at(&self, x: f32) -> f32 {
+        let d = (x - self.center).abs() / 32.0;
+        let k = (d as usize).min(9);
+        let before = if k == 0 { 1.0 } else { self.further[k - 1] };
+        before + (self.further[k] - before) * (d - k as f32).min(1.0)
+    }
 }
 
 #[derive(Clone)]
@@ -98,6 +117,9 @@ pub struct Pipeline {
     pub fog_b: f32,
     pub fog_c: f32,
     pub fog_color: [i32; 3],
+    /// Fog a little thicker toward the sides, where a scene is further away than its depth says:
+    /// the column it is thinnest at, and how much further each 32 pixels away from it are.
+    pub fog_range: Option<FogRange>,
     pub ztex_op: u32,
     pub ztex_fmt: u32,
     pub ztex_bias: u32,
@@ -252,6 +274,10 @@ impl Gx {
             fog_b: fog_b_m * 2f32.powi(fog_b_e - 1),
             fog_c: f(self.bp[0xF1]),
             fog_color: [((self.bp[0xF2] >> 16) & 0xFF) as i32, ((self.bp[0xF2] >> 8) & 0xFF) as i32, (self.bp[0xF2] & 0xFF) as i32],
+            fog_range: (self.bp[0xE8] & 0x400 != 0).then(|| FogRange {
+                center: (self.bp[0xE8] & 0x3FF) as f32 - 342.0,
+                further: std::array::from_fn(|k| ((self.bp[0xE9 + k / 2] >> (12 * (k % 2))) & 0xFFF) as f32 / 256.0),
+            }),
             ztex_op: (self.bp[0xF5] >> 2) & 3,
             ztex_fmt: self.bp[0xF5] & 3,
             ztex_bias: self.bp[0xF4] & 0xFF_FFFF,
@@ -487,6 +513,8 @@ pub(super) fn shade(p: &Pipeline, px: &PixelIn, lods: &[f32; 8]) -> Option<([i32
                     p.fog_a / d
                 }
             };
+            // `FogRange::at` for this pixel, worked out by the rasteriser.
+            let ze = ze * px.further;
             let fv = (ze - p.fog_c).clamp(0.0, 1.0);
             let f = match p.fog_type {
                 2 => fv,
@@ -551,7 +579,7 @@ mod bench {
     #[test]
     #[ignore]
     fn bench_one_stage_modulate() {
-        let tex = Arc::new(Decoded { levels: vec![(256, 256, (0..256 * 256).map(|k| [(k * 7) as u8, (k * 3) as u8, k as u8, 255]).collect())] });
+        let tex = Arc::new(Decoded { levels: vec![(256, 256, (0..256 * 256).map(|k| [(k * 7) as u8, (k * 3) as u8, k as u8, 255]).collect())] , scale: 1 });
         let map = TexMap { width: 256, height: 256, wrap_s: 1, wrap_t: 1, mag_linear: true, min_linear: true, max_lod: 10.0, ..Default::default() };
         let map = TexMap { mag_linear: std::env::var("BENCH_NEAREST").is_err(), min_linear: std::env::var("BENCH_NEAREST").is_err(), ..map };
         let tex_on = std::env::var("BENCH_NOTEX").is_err();
@@ -578,6 +606,7 @@ mod bench {
             fog_b: 0.0,
             fog_c: 0.0,
             fog_color: [0; 3],
+            fog_range: None,
             ztex_op: 0,
             ztex_fmt: 0,
             ztex_bias: 0,
@@ -595,7 +624,7 @@ mod bench {
         let mut sum = 0u64;
         for k in 0..n {
             texc[0] = [(k % 640) as f32 * 0.37, (k / 640) as f32 * 0.41, 1.0];
-            let px = PixelIn { z: k, color: [[(k & 255) as i32, 128, 200, 255], [0; 4]], tex: &texc };
+            let px = PixelIn { z: k, color: [[(k & 255) as i32, 128, 200, 255], [0; 4]], tex: &texc, further: 1.0 };
             if let Some((o, z)) = shade(&p, &px, &lods) {
                 sum = sum.wrapping_add(o[0] as u64 + o[3] as u64 + z as u64);
             }

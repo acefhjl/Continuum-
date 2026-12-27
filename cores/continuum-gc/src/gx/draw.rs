@@ -13,9 +13,10 @@
 //! (`Gx::sync`). Drawing reads nothing else that can change: textures are decoded into the
 //! job's setup before it is queued.
 
-use super::efb::{z_pass, PeState, EFB_HEIGHT, EFB_WIDTH};
+use super::efb::{round_z, z_pass, EfbMem, PeState, AA_HEIGHT};
 use super::raster::{Screen, Setup};
 use super::tev::PixelIn;
+use super::Seen;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
@@ -27,6 +28,11 @@ const BAND_ROWS: i32 = 8;
 pub(super) struct Target {
     color: *mut u32,
     depth: *mut u32,
+    len: usize,
+    /// Stored pixels in a row.
+    width: usize,
+    /// How many stored pixels, each way, stand for one of the console's.
+    scale: usize,
 }
 
 // SAFETY: a `Target` is only used to reach pixels of rows the user owns (see the module notes);
@@ -35,32 +41,38 @@ unsafe impl Send for Target {}
 unsafe impl Sync for Target {}
 
 impl Target {
-    pub(super) fn new(color: &mut [u32], depth: &mut [u32]) -> Target {
-        assert!(color.len() >= EFB_WIDTH * EFB_HEIGHT && depth.len() >= EFB_WIDTH * EFB_HEIGHT);
-        Target { color: color.as_mut_ptr(), depth: depth.as_mut_ptr() }
+    pub(super) fn new(color: &mut EfbMem, depth: &mut EfbMem) -> Target {
+        assert!(color.scale() == depth.scale() && color.len() == depth.len());
+        Target { color: color.as_mut_ptr(), depth: depth.as_mut_ptr(), len: color.len(), width: color.width(), scale: color.scale() }
+    }
+
+    /// Words from one plane of anti-aliasing samples to the next.
+    #[inline(always)]
+    fn plane(&self) -> usize {
+        self.width * AA_HEIGHT * self.scale
     }
 
     #[inline(always)]
     fn color(&self, idx: usize) -> u32 {
-        debug_assert!(idx < EFB_WIDTH * EFB_HEIGHT);
+        debug_assert!(idx < self.len);
         // SAFETY: idx is inside the EFB (the rasteriser clamps to it) and in a row this user owns.
         unsafe { *self.color.add(idx) }
     }
     #[inline(always)]
     fn set_color(&self, idx: usize, v: u32) {
-        debug_assert!(idx < EFB_WIDTH * EFB_HEIGHT);
+        debug_assert!(idx < self.len);
         // SAFETY: as above.
         unsafe { *self.color.add(idx) = v }
     }
     #[inline(always)]
     fn depth(&self, idx: usize) -> u32 {
-        debug_assert!(idx < EFB_WIDTH * EFB_HEIGHT);
+        debug_assert!(idx < self.len);
         // SAFETY: as above.
         unsafe { *self.depth.add(idx) }
     }
     #[inline(always)]
     fn set_depth(&self, idx: usize, v: u32) {
-        debug_assert!(idx < EFB_WIDTH * EFB_HEIGHT);
+        debug_assert!(idx < self.len);
         // SAFETY: as above.
         unsafe { *self.depth.add(idx) = v }
     }
@@ -71,6 +83,7 @@ impl Target {
         if !pe.z_enable {
             return true;
         }
+        let z = if pe.z16.is_some() { round_z(z, pe.z16) } else { z };
         if !z_pass(pe.z_func, z, self.depth(idx)) {
             return false;
         }
@@ -80,10 +93,10 @@ impl Target {
         true
     }
 
-    /// Blends one shaded pixel into the EFB.
+    /// Blends one shaded pixel into the EFB; (x, y) is where it is, for the dot pattern.
     #[inline]
-    pub(super) fn write_color(&self, pe: &PeState, idx: usize, src: [i32; 4]) {
-        let v = super::efb::blend(pe, self.color(idx), src);
+    pub(super) fn write_color(&self, pe: &PeState, idx: usize, src: [i32; 4], x: i32, y: i32) {
+        let v = super::efb::blend(pe, self.color(idx), src, x as u32, y as u32);
         self.set_color(idx, v);
     }
 }
@@ -127,20 +140,18 @@ pub(super) struct Job {
 }
 
 impl Job {
-    /// Draws the job's rows in `band`; returns the pixels written.
-    pub(super) fn run(&self, band: Band) -> u64 {
-        let mut pixels = 0;
+    /// Draws the job's rows in `band`, counting the pixels into `seen`.
+    pub(super) fn run(&self, band: Band, seen: &mut Seen) {
         for t in &self.tris {
-            raster_triangle(self.target, &self.setup, &t[0], &t[1], &t[2], band, &mut pixels);
+            raster_triangle(self.target, &self.setup, &t[0], &t[1], &t[2], band, seen);
         }
-        pixels
     }
 }
 
-/// Edge functions on a 1/16-pixel grid with the top-left fill rule, sampling at pixel centres;
-/// colours and texture coordinates interpolated with perspective correction, depth linear in
-/// screen space.
-pub(super) fn raster_triangle(target: Target, s: &Setup, v0: &Screen, v1: &Screen, v2: &Screen, band: Band, pixels: &mut u64) {
+/// Edge functions on a 1/16-pixel grid with the top-left fill rule, sampling at pixel centres
+/// (or at each pixel's three samples, with anti-aliasing); colours and texture coordinates
+/// interpolated with perspective correction, depth linear in screen space.
+pub(super) fn raster_triangle(target: Target, s: &Setup, v0: &Screen, v1: &Screen, v2: &Screen, band: Band, seen: &mut Seen) {
     let fx = |v: f32| (v * 16.0).round() as i64;
     let (p0, mut p1, mut p2) = (v0, v1, v2);
     let mut x = [fx(p0.x), fx(p1.x), fx(p2.x)];
@@ -159,11 +170,13 @@ pub(super) fn raster_triangle(target: Target, s: &Setup, v0: &Screen, v1: &Scree
     let maxx = x[0].max(x[1]).max(x[2]);
     let miny = y[0].min(y[1]).min(y[2]);
     let maxy = y[0].max(y[1]).max(y[2]);
-    // Pixels whose centres (16 * px + 8) are inside the box.
-    let px0 = (((minx - 8) as f64 / 16.0).ceil() as i32).max(s.sc.0);
-    let px1 = (((maxx - 8) as f64 / 16.0).floor() as i32).min(s.sc.2 - 1);
-    let py0 = (((miny - 8) as f64 / 16.0).ceil() as i32).max(s.sc.1);
-    let py1 = (((maxy - 8) as f64 / 16.0).floor() as i32).min(s.sc.3 - 1);
+    // Pixels whose centres (16 * px + 8) are inside the box. With anti-aliasing, pixels any part of
+    // which is (a sample can be up to a quarter pixel past its pixel's right or bottom edge).
+    let (low, high) = if s.samples.is_some() { (20, 0) } else { (8, 8) };
+    let px0 = (((minx - low) as f64 / 16.0).ceil() as i32).max(s.sc.0);
+    let px1 = (((maxx - high) as f64 / 16.0).floor() as i32).min(s.sc.2 - 1);
+    let py0 = (((miny - low) as f64 / 16.0).ceil() as i32).max(s.sc.1);
+    let py1 = (((maxy - high) as f64 / 16.0).floor() as i32).min(s.sc.3 - 1);
     if px0 > px1 || py0 > py1 || !band.any(py0, py1) {
         return;
     }
@@ -208,13 +221,114 @@ pub(super) fn raster_triangle(target: Target, s: &Setup, v0: &Screen, v1: &Scree
     // Edge values step by -dy*16 per pixel and dx*16 per row.
     let step_x: [i64; 3] = std::array::from_fn(|i| -edges[i].1 * 16);
     let num_chans = s.num_chans.max(1);
+    let one_console_pixel = 1.0 / s.scale as f32;
+    // The combiner for one pixel at (px, _) with these attributes: its colour and depth, or None
+    // when the alpha test drops it.
+    let mut shade = |px: i32, zi: u32, iw: f32, vals: &[f32; 34]| -> Option<([i32; 4], u32)> {
+        let w = if iw != 0.0 { 1.0 / iw } else { 0.0 };
+        let mut color = [[0i32; 4]; 2];
+        for c in 0..num_chans {
+            for ch in 0..4 {
+                color[c][ch] = (vals[c * 4 + ch] * w).clamp(0.0, 255.0) as i32;
+            }
+        }
+        for t in 0..s.num_tex {
+            let k = 8 + 3 * t;
+            let (sw, tw, mut qw) = (vals[k], vals[k + 1], vals[k + 2]);
+            if qw == 0.0 {
+                qw = 1e-20;
+            }
+            let (ss, ts) = s.pipe.tc_scale[t];
+            let iq = 1.0 / qw;
+            tex[t] = [sw * iq * ss, tw * iq * ts, 1.0];
+            if s.need_lod[t] {
+                let (sx, sy, tx, ty, qx, qy) = (ddx[k], ddy[k], ddx[k + 1], ddy[k + 1], ddx[k + 2], ddy[k + 2]);
+                let iq2 = iq * iq;
+                let dudx = (sx * qw - sw * qx) * iq2 * ss;
+                let dudy = (sy * qw - sw * qy) * iq2 * ss;
+                let dvdx = (tx * qw - tw * qx) * iq2 * ts;
+                let dvdy = (ty * qw - tw * qy) * iq2 * ts;
+                let rho = (dudx * dudx + dvdx * dvdx).max(dudy * dudy + dvdy * dvdy);
+                lods[t] = if rho > 0.0 { 0.5 * rho.log2() } else { -10.0 };
+            }
+        }
+        let further = s.pipe.fog_range.map_or(1.0, |r| r.at((px as f32 + 0.5) * one_console_pixel));
+        super::tev::shade(&s.pipe, &PixelIn { z: zi, color, tex: &tex, further }, &lods)
+    };
+    let early = s.pe.z_early && s.pe.z_enable;
+    let depth24 = |z: f32| z.clamp(0.0, 16_777_215.0) as u32;
     let fx0 = (px0 as f32 + 0.5) - x0;
     for py in py0..=py1 {
         if !band.has(py) {
             continue;
         }
-        let cy = (py * 16 + 8) as i64;
         let fy = (py as f32 + 0.5) - y0;
+        let mut z = z0 + dzx * fx0 + dzy * fy;
+        let mut iw = p0.inv_w + dwx * fx0 + dwy * fy;
+        for k in 0..nattr {
+            vals[k] = base[k] + ddx[k] * fx0 + ddy[k] * fy;
+        }
+
+        if let Some(samples) = &s.samples {
+            // Three samples a pixel: each has its own depth and its own say in whether the
+            // triangle covers it; the colour is worked out once.
+            for px in px0..=px1 {
+                if px > px0 {
+                    z += dzx;
+                    iw += dwx;
+                    for k in 0..nattr {
+                        vals[k] += ddx[k];
+                    }
+                }
+                let at = &samples[((py & 1) * 2 + (px & 1)) as usize];
+                let mut covered = [false; 3];
+                for (c, (sx, sy)) in covered.iter_mut().zip(at) {
+                    let (cx, cy) = ((px * 16 + sx) as i64, (py * 16 + sy) as i64);
+                    *c = (0..3).all(|i| eval(i, cx, cy) >= 0);
+                }
+                if covered == [false; 3] {
+                    continue;
+                }
+                let idx = py as usize * target.width + px as usize;
+                let own_z = |k: usize| depth24(z + dzx * (at[k].0 - 8) as f32 / 16.0 + dzy * (at[k].1 - 8) as f32 / 16.0);
+                if early {
+                    seen.stages[0] += 1;
+                    for k in 0..3 {
+                        covered[k] = covered[k] && target.depth_test(&s.pe, idx + k * target.plane(), own_z(k));
+                    }
+                    if covered == [false; 3] {
+                        continue;
+                    }
+                    seen.stages[1] += 1;
+                }
+                let zi = depth24(z);
+                let Some((out, z2)) = shade(px, zi, iw, &vals) else {
+                    continue;
+                };
+                seen.pixels += 1;
+                if !s.pe.z_early {
+                    seen.stages[2] += 1;
+                    for k in 0..3 {
+                        // A depth from a texture is the same for all three.
+                        let zk = if s.pipe.ztex_op != 0 { z2 } else { own_z(k) };
+                        covered[k] = covered[k] && target.depth_test(&s.pe, idx + k * target.plane(), zk);
+                    }
+                    if covered == [false; 3] {
+                        continue;
+                    }
+                    seen.stages[3] += 1;
+                }
+                seen.blended(px, py);
+                for k in 0..3 {
+                    if covered[k] {
+                        target.write_color(&s.pe, idx + k * target.plane(), out, px, py);
+                    }
+                }
+            }
+            continue;
+        }
+
+        let cy = (py * 16 + 8) as i64;
         let cx0 = (px0 * 16 + 8) as i64;
         let e = [eval(0, cx0, cy), eval(1, cx0, cy), eval(2, cx0, cy)];
         // The row's inside pixels, straight from the three edge functions (each is linear along
@@ -242,11 +356,6 @@ pub(super) fn raster_triangle(target: Target, s: &Setup, v0: &Screen, v1: &Scree
         }
         // The attributes at px0, stepped to the first inside pixel exactly as the old loop
         // stepped them (one addition a pixel), so every value is bit for bit what it was.
-        let mut z = z0 + dzx * fx0 + dzy * fy;
-        let mut iw = p0.inv_w + dwx * fx0 + dwy * fy;
-        for k in 0..nattr {
-            vals[k] = base[k] + ddx[k] * fx0 + ddy[k] * fy;
-        }
         for _ in 0..lo {
             z += dzx;
             iw += dwx;
@@ -263,47 +372,28 @@ pub(super) fn raster_triangle(target: Target, s: &Setup, v0: &Screen, v1: &Scree
                     vals[k] += ddx[k];
                 }
             }
-            let idx = py as usize * EFB_WIDTH + px as usize;
-            let zi = z.clamp(0.0, 16_777_215.0) as u32;
-            if s.pe.z_early && s.pe.z_enable && !target.depth_test(&s.pe, idx, zi) {
-                continue;
-            }
-            let w = if iw != 0.0 { 1.0 / iw } else { 0.0 };
-            let mut color = [[0i32; 4]; 2];
-            for c in 0..num_chans {
-                for ch in 0..4 {
-                    color[c][ch] = (vals[c * 4 + ch] * w).clamp(0.0, 255.0) as i32;
+            let idx = py as usize * target.width + px as usize;
+            let zi = depth24(z);
+            if early {
+                seen.stages[0] += 1;
+                if !target.depth_test(&s.pe, idx, zi) {
+                    continue;
                 }
+                seen.stages[1] += 1;
             }
-            for t in 0..s.num_tex {
-                let k = 8 + 3 * t;
-                let (sw, tw, mut qw) = (vals[k], vals[k + 1], vals[k + 2]);
-                if qw == 0.0 {
-                    qw = 1e-20;
-                }
-                let (ss, ts) = s.pipe.tc_scale[t];
-                let iq = 1.0 / qw;
-                tex[t] = [sw * iq * ss, tw * iq * ts, 1.0];
-                if s.need_lod[t] {
-                    let (sx, sy, tx, ty, qx, qy) = (ddx[k], ddy[k], ddx[k + 1], ddy[k + 1], ddx[k + 2], ddy[k + 2]);
-                    let iq2 = iq * iq;
-                    let dudx = (sx * qw - sw * qx) * iq2 * ss;
-                    let dudy = (sy * qw - sw * qy) * iq2 * ss;
-                    let dvdx = (tx * qw - tw * qx) * iq2 * ts;
-                    let dvdy = (ty * qw - tw * qy) * iq2 * ts;
-                    let rho = (dudx * dudx + dvdx * dvdx).max(dudy * dudy + dvdy * dvdy);
-                    lods[t] = if rho > 0.0 { 0.5 * rho.log2() } else { -10.0 };
-                }
-            }
-            let pin = PixelIn { z: zi, color, tex: &tex };
-            let Some((out, z2)) = super::tev::shade(&s.pipe, &pin, &lods) else {
+            let Some((out, z2)) = shade(px, zi, iw, &vals) else {
                 continue;
             };
-            *pixels += 1;
-            if !s.pe.z_early && !target.depth_test(&s.pe, idx, z2) {
-                continue;
+            seen.pixels += 1;
+            if !s.pe.z_early {
+                seen.stages[2] += 1;
+                if !target.depth_test(&s.pe, idx, z2) {
+                    continue;
+                }
+                seen.stages[3] += 1;
             }
-            target.write_color(&s.pe, idx, out);
+            seen.blended(px, py);
+            target.write_color(&s.pe, idx, out, px, py);
         }
     }
 }
@@ -325,7 +415,7 @@ struct State {
     busy: [bool; GROUPS],
     /// Helpers waiting for work.
     sleeping: usize,
-    pixels: u64,
+    seen: Seen,
     quit: bool,
 }
 
@@ -384,14 +474,14 @@ fn draw_group<'a>(s: &'a Shared, mut st: std::sync::MutexGuard<'a, State>, g: us
     let end = st.jobs.len();
     drop(st);
     let band = Band { index: g, count: GROUPS };
-    let mut pixels = 0;
+    let mut seen = Seen::default();
     for job in &batch {
-        pixels += job.run(band);
+        job.run(band, &mut seen);
     }
     let mut st = lock(s);
     st.done[g] = end;
     st.busy[g] = false;
-    st.pixels += pixels;
+    st.seen.add(&seen);
     s.finished.notify_all();
     st
 }
@@ -402,7 +492,7 @@ impl Threads {
         if count < 2 {
             return Threads::default();
         }
-        let state = State { jobs: Vec::new(), done: [0; GROUPS], busy: [false; GROUPS], sleeping: 0, pixels: 0, quit: false };
+        let state = State { jobs: Vec::new(), done: [0; GROUPS], busy: [false; GROUPS], sleeping: 0, seen: Seen::default(), quit: false };
         let shared = Arc::new(Shared { state: Mutex::new(state), work: Condvar::new(), finished: Condvar::new() });
         let handles = (0..count)
             .map(|index| {
@@ -417,11 +507,12 @@ impl Threads {
         self.handles.len()
     }
 
-    /// Draws the job: queued for the helpers, or now when there are none. Returns the pixels
-    /// written now (helpers' pixels are counted at `wait`).
-    pub(super) fn submit(&self, job: Job) -> u64 {
+    /// Draws the job: queued for the helpers, or now when there are none. Returns what
+    /// was drawn now (the helpers' is counted at `wait`).
+    pub(super) fn submit(&self, job: Job) -> Seen {
+        let mut seen = Seen::default();
         match &self.shared {
-            None => job.run(Band::ALL),
+            None => job.run(Band::ALL, &mut seen),
             Some(s) => {
                 let mut st = lock(s);
                 st.jobs.push(Arc::new(job));
@@ -430,20 +521,26 @@ impl Threads {
                 if wake {
                     s.work.notify_all();
                 }
-                0
             }
         }
+        seen
     }
 
-    /// Waits until every queued job is drawn, drawing groups itself meanwhile. Returns the
-    /// pixels the helpers wrote.
-    pub fn wait(&self) -> u64 {
+    /// Waits until every queued job is drawn (`finish`); returns what the helpers drew.
+    pub fn wait(&self) -> Seen {
+        self.finish();
+        self.shared.as_ref().map(|s| std::mem::take(&mut lock(s).seen)).unwrap_or_default()
+    }
+
+    /// Waits until every queued job is drawn, drawing groups itself meanwhile. What was drawn is
+    /// kept for the next `wait`.
+    pub fn finish(&self) {
         let Some(s) = &self.shared else {
-            return 0;
+            return;
         };
         let mut st = lock(s);
         if st.jobs.is_empty() {
-            return std::mem::take(&mut st.pixels);
+            return;
         }
         loop {
             if st.all_done() {
@@ -456,14 +553,13 @@ impl Threads {
         }
         st.jobs.clear();
         st.done = [0; GROUPS];
-        std::mem::take(&mut st.pixels)
     }
 }
 
 impl Drop for Threads {
     fn drop(&mut self) {
         // Finish what was queued (it writes into buffers that are still there), then stop.
-        self.wait();
+        self.finish();
         if let Some(s) = &self.shared {
             lock(s).quit = true;
             s.work.notify_all();

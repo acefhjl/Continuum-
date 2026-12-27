@@ -7,6 +7,14 @@ use std::sync::Arc;
 
 pub const EFB_WIDTH: usize = 640;
 pub const EFB_HEIGHT: usize = 528;
+/// Lines a picture with anti-aliasing has (the console's memory holds no more: each of its
+/// pixels is three samples).
+pub const AA_HEIGHT: usize = 264;
+/// Rows kept for the EFB: three planes of samples (`AA_HEIGHT` rows each) when a program draws
+/// with anti-aliasing; everything else uses the first `EFB_HEIGHT`.
+pub const EFB_ROWS: usize = 3 * AA_HEIGHT;
+/// The most the picture can be drawn sharper than the console did, in each direction.
+pub const MAX_SCALE: usize = 4;
 
 /// The EFB's colour or depth words: the drawer's own memory, or (with the GPU drawer) memory the
 /// graphics chip draws into and the processor reads directly (gpu/mod.rs), the same words in the
@@ -15,6 +23,8 @@ pub const EFB_HEIGHT: usize = 528;
 pub struct EfbMem {
     ptr: *mut u32,
     len: usize,
+    /// How many pixels, each way, stand for one of the console's (1: exactly the console's).
+    scale: usize,
     /// The memory itself: a Vec, or the GPU buffer it lives in (kept alive while it is used).
     _own: Vec<u32>,
     _gpu: Option<Arc<dyn std::any::Any + Send + Sync>>,
@@ -26,17 +36,51 @@ unsafe impl Send for EfbMem {}
 unsafe impl Sync for EfbMem {}
 
 impl EfbMem {
-    pub fn owned(mut v: Vec<u32>) -> EfbMem {
-        EfbMem { ptr: v.as_mut_ptr(), len: v.len(), _own: v, _gpu: None }
+    pub fn owned(mut v: Vec<u32>, scale: usize) -> EfbMem {
+        debug_assert_eq!(v.len(), Self::words(scale));
+        EfbMem { ptr: v.as_mut_ptr(), len: v.len(), scale, _own: v, _gpu: None }
+    }
+
+    pub fn filled(v: u32, scale: usize) -> EfbMem {
+        Self::owned(vec![v; Self::words(scale)], scale)
+    }
+
+    /// Words the colours (or the depths) take at a scale.
+    pub fn words(scale: usize) -> usize {
+        EFB_WIDTH * scale * EFB_ROWS * scale
+    }
+
+    pub fn scale(&self) -> usize {
+        self.scale
+    }
+
+    /// Pixels in a row.
+    pub fn width(&self) -> usize {
+        EFB_WIDTH * self.scale
+    }
+
+    /// The same picture at another scale: pixels repeated, or one picked (the middle one) out of
+    /// each square.
+    pub fn at_scale(&self, scale: usize) -> Vec<u32> {
+        if scale == self.scale {
+            return self.to_vec();
+        }
+        let (from, w) = (self.scale, self.width());
+        let mut out = Vec::with_capacity(Self::words(scale));
+        for y in 0..EFB_ROWS * scale {
+            let row = &self[((2 * y + 1) * from / (2 * scale)) * w..][..w];
+            out.extend((0..EFB_WIDTH * scale).map(|x| row[(2 * x + 1) * from / (2 * scale)]));
+        }
+        out
     }
 
     /// Words in GPU memory.
     ///
     /// # Safety
-    /// `ptr` must be valid for `len` words for as long as `keep` lives, and nothing else may use
+    /// `ptr` must be valid for `words(scale)` words for as long as `keep` lives, and nothing else may use
     /// them while this does (the GPU only while `Gx::sync` is not holding it back).
-    pub unsafe fn mapped(ptr: *mut u32, len: usize, keep: Arc<dyn std::any::Any + Send + Sync>) -> EfbMem {
-        EfbMem { ptr, len, _own: Vec::new(), _gpu: Some(keep) }
+    pub unsafe fn mapped(ptr: *mut u32, scale: usize, keep: Arc<dyn std::any::Any + Send + Sync>) -> EfbMem {
+        EfbMem { ptr, len: Self::words(scale), scale, _own: Vec::new(), _gpu: Some(keep) }
     }
 
     pub fn is_mapped(&self) -> bool {
@@ -59,22 +103,32 @@ impl std::ops::DerefMut for EfbMem {
     }
 }
 
+/// A copy is for a save state, so it is at the console's own size.
 impl Clone for EfbMem {
     fn clone(&self) -> Self {
-        EfbMem::owned(self.to_vec())
+        EfbMem::owned(self.at_scale(1), 1)
     }
 }
 
-// The same bytes as the Vec<u32> it used to be, so older save states still load.
+// The same bytes as the Vec<u32> it used to be, at the console's own size, so save states work
+// whatever the size they were made or are loaded at, and older ones still load. The rows past the
+// console's picture (anti-aliasing's third plane) are there only when something is in them.
 impl serde::Serialize for EfbMem {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        (**self).serialize(s)
+        let mut v = self.at_scale(1);
+        let end = EFB_WIDTH * EFB_HEIGHT;
+        if v[end..].iter().all(|w| *w == 0) {
+            v.truncate(end);
+        }
+        v.serialize(s)
     }
 }
 
 impl<'de> serde::Deserialize<'de> for EfbMem {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<EfbMem, D::Error> {
-        Vec::<u32>::deserialize(d).map(EfbMem::owned)
+        let mut v = Vec::<u32>::deserialize(d)?;
+        v.resize(EfbMem::words(1), 0);
+        Ok(EfbMem::owned(v, 1))
     }
 }
 
@@ -94,7 +148,61 @@ pub struct PeState {
     pub color_update: bool,
     pub alpha_update: bool,
     pub dst_alpha: Option<u8>,
+    /// The EFB's pixel format: 0 RGB8 with 24-bit depth, 1 RGBA6 with 24-bit depth, 2 RGB565 with
+    /// 16-bit depth, 3 24-bit depth (for copies).
     pub format: u32,
+    /// How 16-bit depth is squeezed (`squeeze_z`); None for 24-bit depth.
+    pub z16: Option<u8>,
+    /// Colours rounded to the EFB's format with the console's 2x2 dot pattern.
+    pub dither: bool,
+    /// The player asked for full colours: they are not rounded to the EFB's format at all.
+    pub full_color: bool,
+}
+
+/// How a program stores depth in 16 bits: (the most leading ones counted, bits kept after them).
+/// Near, middle and far spend 2, 3 and 4 bits on the count, so precision moves toward the far end.
+fn z16_shape(kind: u8) -> (u32, u32) {
+    match kind & 3 {
+        1 => (3, 14),
+        2 => (7, 13),
+        3 => (12, 12),
+        _ => (0, 16),
+    }
+}
+
+/// 24-bit depth as the 16 bits the console stores.
+pub fn squeeze_z(z: u32, kind: u8) -> u32 {
+    let (most, keep) = z16_shape(kind);
+    let ones = (!(z << 8)).leading_zeros().min(most);
+    // The zero that ends the run is implied (when the run is not as long as it can be).
+    let used = if ones < most { ones + 1 } else { ones };
+    let used = if most == 0 { 0 } else { used };
+    let rest = (z << (8 + used)) >> 8 & 0xFF_FFFF;
+    (ones << keep) | (rest >> (24 - keep))
+}
+
+/// The 24-bit depth 16 stored bits stand for (the bits that were dropped as zeros).
+pub fn unsqueeze_z(v: u32, kind: u8) -> u32 {
+    let (most, keep) = z16_shape(kind);
+    let ones = (v >> keep).min(most);
+    let used = if most == 0 {
+        0
+    } else if ones < most {
+        ones + 1
+    } else {
+        ones
+    };
+    let run = ((1u32 << ones) - 1) << (24 - ones);
+    run | (((v & ((1 << keep) - 1)) << (24 - keep)) >> used)
+}
+
+/// A depth as the EFB keeps it.
+#[inline]
+pub fn round_z(z: u32, z16: Option<u8>) -> u32 {
+    match z16 {
+        None => z,
+        Some(kind) => unsqueeze_z(squeeze_z(z, kind), kind),
+    }
 }
 
 #[inline]
@@ -152,9 +260,27 @@ fn mul(v: i32, f: i32) -> i32 {
     (v * (f + (f >> 7))) >> 8
 }
 
-/// Blends one shaded pixel `src` with the EFB pixel `dst_px` (as stored): the new stored value.
+/// The console's dot pattern: what is added to a colour before its lowest two bits are dropped, by
+/// the pixel's place in a 2x2 square. (Five-bit colours get twice as much.)
+const DOTS: [[i32; 2]; 2] = [[0, 2], [3, 1]];
+
+/// `quantize`, with the dot pattern: the colours in between two stored ones become a mix of both.
 #[inline]
-pub(super) fn blend(pe: &PeState, dst_px: u32, src: [i32; 4]) -> u32 {
+fn quantize_dots(c: [i32; 4], format: u32, x: u32, y: u32) -> [i32; 4] {
+    let d = DOTS[(y & 1) as usize][(x & 1) as usize];
+    let six = |v: i32| v - (v >> 6) + d;
+    let five = |v: i32| v - (v >> 5) + 2 * d;
+    match format {
+        1 => quantize([six(c[0]), six(c[1]), six(c[2]), c[3]], 1),
+        2 => quantize([five(c[0]), six(c[1]), five(c[2]), c[3]], 2),
+        _ => quantize(c, format),
+    }
+}
+
+/// Blends one shaded pixel `src` with the EFB pixel `dst_px` (as stored) at (x, y): the new stored
+/// value.
+#[inline]
+pub(super) fn blend(pe: &PeState, dst_px: u32, src: [i32; 4], x: u32, y: u32) -> u32 {
         let dst = unpack(dst_px);
         let has_alpha = pe.format == 1;
         let dst_a = if has_alpha { dst[3] } else { 255 };
@@ -220,7 +346,10 @@ pub(super) fn blend(pe: &PeState, dst_px: u32, src: [i32; 4]) -> u32 {
         if let Some(a) = pe.dst_alpha {
             out[3] = a as i32;
         }
-        let q = quantize(out, pe.format);
+        let mut q = if pe.dither { quantize_dots(out, pe.format, x, y) } else { quantize(out, pe.format) };
+        if pe.full_color {
+            q = [out[0], out[1], out[2], q[3]];
+        }
         let mut result = dst;
         if pe.color_update {
             result[0] = q[0];
@@ -231,6 +360,21 @@ pub(super) fn blend(pe: &PeState, dst_px: u32, src: [i32; 4]) -> u32 {
             result[3] = if has_alpha { q[3] } else { 255 };
         }
         pack(result)
+}
+
+/// The copy filter's taps: (line above, this one or below; sample plane; weight out of 64).
+struct Filter {
+    taps: Vec<(i32, usize, i32)>,
+}
+
+/// What the rows of one EFB copy share.
+struct Copying {
+    filter: Filter,
+    top: usize,
+    bottom: usize,
+    /// Whether the filter stops at the copy's own first and last line.
+    clamp: (bool, bool),
+    planes: usize,
 }
 
 impl Gx {
@@ -254,7 +398,21 @@ impl Gx {
             alpha_update: c0 & 0x10 != 0,
             dst_alpha: if c1 & 0x100 != 0 { Some((c1 & 0xFF) as u8) } else { None },
             format: ctl & 7,
+            z16: if ctl & 7 == 2 { Some(((ctl >> 3) & 3) as u8) } else { None },
+            dither: c0 & 4 != 0 && matches!(ctl & 7, 1 | 2) && !self.look.full_color,
+            full_color: self.look.full_color,
         }
+    }
+
+    /// Whether the program draws with anti-aliasing now (three samples a pixel): the RGB565 format
+    /// with multisampling on, and the player has not switched it off.
+    pub(super) fn antialiased(&self) -> bool {
+        self.bp[0x43] & 7 == 2 && self.bp[0] & 0x200 != 0 && self.look.antialias
+    }
+
+    /// Rows an EFB sample plane is away from the next, in stored rows.
+    pub(super) fn plane_rows(&self) -> usize {
+        AA_HEIGHT * self.efb_color.scale()
     }
 
     // ------------------------------------------------------------------ EFB copies
@@ -287,56 +445,99 @@ impl Gx {
         let ar = self.bp[0x4F];
         let gb = self.bp[0x50];
         let color = [(ar & 0xFF) as i32, ((gb >> 8) & 0xFF) as i32, (gb & 0xFF) as i32, ((ar >> 8) & 0xFF) as i32];
-        let q = quantize(color, pe.format);
-        let z = self.bp[0x51] & 0xFF_FFFF;
-        for y in y0..(y0 + h).min(EFB_HEIGHT) {
-            for x in x0..(x0 + w).min(EFB_WIDTH) {
-                let i = y * EFB_WIDTH + x;
-                let mut c = unpack(self.efb_color[i]);
-                if pe.color_update {
-                    c[0] = q[0];
-                    c[1] = q[1];
-                    c[2] = q[2];
+        let mut q = quantize(color, pe.format);
+        if pe.full_color {
+            q = [color[0], color[1], color[2], q[3]];
+        }
+        let z = round_z(self.bp[0x51] & 0xFF_FFFF, pe.z16);
+        // What is kept of the old pixel, and what the new one brings.
+        let new = pack(q);
+        let keep = if pe.color_update { 0 } else { 0xFFFF_FF00 } | if pe.alpha_update { 0 } else { 0xFF };
+        let (scale, width) = (self.efb_color.scale(), self.efb_color.width());
+        let (planes, rows) = if self.antialiased() { (3, AA_HEIGHT) } else { (1, EFB_HEIGHT) };
+        let (left, right) = (x0.min(EFB_WIDTH) * scale, (x0 + w).min(EFB_WIDTH) * scale);
+        for plane in 0..planes {
+            let first = plane * self.plane_rows();
+            for y in y0.min(rows) * scale..(y0 + h).min(rows) * scale {
+                let at = (first + y) * width + left..(first + y) * width + right;
+                if keep == 0 {
+                    self.efb_color[at.clone()].fill(new);
+                } else if keep != 0xFFFF_FFFF {
+                    for c in &mut self.efb_color[at.clone()] {
+                        *c = (*c & keep) | (new & !keep);
+                    }
                 }
-                if pe.alpha_update {
-                    c[3] = if pe.format == 1 { q[3] } else { 255 };
-                }
-                self.efb_color[i] = pack(c);
                 if pe.z_update {
-                    self.efb_depth[i] = z;
+                    self.efb_depth[at].fill(z);
                 }
             }
         }
     }
 
-    /// The copy filter's three row weights (above, this, below), out of 64.
-    fn copy_filter(&self) -> [i32; 3] {
+    /// The copy filter: which rows (lines up or down, and which sample plane) make one copied
+    /// line, and how much of each, out of 64. The console's seven weights are spread over the
+    /// line's own three samples and the nearest two of the lines above and below; without
+    /// anti-aliasing a line has one sample, which gets all of its line's weights.
+    fn copy_filter(&self) -> Filter {
         let a = self.bp[0x53];
         let b = self.bp[0x54];
         let c = |v: u32, k: u32| ((v >> (6 * k)) & 0x3F) as i32;
-        [c(a, 0) + c(a, 1), c(a, 2) + c(a, 3) + c(b, 0), c(b, 1) + c(b, 2)]
+        let w = [c(a, 0), c(a, 1), c(a, 2), c(a, 3), c(b, 0), c(b, 1), c(b, 2)];
+        let blur = self.look.deflicker;
+        let taps = match (self.antialiased(), blur) {
+            (true, true) => vec![(-1, 1, w[0]), (-1, 2, w[1]), (0, 0, w[2]), (0, 1, w[3]), (0, 2, w[4]), (1, 0, w[5]), (1, 1, w[6])],
+            (true, false) => vec![(0, 0, w[0] + w[1] + w[2]), (0, 1, w[3]), (0, 2, w[4] + w[5] + w[6])],
+            (false, true) => vec![(-1, 0, w[0] + w[1]), (0, 0, w[2] + w[3] + w[4]), (1, 0, w[5] + w[6])],
+            (false, false) => vec![(0, 0, w.iter().sum())],
+        };
+        Filter { taps: taps.into_iter().filter(|t| t.2 != 0).collect() }
     }
 
-    /// One source pixel through the vertical copy filter.
-    fn filtered(&self, x: usize, y: usize, top: usize, bottom: usize, clamp: (bool, bool), wts: &[i32; 3]) -> [i32; 4] {
-        let row = |yy: usize| unpack(self.efb_color[yy.min(EFB_HEIGHT - 1) * EFB_WIDTH + x.min(EFB_WIDTH - 1)]);
-        let up = if y == top && clamp.0 { y } else { y.saturating_sub(1) };
-        let down = if y + 1 >= bottom && clamp.1 { y } else { (y + 1).min(EFB_HEIGHT - 1) };
-        if wts == &[0, 64, 0] {
-            return row(y);
+    /// Stored row `sub` (of the `scale` that stand for it) of EFB line `y`, through the copy
+    /// filter: `n` stored pixels from `x` (past the right edge, the last one again).
+    fn filtered_row(&self, c: &Copying, y: usize, sub: usize, x: usize, n: usize, out: &mut Vec<[i32; 4]>) {
+        let (scale, width) = (self.efb_color.scale(), self.efb_color.width());
+        let rows = if c.planes > 1 { AA_HEIGHT } else { EFB_HEIGHT };
+        let row = |dy: i32, plane: usize| -> &[u32] {
+            let line = match dy {
+                -1 if y == c.top && c.clamp.0 => y,
+                -1 => y.saturating_sub(1),
+                1 if y + 1 >= c.bottom && c.clamp.1 => y,
+                1 => y + 1,
+                _ => y,
+            };
+            let at = (line.min(rows - 1) + plane * AA_HEIGHT) * scale + sub;
+            &self.efb_color[at * width..(at + 1) * width]
+        };
+        out.clear();
+        let x = x.min(width - 1);
+        let inside = n.min(width - x);
+        let own = &row(0, 0)[x..x + inside];
+        if let [(0, 0, 64)] = c.filter.taps[..] {
+            out.extend(own.iter().map(|p| unpack(*p)));
+        } else {
+            out.resize(inside, [0; 4]);
+            for (dy, plane, w) in &c.filter.taps {
+                for (o, p) in out.iter_mut().zip(&row(*dy, *plane)[x..x + inside]) {
+                    let p = unpack(*p);
+                    for k in 0..3 {
+                        o[k] += p[k] * w;
+                    }
+                }
+            }
+            for (o, p) in out.iter_mut().zip(own) {
+                for v in &mut o[..3] {
+                    *v = (*v >> 6).clamp(0, 255);
+                }
+                o[3] = (*p & 0xFF) as i32;
+            }
         }
-        let (a, b, c) = (row(up), row(y), row(down));
-        let mut o = [0; 4];
-        for k in 0..3 {
-            o[k] = ((a[k] * wts[0] + b[k] * wts[1] + c[k] * wts[2]) >> 6).clamp(0, 255);
-        }
-        o[3] = b[3];
-        o
+        let last = out[inside - 1];
+        out.resize(n, last);
     }
 
     #[allow(clippy::too_many_arguments)]
     fn copy_to_xfb(&mut self, ram: &mut Ram, ctl: u32, x0: usize, y0: usize, w: usize, h: usize, dest: u32, stride: u32) {
-        let clamp = (ctl & 1 != 0, ctl & 2 != 0);
         let gamma = match (ctl >> 7) & 3 {
             1 => 1.7f32,
             2 => 2.2,
@@ -346,40 +547,56 @@ impl Gx {
         for (v, l) in lut.iter_mut().enumerate() {
             *l = if gamma == 1.0 { v as i32 } else { ((v as f32 / 255.0).powf(1.0 / gamma) * 255.0 + 0.5) as i32 };
         }
-        let wts = self.copy_filter();
+        let copying = self.copying(ctl, y0, h);
         let f2f = (ctl >> 12) & 3;
         let (first, step, lines_in) = if f2f >= 2 { ((f2f - 2) as usize, 2, h.div_ceil(2)) } else { (0, 1, h) };
         let yscale = if ctl & (1 << 10) != 0 { (self.bp[0x4E] & 0x1FF).max(1) as usize } else { 256 };
         let lines_out = if yscale == 256 { lines_in } else { ((lines_in - 1) * 256 / yscale + 1).min(1024) };
-        // Line by line, each from its three EFB rows (the filter's above, this and below), the
-        // same arithmetic as `filtered` pixel by pixel. Big copies are shared out over threads:
-        // a picture a frame, on the CPU's own thread, was a sixth of the time in 2D games.
-        let pass = wts == [0, 64, 0];
-        let efb = &self.efb_color;
-        let line_of = |j: usize, line: &mut [u8], rgb: &mut Vec<[i32; 3]>| {
-            let src_line = (j * yscale) >> 8;
-            let sy = y0 + first + src_line.min(lines_in - 1) * step;
-            let up = if sy == y0 && clamp.0 { sy } else { sy.saturating_sub(1) };
-            let down = if sy + 1 >= y0 + h && clamp.1 { sy } else { (sy + 1).min(EFB_HEIGHT - 1) };
-            let row = |yy: usize| &efb[yy.min(EFB_HEIGHT - 1) * EFB_WIDTH..yy.min(EFB_HEIGHT - 1) * EFB_WIDTH + EFB_WIDTH];
-            let (ra, rb, rc) = (row(up), row(sy), row(down));
-            rgb.clear();
-            for x in 0..w {
-                let xx = (x0 + x).min(EFB_WIDTH - 1);
-                let b = unpack(rb[xx]);
-                let c = if pass {
-                    [b[0], b[1], b[2]]
+        // Line by line, each from its EFB rows through the filter. Big copies are shared out over
+        // threads: a picture a frame, on the CPU's own thread, was a sixth of the time in 2D games.
+        // At a sharper scale each line is `scale` rows, kept for the screen (sharp.rs), and what
+        // main memory gets is their average.
+        let scale = self.efb_color.scale();
+        let this = &*self;
+        let line_of = |j: usize, line: &mut [u8], sharp: &mut [u32], rgb: &mut Vec<[i32; 4]>, sums: &mut Vec<[i32; 3]>| {
+            sums.clear();
+            sums.resize(w, [0; 3]);
+            for k in 0..scale {
+                let (y, sub) = if step == 1 {
+                    let row = ((j * scale + k) * yscale >> 8).min(lines_in * scale - 1);
+                    (y0 + row / scale, row % scale)
                 } else {
-                    let (a, cc) = (unpack(ra[xx]), unpack(rc[xx]));
-                    let f = |k: usize| ((a[k] * wts[0] + b[k] * wts[1] + cc[k] * wts[2]) >> 6).clamp(0, 255);
-                    [f(0), f(1), f(2)]
+                    (y0 + first + ((j * yscale) >> 8).min(lines_in - 1) * step, k)
                 };
-                rgb.push([lut[c[0] as usize], lut[c[1] as usize], lut[c[2] as usize]]);
+                this.filtered_row(&copying, y, sub, x0 * scale, w * scale, rgb);
+                for c in rgb.iter_mut() {
+                    for v in &mut c[..3] {
+                        *v = lut[*v as usize];
+                    }
+                }
+                for (s, px) in sums.iter_mut().zip(rgb.chunks_exact(scale)) {
+                    for c in px {
+                        for n in 0..3 {
+                            s[n] += c[n];
+                        }
+                    }
+                }
+                if scale > 1 {
+                    for (o, c) in sharp[k * w * scale..].iter_mut().zip(rgb.iter()) {
+                        *o = ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | c[2] as u32;
+                    }
+                }
+            }
+            if scale > 1 {
+                let n = (scale * scale) as i32;
+                for s in sums.iter_mut() {
+                    *s = s.map(|v| (v + n / 2) / n);
+                }
             }
             let y = |c: [i32; 3]| ((66 * c[0] + 129 * c[1] + 25 * c[2] + 128) >> 8) + 16;
             for xp in (0..w).step_by(2) {
-                let a = rgb[xp];
-                let b = if xp + 1 < w { rgb[xp + 1] } else { a };
+                let a = sums[xp];
+                let b = if xp + 1 < w { sums[xp + 1] } else { a };
                 let (ra, ga, ba) = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2);
                 let u = ((-38 * ra - 74 * ga + 112 * ba + 128) >> 8) + 128;
                 let v = ((112 * ra - 94 * ga - 18 * ba + 128) >> 8) + 128;
@@ -393,30 +610,46 @@ impl Gx {
         };
         let bytes = w * 2;
         let mut out = vec![0u8; lines_out * bytes];
-        let threads = if lines_out * w >= 100_000 { (self.draw.count() + 1).min(8) } else { 1 };
-        if threads > 1 && bytes > 0 {
-            let per = lines_out.div_ceil(threads);
-            std::thread::scope(|sc| {
-                for (t, chunk) in out.chunks_mut(per * bytes).enumerate() {
-                    let line_of = &line_of;
+        // Rows of the sharper picture one line takes (none at the console's own size).
+        let row = if scale > 1 { w * scale * scale } else { 0 };
+        let mut sharp = vec![0u32; lines_out * row];
+        let threads = if lines_out * w * scale * scale >= 100_000 { (self.draw.count() + 1).min(8) } else { 1 };
+        let per = lines_out.div_ceil(threads);
+        let run = |t: usize, chunk: &mut [u8], mut sharp: &mut [u32]| {
+            let mut rgb = Vec::with_capacity(w * scale);
+            let mut sums = Vec::with_capacity(w);
+            for (k, line) in chunk.chunks_mut(bytes).enumerate() {
+                let (a, b) = sharp.split_at_mut(row);
+                line_of(t * per + k, line, a, &mut rgb, &mut sums);
+                sharp = b;
+            }
+        };
+        std::thread::scope(|sc| {
+            let mut rest = &mut sharp[..];
+            for (t, chunk) in out.chunks_mut(per * bytes).enumerate() {
+                let (mine, others) = std::mem::take(&mut rest).split_at_mut(chunk.len() / bytes * row);
+                rest = others;
+                let run = &run;
+                if threads > 1 {
                     sc.spawn(move || {
                         super::draw::interactive_thread();
-                        let mut rgb = Vec::with_capacity(w);
-                        for (k, line) in chunk.chunks_mut(bytes).enumerate() {
-                            line_of(t * per + k, line, &mut rgb);
-                        }
+                        run(t, chunk, mine);
                     });
+                } else {
+                    run(t, chunk, mine);
                 }
-            });
-        } else if bytes > 0 {
-            let mut rgb = Vec::with_capacity(w);
-            for (j, line) in out.chunks_mut(bytes).enumerate() {
-                line_of(j, line, &mut rgb);
             }
-        }
+        });
         for j in 0..lines_out {
             ram.write(dest + j as u32 * stride, &out[j * bytes..(j + 1) * bytes]);
         }
+        if scale > 1 {
+            self.sharp.keep_picture(super::sharp::Picture { dest, stride, width: w, lines: lines_out, scale, rgb: sharp, yuv: out, serial: 0 });
+        }
+    }
+
+    fn copying(&self, ctl: u32, y0: usize, h: usize) -> Copying {
+        Copying { filter: self.copy_filter(), top: y0, bottom: y0 + h, clamp: (ctl & 1 != 0, ctl & 2 != 0), planes: if self.antialiased() { 3 } else { 1 } }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -425,129 +658,160 @@ impl Gx {
         let intensity = ctl & (1 << 15) != 0;
         let half = ctl & (1 << 9) != 0;
         let depth = self.pe_state().format == 3;
-        let clamp = (ctl & 1 != 0, ctl & 2 != 0);
-        let wts = self.copy_filter();
+        let copying = self.copying(ctl, y0, h);
         let (ow, oh) = if half { (w.div_ceil(2), h.div_ceil(2)) } else { (w, h) };
-        // Source sample at output (x, y): RGBA, or depth as (z >> 16, z >> 8, z, 0).
-        let src = |g: &Gx, x: usize, y: usize| -> [i32; 4] {
-            let one = |xx: usize, yy: usize| -> [i32; 4] {
+        let scale = self.efb_color.scale();
+        let width = self.efb_color.width();
+        let lum = |c: &[i32; 4]| (((66 * c[0] + 129 * c[1] + 25 * c[2] + 128) >> 8) + 16).clamp(0, 255);
+        // One texel as the format stores it.
+        let encode = |c: &[i32; 4]| -> u32 {
+            let one8 = || -> i32 {
                 if depth {
-                    let z = g.efb_depth[yy.min(EFB_HEIGHT - 1) * EFB_WIDTH + xx.min(EFB_WIDTH - 1)];
-                    [((z >> 16) & 255) as i32, ((z >> 8) & 255) as i32, (z & 255) as i32, 255]
+                    match fmt {
+                        9 => c[1],
+                        10 => c[2],
+                        _ => c[0],
+                    }
+                } else if intensity {
+                    lum(c)
                 } else {
-                    g.filtered(xx, yy, y0, y0 + h, clamp, &wts)
+                    match fmt {
+                        7 => c[3],
+                        9 => c[1],
+                        10 => c[2],
+                        _ => c[0],
+                    }
                 }
             };
-            if half {
-                let (sx, sy) = (x0 + 2 * x, y0 + 2 * y);
-                let (a, b, c, d) = (one(sx, sy), one(sx + 1, sy), one(sx, sy + 1), one(sx + 1, sy + 1));
-                let mut o = [0; 4];
-                for k in 0..4 {
-                    o[k] = (a[k] + b[k] + c[k] + d[k] + 2) >> 2;
+            let v = match fmt {
+                0 => one8() >> 4,
+                1 | 7 | 8 | 9 | 10 => one8(),
+                2 => (c[3] & 0xF0) | (if intensity { lum(c) } else { c[0] } >> 4),
+                3 | 11 | 12 => {
+                    let (hi, lo) = if depth {
+                        match fmt {
+                            12 => (c[1], c[2]),
+                            _ => (c[0], c[1]),
+                        }
+                    } else {
+                        match fmt {
+                            3 => (c[3], if intensity { lum(c) } else { c[0] }),
+                            11 => (c[1], c[0]),
+                            _ => (c[2], c[1]),
+                        }
+                    };
+                    (hi << 8) | lo
                 }
-                o
+                4 => ((c[0] >> 3) << 11) | ((c[1] >> 2) << 5) | (c[2] >> 3),
+                5 if c[3] >= 0xE0 => 0x8000 | ((c[0] >> 3) << 10) | ((c[1] >> 3) << 5) | (c[2] >> 3),
+                5 => ((c[3] >> 5) << 12) | ((c[0] >> 4) << 8) | ((c[1] >> 4) << 4) | (c[2] >> 4),
+                6 => {
+                    let c = if intensity && !depth {
+                        // YUVA8.
+                        let u = (((-38 * c[0] - 74 * c[1] + 112 * c[2] + 128) >> 8) + 128).clamp(0, 255);
+                        let v = (((112 * c[0] - 94 * c[1] - 18 * c[2] + 128) >> 8) + 128).clamp(0, 255);
+                        [lum(c), u, v, c[3]]
+                    } else {
+                        *c
+                    };
+                    (c[3] << 24) | (c[0] << 16) | (c[1] << 8) | c[2]
+                }
+                _ => 0,
+            };
+            v as u32
+        };
+        // Bits per texel, the block shape the format is stored in, and a block's bytes.
+        let (bits, bw, bh, bytes) = match fmt {
+            0 => (4, 8, 8, 32),
+            1 | 2 | 7 | 8 | 9 | 10 => (8, 8, 4, 32),
+            6 => (32, 4, 4, 64),
+            _ => (16, 4, 4, 32),
+        };
+        // The texels row by row: colour, or depth as (z >> 16, z >> 8, z, 255). At a sharper scale
+        // `scale` rows a line are kept for drawing (sharp.rs) and main memory gets their average
+        // (for a depth, the middle one).
+        let source = |g: &Gx, row: usize, out: &mut Vec<[i32; 4]>| {
+            let (y, sub) = (y0 + row / scale, row % scale);
+            let n = if half { 2 * ow * scale } else { ow * scale };
+            if depth {
+                let at = (y.min(EFB_HEIGHT - 1) * scale + sub) * width;
+                let line = &g.efb_depth[at..at + width];
+                out.clear();
+                out.extend((x0 * scale..x0 * scale + n).map(|x| {
+                    let z = line[x.min(width - 1)];
+                    [((z >> 16) & 255) as i32, ((z >> 8) & 255) as i32, (z & 255) as i32, 255]
+                }));
             } else {
-                one(x0 + x, y0 + y)
+                g.filtered_row(&copying, y, sub, x0 * scale, n, out);
             }
         };
-        let lum = |c: &[i32; 4]| (((66 * c[0] + 129 * c[1] + 25 * c[2] + 128) >> 8) + 16).clamp(0, 255);
-        // Bits per texel and the block shape the format is stored in.
-        let (bw, bh, bytes) = match fmt {
-            0 => (8, 8, 32),
-            1 | 7 | 8 | 9 | 10 => (8, 4, 32),
-            2 => (8, 4, 32),
-            6 => (4, 4, 64),
-            _ => (4, 4, 32),
-        };
-        let blocks_x = ow.div_ceil(bw);
-        let blocks_y = oh.div_ceil(bh);
-        let mut block = vec![0u8; bytes];
-        for by in 0..blocks_y {
-            for bx in 0..blocks_x {
-                block.iter_mut().for_each(|b| *b = 0);
-                for iy in 0..bh {
-                    for ix in 0..bw {
-                        let (x, y) = (bx * bw + ix, by * bh + iy);
-                        let c = src(self, x.min(ow - 1), y.min(oh - 1));
-                        let i = iy * bw + ix;
-                        let one8 = |c: &[i32; 4]| -> u8 {
-                            if depth {
-                                match fmt {
-                                    9 => c[1] as u8,
-                                    10 => c[2] as u8,
-                                    _ => c[0] as u8,
-                                }
-                            } else if intensity {
-                                lum(c) as u8
-                            } else {
-                                match fmt {
-                                    7 => c[3] as u8,
-                                    9 => c[1] as u8,
-                                    10 => c[2] as u8,
-                                    _ => c[0] as u8,
-                                }
-                            }
-                        };
-                        match fmt {
-                            0 => {
-                                let v = one8(&c) >> 4;
-                                block[i / 2] |= if ix & 1 == 0 { v << 4 } else { v };
-                            }
-                            1 | 7 | 8 | 9 | 10 => block[i] = one8(&c),
-                            2 => {
-                                let iv = if intensity { lum(&c) } else { c[0] } as u8;
-                                block[i] = ((c[3] as u8) & 0xF0) | (iv >> 4);
-                            }
-                            3 | 11 | 12 => {
-                                let (hi, lo) = if depth {
-                                    match fmt {
-                                        12 => (c[1] as u8, c[2] as u8),
-                                        _ => (c[0] as u8, c[1] as u8),
-                                    }
-                                } else {
-                                    match fmt {
-                                        3 => (c[3] as u8, if intensity { lum(&c) } else { c[0] } as u8),
-                                        11 => (c[1] as u8, c[0] as u8),
-                                        _ => (c[2] as u8, c[1] as u8),
-                                    }
-                                };
-                                block[i * 2] = hi;
-                                block[i * 2 + 1] = lo;
-                            }
-                            4 => {
-                                let v = (((c[0] as u16) >> 3) << 11) | (((c[1] as u16) >> 2) << 5) | ((c[2] as u16) >> 3);
-                                block[i * 2..i * 2 + 2].copy_from_slice(&v.to_be_bytes());
-                            }
-                            5 => {
-                                let v = if c[3] >= 0xE0 {
-                                    0x8000 | (((c[0] as u16) >> 3) << 10) | (((c[1] as u16) >> 3) << 5) | ((c[2] as u16) >> 3)
-                                } else {
-                                    (((c[3] as u16) >> 5) << 12) | (((c[0] as u16) >> 4) << 8) | (((c[1] as u16) >> 4) << 4) | ((c[2] as u16) >> 4)
-                                };
-                                block[i * 2..i * 2 + 2].copy_from_slice(&v.to_be_bytes());
-                            }
-                            6 => {
-                                let c = if intensity && !depth {
-                                    // YUVA8.
-                                    let y = lum(&c);
-                                    let u = (((-38 * c[0] - 74 * c[1] + 112 * c[2] + 128) >> 8) + 128).clamp(0, 255);
-                                    let v = (((112 * c[0] - 94 * c[1] - 18 * c[2] + 128) >> 8) + 128).clamp(0, 255);
-                                    [y, u, v, c[3]]
-                                } else {
-                                    c
-                                };
-                                block[i * 2] = c[3] as u8;
-                                block[i * 2 + 1] = c[0] as u8;
-                                block[32 + i * 2] = c[1] as u8;
-                                block[32 + i * 2 + 1] = c[2] as u8;
-                            }
-                            _ => {}
+        let mut raw = vec![0u32; ow * oh];
+        let mut sharp = vec![0u32; if scale > 1 { ow * oh * scale * scale } else { 0 }];
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        let mut sums: Vec<[i32; 4]> = Vec::new();
+        for y in 0..oh {
+            sums.clear();
+            sums.resize(ow, [0; 4]);
+            for k in 0..scale {
+                let row = y * scale + k;
+                if half {
+                    source(self, 2 * row, &mut a);
+                    source(self, 2 * row + 1, &mut b);
+                    for x in 0..ow * scale {
+                        a[x] = std::array::from_fn(|c| (a[2 * x][c] + a[2 * x + 1][c] + b[2 * x][c] + b[2 * x + 1][c] + 2) >> 2);
+                    }
+                    a.truncate(ow * scale);
+                } else {
+                    source(self, row, &mut a);
+                }
+                if scale == 1 {
+                    std::mem::swap(&mut a, &mut sums);
+                    break;
+                }
+                for (o, c) in sharp[row * ow * scale..].iter_mut().zip(&a) {
+                    *o = encode(c);
+                }
+                for (s, px) in sums.iter_mut().zip(a.chunks_exact(scale)) {
+                    if depth {
+                        if k == scale / 2 {
+                            *s = px[scale / 2];
+                        }
+                    } else {
+                        px.iter().for_each(|c| (0..4).for_each(|n| s[n] += c[n]));
+                    }
+                }
+            }
+            if scale > 1 && !depth {
+                let n = (scale * scale) as i32;
+                sums.iter_mut().for_each(|s| *s = s.map(|v| (v + n / 2) / n));
+            }
+            for (o, c) in raw[y * ow..].iter_mut().zip(&sums) {
+                *o = encode(c);
+            }
+        }
+        let mut block = [0u8; 64];
+        for by in 0..oh.div_ceil(bh) {
+            for bx in 0..ow.div_ceil(bw) {
+                block.fill(0);
+                for i in 0..bw * bh {
+                    let (x, y) = ((bx * bw + i % bw).min(ow - 1), (by * bh + i / bw).min(oh - 1));
+                    let v = raw[y * ow + x];
+                    match bits {
+                        4 => block[i / 2] |= if i & 1 == 0 { (v << 4) as u8 } else { v as u8 },
+                        8 => block[i] = v as u8,
+                        16 => block[i * 2..i * 2 + 2].copy_from_slice(&(v as u16).to_be_bytes()),
+                        _ => {
+                            block[i * 2..i * 2 + 2].copy_from_slice(&((v >> 16) as u16).to_be_bytes());
+                            block[32 + i * 2..32 + i * 2 + 2].copy_from_slice(&(v as u16).to_be_bytes());
                         }
                     }
                 }
-                let at = dest + by as u32 * stride + (bx * bytes) as u32;
-                ram.write(at, &block);
+                ram.write(dest + by as u32 * stride + (bx * bytes) as u32, &block[..bytes]);
             }
+        }
+        if scale > 1 {
+            let row_bytes = (ow.div_ceil(bw) * bytes) as u32;
+            self.sharp.keep_texture(ram, dest, stride == row_bytes, row_bytes as usize * oh.div_ceil(bh), (ow as u32, oh as u32), bits, scale, sharp);
         }
     }
 
@@ -559,13 +823,21 @@ impl Gx {
         if x >= EFB_WIDTH || y >= EFB_HEIGHT {
             return 0;
         }
-        let i = y * EFB_WIDTH + x;
+        // The middle of the pixels that stand for this one.
+        let scale = self.efb_color.scale();
+        let i = (y * scale + scale / 2) * self.efb_color.width() + x * scale + scale / 2;
         if pa & (1 << 22) != 0 {
-            self.efb_depth[i]
+            let z = self.efb_depth[i];
+            // 16-bit depth reads as it is stored.
+            self.pe_state().z16.map_or(z, |kind| squeeze_z(z, kind))
         } else {
-            let c = self.efb_color[i];
-            // ARGB.
-            c.rotate_right(8)
+            // ARGB, with the alpha a program asked to see: none, full, or the pixel's own.
+            let c = self.efb_color[i].rotate_right(8);
+            match self.pe_regs[4] & 3 {
+                0 => c & 0x00FF_FFFF,
+                1 => c | 0xFF00_0000,
+                _ => c,
+            }
         }
     }
 
@@ -576,11 +848,19 @@ impl Gx {
         if x >= EFB_WIDTH || y >= EFB_HEIGHT {
             return;
         }
-        let i = y * EFB_WIDTH + x;
-        if pa & (1 << 22) != 0 {
-            self.efb_depth[i] = v & 0xFF_FFFF;
-        } else {
-            self.efb_color[i] = v.rotate_left(8);
+        let z = self.pe_state().z16.map_or(v & 0xFF_FFFF, |kind| unsqueeze_z(v & 0xFFFF, kind));
+        let planes = if self.antialiased() { 3 } else { 1 };
+        let (scale, w) = (self.efb_color.scale(), self.efb_color.width());
+        for row in (0..planes).flat_map(|p| (0..scale).map(move |k| (y + p * AA_HEIGHT) * scale + k)) {
+            if row >= EFB_ROWS * scale {
+                break;
+            }
+            let at = row * w + x * scale..row * w + (x + 1) * scale;
+            if pa & (1 << 22) != 0 {
+                self.efb_depth[at].fill(z);
+            } else {
+                self.efb_color[at].fill(v.rotate_left(8));
+            }
         }
     }
 }
