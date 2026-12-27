@@ -262,6 +262,8 @@ final class MetalCanvas: UIView {
     func stop() {
         displayLink?.invalidate()
         displayLink = nil
+        // Nothing polls the motors once the loop is gone.
+        RumblePlayer.shared.stop()
     }
 
     /// Starts the frame loop only while a game is open, and stops it when the library is showing.

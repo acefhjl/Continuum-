@@ -73,6 +73,17 @@ pub struct Ppu {
     pub frame_ready: bool,
     /// The first frame after the LCD is switched on is not shown, as on hardware.
     skip_frame: bool,
+    /// Dots from the start of VBlank to the LCD going off, and since then (`OFF_LONG` when it
+    /// went off outside VBlank).
+    #[serde(skip, default = "off_long")]
+    off_for: u32,
+    /// The picture that stays up while the LCD is off only for a moment (`Shown`).
+    #[serde(skip)]
+    kept: Option<Box<Shown>>,
+    /// The picture goes to a television, which has no LCD to go blank (a Super Game Boy keeps
+    /// the last one). gb.rs sets it.
+    #[serde(skip)]
+    pub on_tv: bool,
     /// The dot mode 0 starts at on this line (mode 3 is 172 dots plus SCX and sprite delays).
     #[serde(default)]
     /// The dot mode 3 ends and HBlank begins on this line (set at dot 80 from
@@ -274,6 +285,25 @@ fn all_layers() -> u8 {
     7
 }
 
+/// A picture: its dots, and their shades and sources on a Game Boy.
+#[derive(Clone)]
+struct Shown {
+    frame: Vec<u32>,
+    shade: Vec<u8>,
+    source: Vec<u8>,
+}
+
+/// Longer off than any short pause.
+const OFF_LONG: u32 = 0x1_0000;
+/// How long after VBlank began a Color's LCD can come back on with its picture still up: the next
+/// one then arrives in time. Any later and the screen goes white first. (SameBoy, which has it
+/// from a console: `frame_repeat_countdown`.) A Game Boy's always goes white.
+const OFF_SHORT: u32 = 1824;
+
+fn off_long() -> u32 {
+    OFF_LONG
+}
+
 fn blank_bytes() -> Vec<u8> {
     vec![0; W * H]
 }
@@ -350,6 +380,9 @@ impl Default for Ppu {
             frame: blank(),
             frame_ready: false,
             skip_frame: false,
+            off_for: OFF_LONG,
+            kept: None,
+            on_tv: false,
             hblank_at: 252,
             cgb: false,
             cgb_hardware: false,
@@ -606,6 +639,19 @@ impl Ppu {
         self.ly < 144 && self.clock.end != 0 && self.dot >= self.clock.end + from
     }
 
+    /// A whole frame has gone by with the LCD off: the screen is empty.
+    pub fn frame_off(&mut self) {
+        if !self.on() && !self.on_tv {
+            self.go_white();
+        }
+    }
+
+    fn go_white(&mut self) {
+        self.frame.fill(0x00FF_FFFF);
+        self.shade.fill(0);
+        self.source.fill(0);
+    }
+
     pub fn write_lcdc(&mut self, v: u8) -> bool {
         let was = self.on();
         self.scan();
@@ -619,6 +665,7 @@ impl Ppu {
             // An HBlank copy waiting for its HBlank gets it as the picture stops.
             self.clock.hdma_go |= self.mode != 0;
             self.clock.next = LINE;
+            self.off_for = if self.ly >= 144 { u32::from(self.ly - 144) * u32::from(LINE) + u32::from(self.dot) } else { OFF_LONG };
             self.ly = 0;
             self.dot = 0;
             self.mode = 0;
@@ -638,6 +685,8 @@ impl Ppu {
             self.wy_hit = false;
             self.fifo.win_carry = false;
             self.skip_frame = true;
+            self.kept = (self.on_tv || self.cgb_hardware && self.off_for <= OFF_SHORT)
+                .then(|| Box::new(Shown { frame: self.frame.clone(), shade: self.shade.clone(), source: self.source.clone() }));
             let c = &mut self.clock;
             c.found.clear();
             (c.ly, c.cmp, c.end, c.next) = (0, 0, 0, MODE_3);
@@ -816,6 +865,8 @@ impl Ppu {
                 self.next_line(&mut irq);
             }
             irq.stat |= self.asks_soon();
+        } else if self.off_for < OFF_LONG {
+            self.off_for += 1;
         }
         // A write's one-dot effects last for the dot after it lands, and no longer.
         self.landed.wx_fresh = false;
@@ -1039,7 +1090,10 @@ impl Ppu {
                     irq.stat |= self.vblank_asks();
                     if self.skip_frame {
                         self.skip_frame = false;
-                        self.frame.iter_mut().for_each(|p| *p = 0x00FF_FFFF);
+                        match self.kept.take() {
+                            Some(k) => (self.frame, self.shade, self.source) = (k.frame, k.shade, k.source),
+                            None => self.go_white(),
+                        }
                     }
                     self.frame_ready = true;
                 }
@@ -1357,6 +1411,55 @@ mod tests {
 
     /// A line of dots.
     const LINE: usize = 456;
+
+    /// A console with a red picture up, which goes `at` dots into VBlank with the LCD off, and
+    /// stays off for `off` dots. Then the first frame after it.
+    fn after_a_pause(mut p: Ppu, at: u32, off: u32) -> u32 {
+        p.lcdc = 0x91;
+        while !p.frame_ready {
+            p.tick();
+        }
+        p.frame.fill(0x00FF_0000);
+        p.shade.fill(3);
+        for _ in 0..at {
+            p.tick();
+        }
+        p.write_lcdc(0x11);
+        for _ in 0..off {
+            p.tick();
+        }
+        p.write_lcdc(0x91);
+        p.frame_ready = false;
+        while !p.frame_ready {
+            p.tick();
+        }
+        assert_eq!(p.frame[0] == 0x00FF_FFFF, p.shade[0] == 0, "the dots and the shades are one picture");
+        p.frame[0]
+    }
+
+    /// Checked against SameBoy: its Color keeps the picture up to the same dot.
+    #[test]
+    fn a_colour_keeps_its_picture_when_the_lcd_is_off_for_a_moment() {
+        let colour = || Ppu { cgb_hardware: true, ..Ppu::default() };
+        assert_eq!(after_a_pause(colour(), 100, 1000), 0x00FF_0000, "back in time for the next picture");
+        assert_eq!(after_a_pause(colour(), 100, 3000), 0x00FF_FFFF, "too late: the screen went white");
+        assert_eq!(after_a_pause(Ppu::default(), 100, 1000), 0x00FF_FFFF, "a Game Boy always goes white");
+        assert_eq!(after_a_pause(Ppu { on_tv: true, ..Ppu::default() }, 100, 3000), 0x00FF_0000, "a television has no LCD");
+    }
+
+    #[test]
+    fn the_screen_is_white_while_the_lcd_is_off() {
+        for (on_tv, white) in [(false, true), (true, false)] {
+            let mut p = Ppu { lcdc: 0x91, on_tv, ..Ppu::default() };
+            p.frame.fill(0x00FF_0000);
+            p.shade.fill(3);
+            p.frame_off();
+            assert_eq!(p.frame[0], 0x00FF_0000, "the LCD is on");
+            p.lcdc = 0x11;
+            p.frame_off();
+            assert_eq!((p.frame[0] == 0x00FF_FFFF, p.shade[0] == 0), (white, white));
+        }
+    }
 
     /// The window's Y match is only made while the window is switched on, so a game that
     /// switches it on after the line WY names has gone by waits for the next frame.
