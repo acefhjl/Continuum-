@@ -103,6 +103,9 @@ const SPECS: &[Spec] = &[
     (c"video", c"catari_blend", c"Smooth flicker",
      c"Many games flash things every other frame; this blends two frames to steady them.",
      &[(c"off", c"Off"), (c"light", c"Light"), (c"on", c"Half and half")], c"off"),
+    (c"video", c"catari_composite", c"TV colour mixing",
+     c"A TV ran fine stripes together into new colours, and a few games were drawn for that.",
+     &[(c"auto", c"Games made for it"), (c"on", c"Every game"), (c"off", c"Off")], c"auto"),
     (c"audio", c"catari_volume", c"Volume", c"", PCT, c"100"),
     (c"audio", c"catari_tia_volume", c"Console sound (TIA)", c"", PCT, c"100"),
     (c"audio", c"catari_pokey_volume", c"Cartridge sound (POKEY)",
@@ -111,6 +114,9 @@ const SPECS: &[Spec] = &[
      c"The FM music chip in the XM expansion module.", PCT, c"100"),
     (c"audio", c"catari_bupchip_volume", c"Cartridge music (BupChip)",
      c"The music player on the Rikki & Vikki cartridge.", PCT, c"100"),
+    (c"audio", c"catari_sound_mix", c"Sound mixing",
+     c"On the console, voices playing together don't add up fully, so a voice alone stands out more.",
+     &[(c"console", c"Like the console"), (c"even", c"Even")], c"console"),
     (c"audio", c"catari_lowpass", c"Soften the sound",
      c"Takes the harsh edge off the TIA's tones.", OFF_ON, c"off"),
     (c"audio", c"catari_lowpass_level", c"Softening strength", c"Higher takes away more of the high notes.",
@@ -185,6 +191,14 @@ pub enum Hsc {
     Off,
 }
 
+/// Which games get the TV's mixing of fine stripes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Composite {
+    Auto,
+    On,
+    Off,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SlowIo {
     Auto,
@@ -204,11 +218,13 @@ pub struct Settings {
     pub brightness: u8,
     pub overscan: bool,
     pub blend: u8,
+    pub composite: Composite,
     pub volume: u8,
     pub tia_volume: u8,
     pub pokey_volume: u8,
     pub ym_volume: u8,
     pub bupchip_volume: u8,
+    pub even_mix: bool,
     pub lowpass: bool,
     pub lowpass_level: u8,
     pub sound_rate: u32,
@@ -238,11 +254,13 @@ impl Default for Settings {
             brightness: 100,
             overscan: false,
             blend: 0,
+            composite: Composite::Auto,
             volume: 100,
             tia_volume: 100,
             pokey_volume: 100,
             ym_volume: 100,
             bupchip_volume: 100,
+            even_mix: false,
             lowpass: false,
             lowpass_level: 60,
             sound_rate: 48_000,
@@ -303,11 +321,17 @@ pub fn parse(get: impl Fn(&CStr) -> Option<String>) -> Settings {
         Some("on") => 50,
         _ => 0,
     };
+    s.composite = match get(c"catari_composite").as_deref() {
+        Some("on") => Composite::On,
+        Some("off") => Composite::Off,
+        _ => Composite::Auto,
+    };
     s.volume = pct(c"catari_volume");
     s.tia_volume = pct(c"catari_tia_volume");
     s.pokey_volume = pct(c"catari_pokey_volume");
     s.ym_volume = pct(c"catari_ym_volume");
     s.bupchip_volume = pct(c"catari_bupchip_volume");
+    s.even_mix = get(c"catari_sound_mix").is_some_and(|v| v == "even");
     s.lowpass = on(c"catari_lowpass", false);
     s.lowpass_level = get(c"catari_lowpass_level").and_then(|v| v.parse().ok()).unwrap_or(60).clamp(5, 95);
     s.sound_rate = match get(c"catari_sound_rate").as_deref() {

@@ -289,3 +289,33 @@ fn the_keypad_answers_the_row_the_program_picks() {
         assert_eq!(m.sys.read(INPT[port]) & 0x80, 0x80);
     }
 }
+
+#[test]
+fn a_program_that_sets_nothing_has_one_fire_button_and_one_that_sets_the_direction_alone_has_two() {
+    // Port B's register starts at 0, so making bits 2 and 4 outputs is enough (One-on-One Basketball
+    // and Worm! count on it). Until then either button is the fire line and their own lines stay low.
+    for port in 0..2 {
+        let mut m = console(port, PortKind::Joystick);
+        let pot = 8 + 2 * port as u16;
+        for (button, own) in [(0, pot + 1), (1, pot)] {
+            m.sys.input.buttons[port][button] = true;
+            m.sys.write(CTLSWB, 0x00);
+            let lines = |m: &mut Atari7800| [pot, pot + 1, INPT[port]].map(|a| m.sys.read(a) & 0x80);
+            assert_eq!(lines(&mut m), [0, 0, 0], "port {port}, button {button}: one-button mode");
+            m.sys.write(CTLSWB, 0x14);
+            let want = [pot, pot + 1].map(|a| if a == own { 0x80 } else { 0 });
+            assert_eq!(lines(&mut m), [want[0], want[1], 0x80], "port {port}, button {button}: two-button mode");
+            m.sys.input.buttons[port][button] = false;
+        }
+    }
+}
+
+#[test]
+fn a_stick_pulls_its_line_low_even_where_the_program_drives_it() {
+    let mut m = console(0, PortKind::Joystick);
+    m.sys.write(SWCHA, 0xF0);
+    m.sys.write(CTLSWA, 0xFF); // all outputs: $F0 on the pins
+    assert_eq!(m.sys.read(SWCHA), 0xF0);
+    m.sys.input.dirs[0][0] = true; // up, bit 4
+    assert_eq!(m.sys.read(SWCHA), 0xE0);
+}

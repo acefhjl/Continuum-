@@ -14,11 +14,11 @@
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::Mutex;
 
-use crate::cart::Cart;
+use crate::cart::{self, Cart};
 use crate::cheats::Cheats;
 use crate::controllers::{mega, Pad, SNES_BUTTONS};
 use crate::machine::{Atari7800, PortKind, Region};
-use crate::options::{Hsc, Port, Settings, SlowIo, XmWhen};
+use crate::options::{Composite, Hsc, Port, Settings, SlowIo, XmWhen};
 
 #[repr(C)]
 pub struct RetroSystemInfo {
@@ -155,6 +155,8 @@ struct Core {
     lines_shown: u32,
     frame: Vec<u32>,
     prev: Vec<u32>,
+    /// The game was drawn for a TV that runs fine stripes together.
+    for_composite: bool,
     /// The difficulty switches as the buttons left them, and the buttons last frame.
     switches: [bool; 2],
     held: [bool; 2],
@@ -175,6 +177,7 @@ impl Core {
     fn apply(&mut self) {
         self.palette = crate::palette::build(self.s.palette, self.s.saturation, self.s.brightness);
         self.m.sys.input.difficulty_a = self.switches;
+        self.m.sys.even_mix = self.s.even_mix;
     }
 }
 
@@ -493,6 +496,7 @@ pub unsafe extern "C" fn retro_load_game(game: *const RetroGameInfo) -> bool {
         lines_shown,
         frame: vec![0; 320 * lines_shown as usize],
         prev: Vec::new(),
+        for_composite: cart::drawn_for_composite(data),
         switches: s.difficulty_a,
         held: [false; 2],
         lp: [0.0; 2],
@@ -739,6 +743,22 @@ unsafe fn read_pads(core: &mut Core, input: InputFn) {
     }
 }
 
+/// The picture as a TV shows it through the aerial lead: two dots are one beat of the colour signal,
+/// so a TV can't tell stripes a dot wide from colour and shows what they add up to. Each dot becomes
+/// a quarter of each neighbour and half of itself, which leaves nothing of such stripes. (What
+/// colour they gave besides differed from TV to TV, and isn't guessed at.)
+fn mix_stripes(frame: &mut [u32], width: usize) {
+    for row in frame.chunks_exact_mut(width) {
+        let mut left = row[0];
+        for x in 0..width {
+            let (here, right) = (row[x], row[(x + 1).min(width - 1)]);
+            let part = |s: u32| (((left >> s & 0xFF) + 2 * (here >> s & 0xFF) + (right >> s & 0xFF) + 2) / 4) << s;
+            row[x] = part(16) | part(8) | part(0);
+            left = here;
+        }
+    }
+}
+
 /// A keypad key's size on the picture.
 const KEY_W: i32 = 32;
 const KEY_H: i32 = 28;
@@ -832,6 +852,11 @@ pub unsafe extern "C" fn retro_run() {
     let pic = core.m.picture(core.first_line, core.lines_shown);
     for (o, &c) in core.frame.iter_mut().zip(pic) {
         *o = core.palette[c as usize];
+    }
+    match core.s.composite {
+        Composite::On => mix_stripes(&mut core.frame, w),
+        Composite::Auto if core.for_composite => mix_stripes(&mut core.frame, w),
+        _ => {}
     }
     if core.s.blend > 0 {
         let b = core.s.blend as u32;

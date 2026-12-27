@@ -292,6 +292,16 @@ fn board_from_mapper(mut head: u16, len: usize) -> (Kind, Pokeys, bool) {
     (kind, pokeys, pokey_reads)
 }
 
+/// Whether a game file was drawn for a TV that runs fine stripes together into new colours: the
+/// header says so, or it is one of the two known to be.
+pub fn drawn_for_composite(data: &[u8]) -> bool {
+    let header = data.len() >= 128 && &data[1..10] == b"ATARI7800";
+    let crc = crc32(if header { &data[128..] } else { data });
+    let known = crate::cart_list::KNOWN.iter().find(|k| k.crc == crc);
+    header && data[57] != 0xFF && data[57] & 0x02 != 0
+        || known.is_some_and(|k| k.title.starts_with("Tower Toppler") || k.title.starts_with("Jinks"))
+}
+
 impl Cart {
     /// Reads a cartridge file: with an .a78 header, or headerless (found by its contents in the
     /// known-cartridge list, or by its size).
@@ -856,6 +866,12 @@ impl Cart {
             s += p.clock();
         }
         s
+    }
+
+    /// The POKEYs' volumes as they stand, as `mix` has them come out.
+    pub fn pokeys_out(&self) -> u32 {
+        let all = [&self.pokey, &self.pokey2, &self.pokey3];
+        all.into_iter().flatten().map(|p| crate::mix::mix().pokey(p.channel_levels())).sum()
     }
 
     /// Whether an interrupt the cartridge wires to the processor is asserted.

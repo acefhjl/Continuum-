@@ -68,6 +68,15 @@ Pick cAtari first (Settings, Cores, Core for Atari 7800 games).
    picture. It rolls with your finger.
 6. Cheats: add a code for a 7800 game, written address:value like 2085:09. It works while it is on and
    stops when you turn it off.
+7. M.I.A.: reach level 2. It carries on instead of freezing or glitching.
+8. Choplifter!: fly along. No stray line high in the sky.
+9. Pole Position II: choose each track. Xenophobe, Karateka or Ace of Aces if you have them: nothing
+   flickers, jumps or shakes that didn't before.
+10. Tower Toppler: the bricks are solid colours, not fine stripes. ⋯, Core settings, "TV colour mixing"
+   turns that off.
+11. Rikki & Vikki: play a level or two; picture and music hold up.
+12. Listen to Ballblazer or Commando. If you liked it better before, set "Sound mixing" to Even and tell
+   me.
 
 ## Build 263 (27 December 2026): cBoy's four phases
 

@@ -163,6 +163,10 @@ impl Xm {
     pub fn clock_pokey(&mut self) -> u8 {
         self.pokey.clock()
     }
+
+    pub fn pokey_out(&self) -> u32 {
+        crate::mix::mix().pokey(self.pokey.channel_levels())
+    }
 }
 
 #[cfg(test)]

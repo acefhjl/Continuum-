@@ -55,6 +55,8 @@ start straight away; the player's own BIOS (ProSystem's file names) can play the
   CoreTone 1.2.2cz translated to Rust, under its zlib licence. It keeps the notice and is marked
   as altered, with the changes listed at its top (only the music part, and safe answers where the
   C would crash or hang). The app's open-source credits name it.
+- `mix.rs`: how a chip's voices add up on its one pin: the TIA's as Stella has it, POKEY's from Avery
+  Lee's measurements of real chips (a setting, `catari_sound_mix`, adds them evenly as before).
 - `controllers.rs`: every controller past the stick, the gun, the paddles and the SaveKey, as port
   lines. Read as 7800basic, the Mega 7800's maker and the snes2atari's author read them. Anything
   that rolls spreads a frame's steps over the frame, 100 at most, so a program can count them.
@@ -63,7 +65,7 @@ start straight away; the player's own BIOS (ProSystem's file names) can play the
 - `savekey.rs`: the SaveKey's 24LC256 EEPROM, by the data sheet.
 - `palette.rs`: our own YIQ colour model, fitted to MAME's measured palettes (NTSC "Atari", PAL,
   and the warm-up stages Cool, Warm, Hot).
-- `libretro.rs`, `options.rs`: the core: 31 settings (`.kiro/notes/docs/A7800_OPTIONS_INVENTORY.md`),
+- `libretro.rs`, `options.rs`: the core: 33 settings (`.kiro/notes/docs/A7800_OPTIONS_INVENTORY.md`),
   save states, battery saves (the High Score Cartridge's RAM, then the SaveKey's 32 KB), memory for
   achievements and cheats, the picture's shape. A state ends with the controllers' part, after the
   machine, so older states (which end with the machine) still load. Its size is limited on reading.
@@ -157,6 +159,10 @@ How the app's buttons reach the new controllers:
   sit side by side with mismatched capitals (`catari_frontend.rs`).
 - The RIOT's timer against Stella, which has the same chip, on a 2600 port of the same test
   (`tests/riot_stella.rs`): MAME reads INTIM 2-3 lower, from rounding in its clock arithmetic.
+- The buttons as a real console gives them (`tests/controllers.rs`): in one-button mode the two buttons'
+  own lines stay low, and making port B's bits 2 and 4 outputs is enough for two buttons
+  (One-on-One Basketball, Worm!). ProSystem's comments say both were tried on hardware; MAME gives the
+  buttons' lines in either mode. A stick pulls its line low even where the program drives it high.
 - The libretro core end to end (`tests/libretro.rs`) and through the app's engine
   (`crates/emulator-bridge/tests/catari_frontend.rs`, with `CATARI_SO`).
 - Unit tests for every board MAME doesn't have (BankSet, Souper, POKEY at $0440/$0800, .cdf), as the
@@ -175,6 +181,20 @@ How the app's buttons reach the new controllers:
 - MAME reads POKEY registers as they were when POKEY last caught up with the processor (it runs
   POKEY in slices of time), and loses a processor cycle at each POKEY access. cAtari reads POKEY at
   the exact clock and loses nothing. Writes in the test come just after a WSYNC, where both agree.
+
+## The homebrew makers' list of games that trip up emulators (27 December 2026)
+
+Each cause on it, checked in cAtari. The games themselves are commercial and weren't run here.
+
+- M.I.A.'s level 2 and Choplifter!'s sky (lines nothing drives): fixed, `tests/open_bus.rs`.
+- Games that count on exact timing (Xenophobe, Summer Games, Ace of Aces, Karateka, Alien Brigade,
+  Pole Position II's track choice, for which other emulators have a patch): timing is the circuit's
+  now, with no patches, `tests/maria_circuit.rs`.
+- One-on-One Basketball and Worm! (two buttons by the direction alone): right, now with a test.
+- Lists that end on any byte with bits 0 to 4 and 6 clear, bank writes all over $8000-$BFFF, starting
+  on bank 0, POKEY's random numbers and 16-bit channels: right before, matching MAME and the circuit.
+- Tower Toppler and Jinks (colours made by the TV): the TV colour mixing setting. What colour cast the
+  stripes had besides differed from TV to TV and isn't guessed at.
 
 ## What is approximate, or not there yet
 

@@ -29,8 +29,11 @@
   Amiga mice, and typed cheat codes like `2085:09`.
 - The homebrew makers' BankSet test cartridges (ten) and SNES pad test cartridge come out right. The
   processor tests now fail when their files are missing instead of passing.
-- **Not done:** the comparison with ProSystem on finished games (no game free to download was found),
-  and the Souper board and a POKEY at $0440 (no free test program).
+- **Later that day:** M.I.A.'s level 2 and Choplifter!'s sky fixed (at their documented cause; the games
+  themselves weren't run). The graphics chip and processor now match the console's own circuit on
+  every step and dot of random test cartridges, US and European. The Souper board (Rikki & Vikki) had
+  two mistakes, fixed. New settings: TV colour mixing, Sound mixing.
+- **Not done:** the comparison with ProSystem on finished games (no game free to download was found).
 - **Untested on a phone.** Steps in TESTING.md, "Next install, not built yet: cAtari".
 
 **27 December 2026, the build after 262: cBoy's four phases. In build 263, handed over.**

@@ -108,7 +108,9 @@ impl Riot {
         let o = offset & 0x1F;
         let t = now / TICK;
         match o & 0x07 {
-            0 => (self.pa_out & self.pa_ddr) | (pa_in & !self.pa_ddr),
+            // Port A reads its pins, and a stick pulls one low whatever the chip puts on it; port B
+            // reads what it puts out.
+            0 => self.pa_drive() & pa_in,
             1 => self.pa_ddr,
             2 => (self.pb_out & self.pb_ddr) | (pb_in & !self.pb_ddr),
             3 => self.pb_ddr,

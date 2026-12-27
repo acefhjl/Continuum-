@@ -422,3 +422,31 @@ fn a_state_from_before_the_new_controllers_still_loads() {
     run(1);
     retro_unload_game();
 }
+
+#[test]
+fn a_tv_runs_fine_stripes_together_in_the_games_drawn_for_it() {
+    let _one = ONE.lock().unwrap();
+    let shown = |setting: &str, drawn_for_it: bool| {
+        let mut data = cart();
+        data[57] = if drawn_for_it { 0x02 } else { 0x00 };
+        let _data = start_with(&[("catari_composite", setting)], data);
+        run(20);
+        let picture = SEEN.lock().unwrap().picture.clone();
+        retro_unload_game();
+        picture
+    };
+    let sharp = shown("off", true);
+    let mixed: Vec<u32> = sharp
+        .chunks_exact(320)
+        .flat_map(|row| {
+            (0..320usize).map(|x| {
+                let (l, r) = (row[x.saturating_sub(1)], row[(x + 1).min(319)]);
+                [16, 8, 0].map(|s| ((l >> s & 0xFF) + 2 * (row[x] >> s & 0xFF) + (r >> s & 0xFF) + 2) / 4 << s).iter().sum()
+            })
+        })
+        .collect();
+    assert_ne!(sharp, mixed);
+    assert_eq!(shown("on", false), mixed);
+    assert_eq!(shown("auto", true), mixed, "the header asks for it");
+    assert_eq!(shown("auto", false), sharp);
+}

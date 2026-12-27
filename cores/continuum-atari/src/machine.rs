@@ -21,6 +21,7 @@ use crate::cheats::Cheats;
 use crate::controllers::{mega, Pad};
 use crate::m6502::{Bus, M6502};
 use crate::maria::Maria;
+use crate::mix::{mix, STEP};
 use crate::riot::Riot;
 use crate::savekey::{self, SaveKey};
 use crate::tia::TiaSound;
@@ -251,6 +252,12 @@ pub struct Sys {
     /// runs; and reads bits nothing drives as 0, where the bus keeps its last byte.
     #[serde(skip)]
     pub as_mame: bool,
+    /// A chip's voices add up evenly, and not as on their one pin (`mix`).
+    #[serde(skip)]
+    pub even_mix: bool,
+    /// The POKEYs' level as it comes out.
+    #[serde(skip)]
+    pokey_out: u32,
     // ---- sound ----
     /// The TIA's sound clock as a fraction of MARIA clocks: `tia_num / tia_den` per step.
     tia_num: u64,
@@ -362,6 +369,8 @@ impl Sys {
             line_start: 0,
             slow_io: false,
             as_mame: false,
+            even_mix: false,
+            pokey_out: 0,
             tia_num: 228,
             tia_den: 1,
             tia_next: 228,
@@ -567,6 +576,11 @@ impl Sys {
                 if let Some(log) = self.pokey_log.as_mut() {
                     log.push(self.pokey_level);
                 }
+                self.pokey_out = if self.even_mix {
+                    self.pokey_level as u32 * STEP
+                } else {
+                    self.cart.pokeys_out() + self.xm.as_ref().map_or(0, |x| x.pokey_out())
+                };
                 self.pokey_next += CYCLE;
             }
             if next == ym_at {
@@ -589,8 +603,8 @@ impl Sys {
             if next == out_at {
                 let p = (out_at - self.out_last).max(1) as f32;
                 self.out.push(Sample {
-                    tia: self.mix_tia as f32 / p,
-                    pokey: self.mix_pokey as f32 / p,
+                    tia: self.mix_tia as f32 / STEP as f32 / p,
+                    pokey: self.mix_pokey as f32 / STEP as f32 / p,
                     ym: (self.mix_ym.0 as f32 / p, self.mix_ym.1 as f32 / p),
                     covox: if self.cart.covox.is_some() { self.mix_covox as f32 / p - 128.0 } else { 0.0 },
                     bup: (self.mix_bup.0 as f32 / p, self.mix_bup.1 as f32 / p),
@@ -645,8 +659,9 @@ impl Sys {
     fn mix_to(&mut self, t: u64) {
         if t > self.mix_from {
             let dt = t - self.mix_from;
-            self.mix_tia += self.tia_level as u64 * dt;
-            self.mix_pokey += self.pokey_level as u64 * dt;
+            let tia = if self.even_mix { self.tia_level as u32 * STEP } else { mix().tia(self.tia_level) };
+            self.mix_tia += tia as u64 * dt;
+            self.mix_pokey += self.pokey_out as u64 * dt;
             if let Some(c) = self.cart.covox {
                 self.mix_covox += c as u64 * dt;
             }
@@ -944,10 +959,16 @@ impl Sys {
         let b = &self.input.buttons;
         let (p, fire) = if reg < 0x0C { ((reg as usize - 8) / 2, false) } else { (reg as usize - 0x0C, true) };
         let paddles = self.ports[p] == PortKind::Paddles;
-        if !fire {
-            return if paddles { self.paddle_charged(reg as usize - 8) } else { b[p][1 - (reg as usize & 1)] };
-        }
         let one_button = if p == 0 { self.p1_one_button } else { self.p2_one_button };
+        if !fire {
+            // The two buttons have lines of their own only while the program has the port set for
+            // them; otherwise either one pulls the fire line, and these stay low. (MAME gives both.)
+            return if paddles {
+                self.paddle_charged(reg as usize - 8)
+            } else {
+                b[p][1 - (reg as usize & 1)] && (self.as_mame || !one_button)
+            };
+        }
         match self.ports[p] {
             PortKind::LightGun if p == 0 => !self.gun_lit(),
             _ if paddles => true,

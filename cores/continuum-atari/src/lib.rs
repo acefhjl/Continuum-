@@ -13,6 +13,7 @@ pub mod m6502;
 pub mod machine;
 pub mod libretro;
 pub mod maria;
+pub mod mix;
 pub mod options;
 pub mod palette;
 pub mod pokey;

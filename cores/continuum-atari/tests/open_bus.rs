@@ -32,7 +32,8 @@ fn the_tia_drives_its_top_bits_and_the_rest_is_the_last_byte_on_the_bus() {
         ("INPT4", &[0xA5u8, 0x0C][..], 0x8Cu8, 0x0Cu8),
         ("INPT4 at $010C: the address's high byte came last", &[0xAD, 0x0C, 0x01], 0x81, 0x01),
         ("INPT4 at $001C", &[0xA5, 0x1C], 0x9C, 0x1C),
-        ("INPT0, high when pressed", &[0xA5, 0x08], 0x08, 0x88),
+        // lda #$14, sta CTLSWB: two buttons.
+        ("INPT0, high when pressed", &[0xA9, 0x14, 0x8D, 0x83, 0x02, 0xA5, 0x08], 0x08, 0x88),
         // `lda $4C,x` with X = $C0 reads $4C on its way to $0C, and $FF is there.
         ("INPT4, after a byte of RAM", &[0xB5, 0x4C], 0xFF, 0x7F),
         ("a collision register, after a byte of RAM", &[0xB5, 0x47], 0x3F, 0x3F),

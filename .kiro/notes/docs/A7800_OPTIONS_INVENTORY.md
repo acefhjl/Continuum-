@@ -21,10 +21,10 @@ the emulator's own computer screen). Read from each emulator's own code at the c
 
 ## In cAtari (27 October)
 
-31 settings (`cores/continuum-atari/src/options.rs`), in four groups: System (TV system, console
+33 settings (`cores/continuum-atari/src/options.rs`), in four groups: System (TV system, console
 start-up screen, High Score Cartridge, XM expansion module, slow chip access), Picture (colours, colour strength,
-brightness, whole picture, smooth flicker), Sound (volume, console sound, cartridge sound,
-expansion module sound, cartridge music, soften the sound and its strength, sample rate), Controls (controller 1 and 2, trak-ball, mouse and
+brightness, whole picture, smooth flicker, TV colour mixing), Sound (volume, console sound, cartridge sound,
+expansion module sound, cartridge music, sound mixing, soften the sound and its strength, sample rate), Controls (controller 1 and 2, trak-ball, mouse and
 wheel speed, the keypad on the picture, dual-stick games, the two
 difficulty switches and how their buttons work, opposite directions, light gun crosshair, its colour,
 its aim both ways).
@@ -63,6 +63,11 @@ its aim both ways).
   ProSystem does, with no setting needed: its .cdf names them).
 - Whole picture (`catari_overscan`), smooth flicker (`catari_blend`, light or half and half), opposite
   directions, the light gun's crosshair (on/off, eight colours) and aim (both ways).
+- TV colour mixing (`catari_composite`: Games made for it, the default; Every game; Off): stripes a dot
+  wide become the colour they add up to, as on a TV. The header names the games; Tower Toppler and
+  Jinks are known without one. JS7800 does it by the header, with no setting.
+- Sound mixing (`catari_sound_mix`: Like the console, the default; Even): two or more voices on one
+  chip add up to less than their sum, as on the chips' one pin.
 - The SaveKey/AtariVox, and the boards beyond MAME's (BankSet, Souper, POKEY at $0440 and $0800), with
   no setting needed: the header names them.
 

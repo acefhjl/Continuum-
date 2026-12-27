@@ -38,7 +38,10 @@ new yes.
 
 The owner asked for the five other cores to be worked on at the same time, each separately. This part
 is cAtari only: `docs/ATARI7800_CORE.md` has what was added, how the buttons reach the new
-controllers, and what is still unproven (Souper, POKEY at $0440, finished games against ProSystem).
+controllers, and what is still unproven (finished games against ProSystem). The same day, later: open
+bus, MARIA's timing against her circuit (`tests/maria/make.sh`, needs Verilator and MiSTer's sources),
+the Souper board, POKEY's other addresses, button modes, `mix.rs`, `catari_composite`. A save state's
+last part (`Sys::held`) grew; older states load.
 Pushed with `[skip ci]`, in no install. A new build needs a new yes.
 
 ## START HERE (27 December 2026, the build after 262): cBoy's four phases
