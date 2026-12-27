@@ -24,7 +24,7 @@ use crate::vdp::Vdp;
 use crate::z80;
 
 /// How the cartridge banks its ROM (SMS Power, "Mappers").
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Mapper {
     /// Sega's own: $FFFC-$FFFF, the first KiB fixed.
     #[default]
@@ -62,6 +62,30 @@ pub enum Mapper {
     /// 8 KiB of RAM at $8000 (The Castle), or 2 KiB seen four times (Othello).
     CartRam8,
     CartRam2,
+    // New ones go last: save states hold a mapper by its place in this list.
+    /// Korean collections, each picking its game its own way (`Bus::collection`), from here to
+    /// `MegaFff0`. Zemina's Best 25, 39 and 88: one write to $8000.
+    Zemina8000,
+    /// Zemina's 4 in 1: the top half of a write to $0000, upside down.
+    Zemina4in1,
+    /// 11 games: a write to $2000 picks 32 KiB for the bottom, seen again at $8000.
+    Sms32k,
+    /// Two MSX games: a write to $2000 picks 32 KiB for $4000.
+    Msx32k,
+    /// Super Game World and the like: four 8 KiB slots picked at $0000, $0100, $0200 and $0300.
+    Msx8k0300,
+    /// Super Game 45, by $FFFE; Super Game 52, 180 and 200, by $BFFC; 150 and 270, by $FFF3 and
+    /// $FFFC.
+    SuperFffe,
+    SuperBffc,
+    SuperFff3,
+    /// Mega Mode Super Game and the like: a game picked at $FFF5 or $FFF0, which then banks
+    /// itself with $FFFE and $FFFF.
+    MegaFff5,
+    MegaFff0,
+    /// Seo Jin's Super Game 11 in 1: Sega's banking inside a game picked at $FFF0, the ROM's top
+    /// data line turned over.
+    SeoJin,
 }
 
 impl Mapper {
@@ -70,6 +94,8 @@ impl Mapper {
         match self {
             Mapper::Codemasters | Mapper::HiCom => [0, 1, 0],
             Mapper::FourPak => [0, 0, 0],
+            Mapper::MegaFff5 => [0, 1, 1],
+            Mapper::MegaFff0 => [0, 1, 0],
             _ => [0, 1, 2],
         }
     }
@@ -118,7 +144,8 @@ pub struct Bus {
     /// other fields marked "carried beside", saved after the rest of the state (sms.rs).
     #[serde(skip)]
     pub eeprom: Eeprom,
-    /// `FourPak`'s $3FFE and $BFFF as written, `Korean188`'s one register: carried beside.
+    /// `FourPak`'s $3FFE and $BFFF as written, `Korean188`'s one register, the collections' (see
+    /// `collection`): carried beside.
     #[serde(skip)]
     pub pak: [u8; 2],
     /// The sound made so far in the line now running, and up to which of its cycles: the sound
@@ -275,6 +302,11 @@ impl Bus {
     pub fn set_mapper(&mut self, mapper: Mapper) {
         self.mapper = mapper;
         self.banks = mapper.first_banks();
+        self.pak = match mapper {
+            Mapper::Zemina4in1 => [0xF0, 0],
+            Mapper::SuperFffe => [0x01, 0],
+            _ => [0; 2],
+        };
         if mapper == Mapper::Eeprom {
             // A new chip is all ones; a save the player has is loaded over this.
             self.cart_ram[..eeprom::SIZE].fill(0xFF);
@@ -404,6 +436,96 @@ impl Bus {
         if self.mapper == Mapper::DahjeeB { 0x1FFF } else { 0x3FF }
     }
 
+    /// The 8 KiB banks a Korean collection shows from $0000 to $BFFF, for the ones that pick them
+    /// in 8 KiB pieces: how each does it as Gearsystem and SMS Power's dumps have it.
+    fn collection(&self) -> Option<[usize; 6]> {
+        let [r, s] = self.pak.map(usize::from);
+        let two = |bank: usize| [bank * 2, bank * 2 + 1];
+        let join = |a: [usize; 2], b: [usize; 2], c: [usize; 2]| [a[0], a[1], b[0], b[1], c[0], c[1]];
+        Some(match self.mapper {
+            Mapper::Zemina8000 => {
+                let bottom = if r & 0x80 != 0 { [r ^ 3, r ^ 2] } else { [0x3C; 2] };
+                join(bottom, [r ^ 1, r], [r ^ 3, r ^ 2])
+            }
+            Mapper::Zemina4in1 if r & 0xF0 == 0xF0 => [0, 1, 2, 3, 2, 3],
+            Mapper::Zemina4in1 => {
+                let game = ((r ^ 0xF0) & 0xF0) >> 2;
+                [0, 1, game, game + 1, game + 2, game + 3]
+            }
+            Mapper::Sms32k => join(two(r * 2), two(r * 2 + 1), two(r * 2)),
+            Mapper::Msx32k => join([0, 1], two(r * 2 + 1), two(r * 2 + 2)),
+            Mapper::Msx8k0300 => {
+                let b = self.banks8.map(usize::from);
+                // The slot at $A000 is seen at $2000 too, once it has been picked.
+                [0, if r != 0 { b[3] } else { 1 }, b[0], b[1], b[2], b[3]]
+            }
+            Mapper::SuperFffe => {
+                let (bottom, middle) = if r & 0x40 != 0 { (r & 0x1E, (r & 0x1E) + 1) } else { (0, r & 0x1F) };
+                let [low, high] = two(r & 0x1F);
+                join(two(bottom), two(middle), if r & 0x60 == 0x20 { [high, low] } else { [0x3F; 2] })
+            }
+            // As it starts, before the first write.
+            Mapper::SuperBffc if s == 0 => [0, 1, 2, 3, 4, 5],
+            Mapper::SuperBffc => {
+                let game = r & 0x3F;
+                let (bottom, middle) = match r >> 6 {
+                    0 => (game & 0x3E, game | 1),
+                    1 => (game, game),
+                    _ => (0x20, game),
+                };
+                let [low, high] = two(middle);
+                join(two(bottom), [low, high], if r >> 6 == 3 { [high, low] } else { [0x7F; 2] })
+            }
+            Mapper::SuperFff3 => {
+                let pair = (s & 0x10) << 2 | (r & 0x3E);
+                let (one, other) = (two(pair | (r & 1)), two(pair | (r & 1 ^ 1)));
+                match s >> 5 {
+                    0 => join(one, one, [0xFF; 2]),
+                    1 => join(two(pair), two(pair + 1), [0xFF; 2]),
+                    2 => join([0x80, 0x81], one, [0xFF; 2]),
+                    3 => join([0x80, 0x81], [0xFE, 0xFF], one),
+                    4 => join([0x80, 0x81], one, [one[1], one[0]]),
+                    5 => join([0x80, 0x81], one, other),
+                    _ => [0xFF; 6],
+                }
+            }
+            Mapper::MegaFff5 | Mapper::MegaFff0 => {
+                let [game, middle, top] = self.banks.map(usize::from);
+                join(two(game * 2), two(game * 2 + middle), two(game * 2 + top))
+            }
+            _ => return None,
+        })
+    }
+
+    /// A write a Korean collection's registers may be listening to. Whether it was only for them.
+    fn collection_write(&mut self, addr: u16, v: u8) -> bool {
+        match (self.mapper, addr) {
+            (Mapper::Zemina8000, 0x8000) => self.pak[0] = if self.pak[0] == 0xFF { v ^ 0x22 } else { v },
+            (Mapper::Zemina4in1, 0x0000) | (Mapper::Sms32k | Mapper::Msx32k, 0x2000) => self.pak[0] = v,
+            (Mapper::Msx8k0300, 0x0000..=0x03FF) => {
+                self.banks8[[2, 0, 3, 1][usize::from(addr >> 8)]] = v;
+                self.pak[0] |= u8::from(addr >> 8 == 2);
+            }
+            (Mapper::SuperFffe, 0xFFFE) => self.pak[0] = v,
+            (Mapper::SuperBffc, 0xBFFC) => self.pak = [v, 1],
+            // Address line 14 is not looked at.
+            (Mapper::SuperFff3, 0xFFF3 | 0xBFF3) => self.pak[0] = v,
+            (Mapper::SuperFff3, 0xFFFC | 0xBFFC) => self.pak[1] = v,
+            // Nor here, nor line 4.
+            (Mapper::MegaFff5, _) if addr | 0x4010 == 0xFFF5 => self.banks = [v, 1, 1],
+            (Mapper::MegaFff5, _) if addr | 0x4010 >= 0xFFFE => {
+                let within = if self.banks[0] >= 0x10 { 0x1F } else { 0x0F };
+                self.banks[usize::from(addr & 1) + 1] = v & within;
+            }
+            (Mapper::MegaFff0, 0xFFF0) => self.banks = [v, 1, 0],
+            (Mapper::MegaFff0, 0xFFFE | 0xFFFF) => self.banks[usize::from(addr & 1) + 1] = v & 0x0F,
+            (Mapper::SeoJin, 0xFFF0) => self.pak[0] = v & 0x0F,
+            (Mapper::SeoJin, 0xFFFD..=0xFFFF) => self.banks[usize::from(addr - 0xFFFD)] = v,
+            _ => {}
+        }
+        addr < 0xC000
+    }
+
     fn rom_at(&self, bank: u8, offset: u16) -> u8 {
         if self.rom.is_empty() {
             return 0xFF;
@@ -411,6 +533,12 @@ impl Bus {
         let banks = self.rom.len().div_ceil(0x4000).max(1);
         let a = (usize::from(bank) % banks) * 0x4000 + usize::from(offset);
         self.rom.get(a).copied().unwrap_or(0xFF)
+    }
+
+    /// Bit 4 of $FFFC: the cartridge's RAM, always its first 16 KiB, answers from $C000 up. A game
+    /// is meant to switch work RAM off first; left on, both hear writes (SMS Power, "Mappers").
+    fn cart_ram_high(&self) -> bool {
+        self.ram_ctrl & 0x10 != 0 && self.mapper == Mapper::Sega && !self.sg
     }
 
     /// What the console reads below $C000: its own start-up program while that is switched in,
@@ -464,6 +592,15 @@ impl Bus {
         if self.sg || self.mapper == Mapper::Flat {
             return self.rom.get(usize::from(addr)).copied().unwrap_or(0xFF);
         }
+        if let Some(pages) = self.collection() {
+            let banks = (self.rom.len() / 0x2000).max(1);
+            let at = pages[usize::from(addr >> 13)] % banks * 0x2000 + usize::from(addr & 0x1FFF);
+            return self.rom.get(at).copied().unwrap_or(0xFF);
+        }
+        if self.mapper == Mapper::SeoJin {
+            let bank = if addr < 0x400 { 0 } else { self.banks[usize::from(addr >> 14)] };
+            return self.rom_at(self.pak[0] << 1 | bank, addr & 0x3FFF) ^ 0x80;
+        }
         if self.mapper == Mapper::Korean188 && addr >= 0x4000 {
             let at = usize::from(self.pak[0] ^ 0x1F) * 0x2000 + usize::from(addr - 0x4000);
             return self.rom.get(at % self.rom.len().max(1)).copied().unwrap_or(0xFF);
@@ -512,6 +649,9 @@ impl z80::Bus for Bus {
             return self.ram[usize::from(addr & self.sg_ram_mask())];
         }
         if addr >= 0xC000 {
+            if self.cart_ram_high() {
+                return self.cart_ram[usize::from(addr & 0x3FFF)];
+            }
             if self.mem_ctrl & 0x10 != 0 {
                 return 0xFF;
             }
@@ -548,6 +688,9 @@ impl z80::Bus for Bus {
                 _ => return,
             };
             self.cart_ram[usize::from(at)] = v;
+            return;
+        }
+        if self.mapper >= Mapper::Zemina8000 && self.collection_write(addr, v) {
             return;
         }
         match (self.mapper, addr) {
@@ -637,6 +780,10 @@ impl z80::Bus for Bus {
                 self.cart_ram_used = true;
             }
             0xC000..=0xFFFF => {
+                if self.cart_ram_high() {
+                    self.cart_ram[usize::from(addr & 0x3FFF)] = v;
+                    self.cart_ram_used = true;
+                }
                 if self.mem_ctrl & 0x10 == 0 {
                     self.ram[usize::from(addr & 0x1FFF)] = v;
                 }
@@ -1044,6 +1191,151 @@ mod tests {
         let mut b = wired(3, Mapper::Flat);
         b.write(0xFFFF, 0);
         assert_eq!(slots(&mut b), (0, 1, 2));
+    }
+
+    /// A cartridge whose every 8 KiB bank is full of its own number, wired as `mapper`.
+    fn wired8(banks: usize, mapper: Mapper) -> Bus {
+        let mut b = Bus::new((0..banks * 0x2000).map(|a| (a / 0x2000) as u8).collect());
+        b.set_mapper(mapper);
+        b
+    }
+
+    /// The 8 KiB banks the Z80 sees from $0000 to $BFFF.
+    fn pages(b: &mut Bus) -> [u8; 6] {
+        std::array::from_fn(|i| b.read(i as u16 * 0x2000 + 0x1000))
+    }
+
+    /// Writes `v` to `addr`, then gives the banks.
+    fn after(b: &mut Bus, addr: u16, v: u8) -> [u8; 6] {
+        b.write(addr, v);
+        pages(b)
+    }
+
+    #[test]
+    fn zeminas_collections_pick_a_game_with_one_write() {
+        // Best 25, 39 and 88: MSX games, and Master System ones with bit 7 set.
+        let mut b = wired8(128, Mapper::Zemina8000);
+        assert_eq!(pages(&mut b), [0x3C, 0x3C, 1, 0, 3, 2]);
+        assert_eq!(after(&mut b, 0x8000, 0x10), [0x3C, 0x3C, 0x11, 0x10, 0x13, 0x12]);
+        assert_eq!(after(&mut b, 0x8000, 0x84), [0x07, 0x06, 0x05, 0x04, 0x07, 0x06]);
+        b.write(0x8000, 0xFF);
+        assert_eq!(after(&mut b, 0x8000, 0x32), [0x3C, 0x3C, 0x11, 0x10, 0x13, 0x12], "after $FF, bits 1 and 5 turned over");
+        // 4 in 1.
+        let mut b = wired8(16, Mapper::Zemina4in1);
+        assert_eq!(pages(&mut b), [0, 1, 2, 3, 2, 3]);
+        assert_eq!(after(&mut b, 0x0000, 0xD0), [0, 1, 8, 9, 10, 11]);
+        assert_eq!(after(&mut b, 0x0000, 0xF5), [0, 1, 2, 3, 2, 3]);
+    }
+
+    #[test]
+    fn collections_banked_32_kib_at_a_time_from_2000() {
+        let mut b = wired8(32, Mapper::Sms32k);
+        assert_eq!(pages(&mut b), [0, 1, 2, 3, 0, 1]);
+        assert_eq!(after(&mut b, 0x2000, 3), [12, 13, 14, 15, 12, 13]);
+        let mut b = wired8(16, Mapper::Msx32k);
+        assert_eq!(pages(&mut b), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(after(&mut b, 0x2000, 2), [0, 1, 10, 11, 12, 13]);
+    }
+
+    #[test]
+    fn collections_banked_8_kib_at_a_time_from_0000_to_03ff() {
+        let mut b = wired8(64, Mapper::Msx8k0300);
+        assert_eq!(pages(&mut b), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(after(&mut b, 0x0000, 20), [0, 1, 2, 3, 20, 5]);
+        assert_eq!(after(&mut b, 0x01FF, 21), [0, 1, 21, 3, 20, 5]);
+        assert_eq!(after(&mut b, 0x0200, 22), [0, 22, 21, 3, 20, 22]);
+        assert_eq!(after(&mut b, 0x0300, 64 + 23), [0, 22, 21, 23, 20, 22], "banks past the end wrap");
+    }
+
+    #[test]
+    fn super_games_pick_with_one_or_two_registers() {
+        // 45 in 1: $FFFE.
+        let mut b = wired8(64, Mapper::SuperFffe);
+        assert_eq!(pages(&mut b), [0, 1, 2, 3, 63, 63]);
+        assert_eq!(after(&mut b, 0xFFFE, 0x05), [0, 1, 10, 11, 63, 63]);
+        assert_eq!(after(&mut b, 0xFFFE, 0x25), [0, 1, 10, 11, 11, 10]);
+        assert_eq!(after(&mut b, 0xFFFE, 0x45), [8, 9, 10, 11, 63, 63]);
+        assert_eq!(b.read(0xFFFE), 0x45, "and work RAM has it too");
+        // 180 and the like: $BFFC.
+        let mut b = wired8(128, Mapper::SuperBffc);
+        assert_eq!(pages(&mut b), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(after(&mut b, 0xBFFC, 0x05), [8, 9, 10, 11, 127, 127]);
+        assert_eq!(after(&mut b, 0xBFFC, 0x45), [10, 11, 10, 11, 127, 127]);
+        assert_eq!(after(&mut b, 0xBFFC, 0x85), [64, 65, 10, 11, 127, 127]);
+        assert_eq!(after(&mut b, 0xBFFC, 0xC5), [64, 65, 10, 11, 11, 10]);
+        // 150 and 270: $FFF3 the game, $FFFC how it lies.
+        let mut b = wired8(256, Mapper::SuperFff3);
+        assert_eq!(pages(&mut b), [0, 1, 0, 1, 255, 255]);
+        assert_eq!(after(&mut b, 0xFFF3, 0x07), [14, 15, 14, 15, 255, 255]);
+        assert_eq!(after(&mut b, 0xBFFC, 0x20), [12, 13, 14, 15, 255, 255], "seen at $BFFC as well");
+        assert_eq!(after(&mut b, 0xFFFC, 0x50), [128, 129, 142, 143, 255, 255]);
+        assert_eq!(after(&mut b, 0xFFFC, 0x60), [128, 129, 254, 255, 14, 15]);
+        assert_eq!(after(&mut b, 0xFFFC, 0x80), [128, 129, 14, 15, 15, 14]);
+        assert_eq!(after(&mut b, 0xFFFC, 0xA0), [128, 129, 14, 15, 12, 13]);
+        assert_eq!(after(&mut b, 0xFFFC, 0xC0), [255; 6]);
+    }
+
+    #[test]
+    fn mega_mode_collections_bank_within_the_game_picked() {
+        let mut b = wired8(256, Mapper::MegaFff5);
+        assert_eq!(pages(&mut b), [0, 1, 2, 3, 2, 3]);
+        assert_eq!(after(&mut b, 0xFFF5, 8), [32, 33, 34, 35, 34, 35]);
+        assert_eq!(after(&mut b, 0xFFFF, 0x13), [32, 33, 34, 35, 38, 39], "16 banks of 16 KiB");
+        b.write(0xFFF5, 0x10);
+        assert_eq!(after(&mut b, 0xFFFE, 0x13), [64, 65, 102, 103, 66, 67], "32 of them from game 16 on");
+        assert_eq!(after(&mut b, 0xBFE5, 1), [4, 5, 6, 7, 6, 7], "the same registers seen again");
+        let mut b = wired8(256, Mapper::MegaFff0);
+        assert_eq!(pages(&mut b), [0, 1, 2, 3, 0, 1]);
+        assert_eq!(after(&mut b, 0xFFF0, 8), [32, 33, 34, 35, 32, 33]);
+        assert_eq!(after(&mut b, 0xFFFE, 0x12), [32, 33, 36, 37, 32, 33]);
+        assert_eq!(after(&mut b, 0xFFFF, 3), [32, 33, 36, 37, 38, 39]);
+    }
+
+    #[test]
+    fn seo_jins_collection_turns_over_the_top_bit_and_keeps_each_games_first_kib() {
+        let mut b = wired8(64, Mapper::SeoJin);
+        let seen = |p: [u8; 6]| p.map(|v| v ^ 0x80);
+        assert_eq!(seen(pages(&mut b)), [0, 1, 2, 3, 4, 5]);
+        b.write(0xFFF0, 3);
+        assert_eq!(seen(pages(&mut b)), [12, 13, 14, 15, 12, 13], "the bank's own bits are or'd in");
+        b.write(0xFFFD, 1);
+        assert_eq!((b.read(0x0100) ^ 0x80, b.read(0x1000) ^ 0x80), (12, 14));
+    }
+
+    #[test]
+    fn a_collections_registers_come_back_with_a_state() {
+        let mut m = crate::sms::Sms::new(vec![0; 0x8000]);
+        m.bus = wired8(256, Mapper::MegaFff5);
+        m.bus.write(0xFFF5, 0x10);
+        m.bus.write(0xFFFE, 5);
+        let (s, was) = (m.save_state(), pages(&mut m.bus));
+        m.bus.write(0xFFF5, 1);
+        m.load_state(&s).unwrap();
+        assert_eq!(pages(&mut m.bus), was);
+    }
+
+    #[test]
+    fn cartridge_ram_can_take_the_work_rams_place() {
+        let mut b = Bus::new(rom(4));
+        b.write(0xC123, 0x11);
+        b.output(0x3E, 0xBB); // work RAM off, as the cartridge's needs
+        b.write(0xFFFC, 0x10);
+        assert_eq!(b.read(0xC123), 0, "the cartridge's");
+        b.write(0xC123, 0x22);
+        b.write(0xE123, 0x33);
+        assert_eq!((b.read(0xC123), b.read(0xE123)), (0x22, 0x33), "16 KiB, not 8 seen twice");
+        assert!(b.cart_ram_used);
+        // Both at once: the bank bit is for the third slot alone, so all 32 KiB can be there.
+        b.write(0xFFFC, 0x1C);
+        b.write(0x8123, 0x44);
+        assert_eq!((b.read(0x8123), b.read(0xC123)), (0x44, 0x22));
+        b.write(0xFFFC, 0x18);
+        assert_eq!(b.read(0x8123), 0x22, "the same bank in both");
+        b.write(0xFFFF, 3);
+        assert_eq!(b.read(0xFFFF), 3, "a mapper register is kept in it too");
+        b.output(0x3E, 0xAB);
+        b.write(0xFFFC, 0);
+        assert_eq!((b.read(0xC123), b.read(0x8000)), (0x11, 3), "work RAM as it was, the register heard");
     }
 
     #[test]

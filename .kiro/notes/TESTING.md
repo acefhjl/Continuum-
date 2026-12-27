@@ -7,6 +7,17 @@ Every older section is history. Do not ask the 192 passes again.
 No discs, no swapping discs, no second phone, no online, until they say otherwise. The TV check
 is still open.
 
+## Next install, not built yet: cGear (27 December 2026)
+
+Pick cGear first (Settings, Cores).
+
+1. An SG-1000 game with explosions or gunfire. The bangs sound like noise, not a buzz or a tone.
+2. A Japanese Master System game with FM music (Core settings, "FM sound chip" on if it isn't). The
+   drums sound like drums: a hiss for the hi-hat, a crash for the cymbal.
+3. A European Master System game. It runs a little slower than an American one, as on a European
+   console. If you would rather have it faster: ⋯, Core settings, "Refresh rate", 60 Hz.
+4. Load a cGear save state from before this install. It carries on.
+
 ## Build 263 (27 December 2026): cBoy's four phases
 
 https://github.com/acefhjl/Continuum-/releases/download/build-263-3d1270c/Continuum-263.ipa

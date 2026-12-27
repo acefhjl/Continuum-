@@ -46,7 +46,7 @@ _smstype, _smsmapper, _ggghost, _sprlim; smsplus_hardware, _region, _hide_left_b
 | gearsystem | `gearsystem_system` | System (restart) | done | `cgear_console` (Auto, Master System II, first Master System / Mark III, Game Gear, Game Gear playing a Master System game, SG-1000, SC-3000; no ASIC variants) | Auto,Master System / Mark III,Game Gear (2 ASIC),Game Gear (2 ASIC) SMS Mode,Game Gear (1 ASIC),Game Gear (1 ASIC) SMS Mode,SG-1000 / Multivision,SG-1000 II |
 | gearsystem | `gearsystem_region` | Region (restart) | done | `cgear_region` Auto (header region code, file name), Export, Japan | Auto,Master System Japan,Master System Export,Game Gear Japan,Game Gear Export,Game Gear International |
 | gearsystem | `gearsystem_mapper` | Mapper (restart) | done | `cgear_mapper` + Korean MSX, Nemesis, Janggun (no Korean 2000 XOR / MSX 32KB variants yet) | Auto,ROM,SEGA,Codemasters,Korean,SG-1000,MSX,Janggun,Korean 2000 XOR 1F,Korean MSX 32KB 2000,... |
-| gearsystem | `gearsystem_timing` | Refresh Rate (restart) | done | `cgear_refresh` 60, 50, Auto (file name) | Auto,NTSC (60 Hz),PAL (50 Hz) |
+| gearsystem | `gearsystem_timing` | Refresh Rate (restart) | done | `cgear_refresh` Auto (contents, then file name), 60, 50 | Auto,NTSC (60 Hz),PAL (50 Hz) |
 | gearsystem | `gearsystem_bios_sms` | Master System BIOS (restart) | done | `cgear_bios` (bios.sms in the system folder) | Disabled,Enabled |
 | gearsystem | `gearsystem_bios_gg` | Game Gear BIOS (restart) | done | `cgear_bios` (bios.gg) | Disabled,Enabled |
 | gearsystem | `gearsystem_aspect_ratio` | Aspect Ratio | app | the app has its own picture shape setting | 1:1 PAR,4:3 DAR,16:9 DAR,16:10 DAR |

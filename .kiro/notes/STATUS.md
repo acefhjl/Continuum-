@@ -44,6 +44,15 @@
 - **Built, untested**: no phone has seen it. Steps A to C under "The install after that one" in
   TESTING.md.
 
+**27 December 2026: cGear's reported problems. On master, in no install yet.**
+- The SG-1000's status port gives the fifth sprite's number (it always read 31), and its noise is
+  Texas Instruments' 15-bit one. The FM drums play the chip's own waves, each at its own volume.
+- "Refresh rate" is Auto by default (it was 60 Hz): 218 games made for Europe alone are known by
+  their contents and run at 50 Hz, others by "(Europe)" in the file's name.
+- 28 more Korean collections, and cartridge memory at $C000. Made-up cartridges only: none of the
+  real ones was here to try.
+- **Left**: the FM drums have not been compared with a real chip or a model of one.
+
 **25 December 2026, evening Eastern: the other cores' accuracy round. On master, in no install yet.**
 - **cGear:** the Game Gear baseball games keep their saves, 123 oddly wired cartridges are known by
   their contents, the picture is drawn as the beam goes and the sound follows each write exactly.

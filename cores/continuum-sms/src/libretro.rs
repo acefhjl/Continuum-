@@ -377,7 +377,7 @@ unsafe fn machine(rom: Vec<u8>, s: &Settings, path: *const c_char) -> Box<Sms> {
     // Only a Master System ever had the FM chip.
     m.bus.has_fm = matches!(console, Console::Sms | Console::Sms1) && s.fm.unwrap_or(japan);
     m.bus.vdp.sms1 = console == Console::Sms1;
-    let pal = if s.refresh_auto { is_european(path) } else { s.pal };
+    let pal = if s.refresh_auto { is_european(&m.bus.rom, path) } else { s.pal };
     m.bus.vdp.pal = pal && !matches!(console, Console::GameGear | Console::GameGearSms);
     if let Some(mapper) = s.mapper {
         m.bus.set_mapper(mapper);
@@ -649,9 +649,16 @@ unsafe fn is_japanese(rom: &[u8], path: *const c_char) -> bool {
     })
 }
 
-/// A European release, by its file's name: the 50 Hz consoles' games.
-unsafe fn is_european(path: *const c_char) -> bool {
+/// A game made for Europe's 50 Hz consoles alone: on the list of them by its contents, or by its
+/// file's name.
+unsafe fn is_european(rom: &[u8], path: *const c_char) -> bool {
+    if crate::cart_list::european(crate::cart_list::crc32(rom)) {
+        return true;
+    }
     let name = file_name(path);
+    if ["usa", "japan", "world"].iter().any(|t| name.contains(&format!(", {t}"))) {
+        return false;
+    }
     ["(europe", "(e)", "(eu)", "(uk)", "(australia", "(germany", "(france", "(italy", "(spain"]
         .iter()
         .any(|t| name.contains(t))
@@ -1210,9 +1217,19 @@ mod eq_tests {
             rom[0x7FFF] = 0x4C;
             assert!(!is_japanese(&rom, none));
             assert!(is_japanese(&rom, c"/g/Hokuto no Ken (Japan).sms".as_ptr()));
-            assert!(is_european(c"/g/Sonic (Europe).sms".as_ptr()));
-            assert!(!is_european(c"/g/Sonic (USA).sms".as_ptr()));
+            assert!(is_european(&rom, c"/g/Sonic (Europe).sms".as_ptr()));
+            assert!(!is_european(&rom, c"/g/Sonic (USA).sms".as_ptr()));
+            assert!(!is_european(&rom, c"/g/Sonic (Europe, USA).sms".as_ptr()), "sold for 60 Hz too");
         }
+    }
+
+    #[test]
+    fn a_european_cartridge_is_known_by_its_contents() {
+        use crate::cart_list::european;
+        // Asterix (Europe, v1.1),
+        // and of Sonic The Hedgehog (Europe, USA, Brazil).
+        assert!(european(0x8C9D5BE8));
+        assert!(!european(0xB519E833));
     }
 
     #[test]

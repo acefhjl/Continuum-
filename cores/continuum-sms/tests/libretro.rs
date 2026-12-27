@@ -73,6 +73,17 @@ fn cartridge() -> Vec<u8> {
     rom
 }
 
+/// `rom` with its last four bytes changed to give it this CRC-32.
+fn with_crc(mut rom: Vec<u8>, crc: u32) -> Vec<u8> {
+    let at = rom.len() - 4;
+    // The sum up to them, and what it has to be for the wanted one to come out four zeros later.
+    let before = !continuum_sms::cart_list::crc32(&rom[..at]);
+    let need = (0..32).fold(!crc, |c, _| if c >> 31 != 0 { (c ^ 0xEDB8_8320) << 1 | 1 } else { c << 1 });
+    rom[at..].copy_from_slice(&(before ^ need).to_le_bytes());
+    assert_eq!(continuum_sms::cart_list::crc32(&rom), crc);
+    rom
+}
+
 /// Loads the cartridge with `opts`, runs `n` frames; returns the last picture's size and pixels,
 /// and the samples made.
 fn run_with(opts: &[(&'static str, &str)], n: usize) -> (u32, u32, Vec<u32>, usize) {
@@ -147,6 +158,9 @@ fn settings_reach_the_game() {
     let (_, _, _, fifty) = run_with(&[("cgear_refresh", "50")], 50);
     let (_, _, _, sixty) = run_with(&[], 50);
     assert!(fifty > sixty * 115 / 100, "a 50 Hz frame is longer, so it makes more sound: {fifty} {sixty}");
+    let european = with_crc(cartridge(), 0x8C9D_5BE8); // Asterix (Europe, v1.1)
+    assert_eq!(run_rom(european.clone(), &[], 50).1, fifty, "a European game runs at 50 Hz by itself");
+    assert_eq!(run_rom(european, &[("cgear_refresh", "60")], 50).1, sixty, "unless told not to");
     let (w, h, _, _) = run_with(&[("cgear_console", "gg")], 5);
     assert_eq!((w, h), (160, 144), "a Game Gear's own screen");
     let (w, h, _, _) = run_with(&[("cgear_console", "gg"), ("cgear_gg_full", "on")], 5);
