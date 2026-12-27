@@ -5,6 +5,7 @@ pub mod bios;
 pub mod bus;
 pub mod cheats;
 pub mod cpu;
+pub mod dots;
 pub mod mp2k;
 pub mod ppu;
 pub mod fifo_filter;
@@ -200,6 +201,8 @@ impl Gba {
         out.extend(bincode::serialize(&self.bus.fifo_out).unwrap_or_default());
         // And the interrupts on their way to the processor.
         out.extend(bincode::serialize(&self.bus.lines).unwrap_or_default());
+        // And what the exact drawer carries from one picture to the next.
+        out.extend(bincode::serialize(&(&self.bus.dots.kept, self.bus.lines.raised_before)).unwrap_or_default());
         out
     }
 
@@ -232,6 +235,7 @@ impl Gba {
         let used = 8 + bincode::serialized_size(&next).map_err(|e| e.to_string())? as usize;
         next.bus.hold_fifo_levels();
         let mut has_lines = false;
+        let mut kept: Option<(dots::Kept, (u16, u64))> = None;
         match data.get(used..).filter(|rest| !rest.is_empty()) {
             Some(rest) => {
                 let (pipe, tm, chip): (cpu::CpuPipe, bus::BusTiming, crate::apu::Chip) = crate::state_decode(rest)?;
@@ -253,6 +257,8 @@ impl Gba {
                             if let Some(Ok(l)) = tail.get(end..).filter(|t| !t.is_empty()).map(crate::state_decode) {
                                 next.bus.lines = l;
                                 has_lines = true;
+                                let end = end + bincode::serialized_size(&next.bus.lines).map_or(tail.len(), |n| n as usize);
+                                kept = tail.get(end..).filter(|t| !t.is_empty()).and_then(|t| crate::state_decode(t).ok());
                             }
                         }
                     }
@@ -284,6 +290,10 @@ impl Gba {
         // A state from a session with the real BIOS, loaded without one: built-in calls take over.
         next.bus.real_bios = next.bus.real_bios && self.bus.real_bios;
         next.bus.forget_cached_times();
+        next.bus.dots.on = self.bus.dots.on;
+        let (kept, raised_before) = kept.map_or((None, (0, 0)), |(k, r)| (Some(k), r));
+        next.bus.lines.raised_before = raised_before;
+        next.bus.dots.restart(&next.bus.io, kept);
         crate::memory_map::replace_advance(self, next);
         // The span, snapshot and enable-delay state is not in the state: the enables
         // restart from the live DISPCNT, and the next line renders whole from live OAM.
@@ -332,7 +342,8 @@ fn looks_like_current_layout(data: &[u8]) -> bool {
         Some(rest) => crate::state_decode::<fifo_filter::FifoFilter>(rest).is_ok_and(|f| {
             // And the interrupts on their way, in newer ones still.
             let lines = bincode::serialized_size(&bus::Lines::default()).unwrap_or(0);
-            bincode::serialized_size(&f).is_ok_and(|n| [n, n + lines].contains(&(rest.len() as u64)))
+            let kept = bincode::serialized_size(&(dots::Kept::default(), (0u16, 0u64))).unwrap_or(0);
+            bincode::serialized_size(&f).is_ok_and(|n| [n, n + lines, n + lines + kept].contains(&(rest.len() as u64)))
         }),
         None => false,
     }

@@ -9,6 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::dots::{self, Dots};
 use super::ppu::Ppu;
 use super::ppu::W;
 use super::save::{Save, SaveKind};
@@ -311,6 +312,10 @@ pub struct Lines {
     halt_at: u64,
     /// The flags raised last, and the cycle they can first be read in IF.
     raised: (u16, u64),
+    /// The ones raised just before those: two can be on their way at once (VBlank, and a VCOUNT
+    /// match on its line). `Gba::save_state` puts it after everything else.
+    #[serde(skip)]
+    pub raised_before: (u16, u64),
     /// The video-capture DMA runs this frame: looked at once, at the end of the picture before.
     capture: bool,
 }
@@ -446,6 +451,9 @@ pub struct Bus {
     pub rom: Vec<u8>,
     pub save: Save,
     pub ppu: Ppu,
+    /// The exact drawer (core option), which `ppu` keeps the picture and the switches for.
+    #[serde(skip)]
+    pub dots: Dots,
     pub apu: Apu,
     dma: [Dma; 4],
     timers: [Timer; 4],
@@ -622,6 +630,7 @@ impl Bus {
             rom,
             save,
             ppu: Ppu::default(),
+            dots: Dots::default(),
             apu,
             dma: Default::default(),
             timers: Default::default(),
@@ -765,6 +774,9 @@ impl Bus {
         let new = bits & !v;
         if new != 0 {
             let same = self.lines.raised.1 == at + 1;
+            if !same {
+                self.lines.raised_before = self.lines.raised;
+            }
             self.lines.raised = (new | if same { self.lines.raised.0 } else { 0 }, at + 1);
         }
         self.set_io16(0x202, v | bits);
@@ -914,6 +926,14 @@ impl Bus {
             self.dma_catch_up();
             self.lines.looked = self.now();
         }
+        if self.dots.on && matches!(addr >> 24, 5..=7) {
+            self.picture_memory(addr);
+            if word && addr >> 24 != 7 {
+                self.picture_memory(addr);
+            }
+            self.tm.after_code = false;
+            return;
+        }
         let seq = seq && addr & 0x1_FFFF != 0;
         let mut c = self.cost(addr, word, seq);
         if (0x08..=0x0F).contains(&(addr >> 24)) {
@@ -929,6 +949,43 @@ impl Bus {
         #[cfg(feature = "gba_trace")]
         eprintln!("  {:6} data {addr:08X} {} {} +{c}", self.now(), if word { 32 } else { 16 }, if seq { "S" } else { "N" });
         self.tm.after_code = false;
+    }
+
+    /// One turn at a picture memory with the exact drawer on: a cycle, and another for every one
+    /// the picture unit is using that memory in.
+    fn picture_memory(&mut self, addr: u32) {
+        let objs = if self.io[0] & 7 >= 3 { 0x1_4000 } else { 0x1_0000 };
+        loop {
+            self.spend(1);
+            if self.in_dma { self.dma_advance() } else { self.run_pending() }
+            self.draw_dots(self.line_cycle);
+            let busy = match addr >> 24 {
+                5 => self.dots.pal_busy,
+                6 if addr & 0x1_FFFF >= objs => self.dots.obj_busy,
+                6 => self.dots.bg_busy,
+                _ => self.dots.oam_busy,
+            };
+            if busy != self.cycles {
+                break;
+            }
+        }
+    }
+
+    /// Runs the exact drawer up to cycle `to` of the line.
+    fn draw_dots(&mut self, to: u32) {
+        let mem = dots::Mem { io: &self.io, vram: &self.vram, pal: &self.pal, oam: &self.oam };
+        let p = &mut self.ppu;
+        let mut out = dots::Out { frame: &mut p.frame, layers: p.layers, obj_limit: p.obj_limit, draw: !p.no_render };
+        self.dots.run_to(to, &mem, &mut out);
+    }
+
+    /// Switches between the exact drawer and the standard one.
+    pub fn set_exact(&mut self, on: bool) {
+        if self.dots.on != on {
+            self.dots.on = on;
+            self.dots.restart(&self.io, None);
+            self.sync_bg_bits();
+        }
     }
 
     /// Before the processor's next bus access: a DMA that has come due by now takes the bus first.
@@ -1132,8 +1189,15 @@ impl Bus {
             let c = self.cart_code(addr, thumb, seq);
             self.pending += c;
         } else {
-            let c = self.cost(addr, !thumb, seq);
-            self.spend(c);
+            if self.dots.on && matches!(addr >> 24, 5..=7) {
+                self.picture_memory(addr);
+                if !thumb && addr >> 24 != 7 {
+                    self.picture_memory(addr);
+                }
+            } else {
+                let c = self.cost(addr, !thumb, seq);
+                self.spend(c);
+            }
         }
         self.tm.after_code = true;
         self.dma_was_last = false;
@@ -1326,6 +1390,14 @@ impl Bus {
             return s.wrote.push((4, addr, v));
         }
         self.writes += 1;
+        if self.dots.on && matches!(addr >> 24, 5 | 6) {
+            // Two halfwords, one after the other, and the first is there before the second.
+            self.data(addr, false, seq);
+            self.poke16(addr & !3, v as u16);
+            self.picture_memory(addr);
+            self.poke16((addr & !3) + 2, (v >> 16) as u16);
+            return;
+        }
         self.data(addr, true, seq);
         self.run_pending();
         if addr >> 25 == 7 {
@@ -1601,12 +1673,17 @@ impl Bus {
                 let mut v = self.io16(4) & 0xFF38;
                 if (160..227).contains(&self.line) { v |= 1 }
                 if self.line_cycle >= HBLANK_AT { v |= 2 }
-                if self.line == u32::from(self.io[5]) { v |= 4 }
+                // Measured: the match is a cycle behind VCOUNT itself.
+                let line = if self.line_cycle == 0 { (self.line + 227) % 228 } else { self.line };
+                if line == u32::from(self.io[5]) { v |= 4 }
                 v
             }
             0x06 => self.line as u16,
             // A flag can be read a cycle after it was raised.
-            0x202 if self.cycles < self.lines.raised.1 => self.io16(a) & !self.lines.raised.0,
+            0x202 => {
+                let hidden = |(bits, from): (u16, u64)| if self.cycles < from { bits } else { 0 };
+                self.io16(a) & !(hidden(self.lines.raised) | hidden(self.lines.raised_before))
+            }
             // Bits the console does not implement read back as zero, whatever was written: BG0
             // and BG1 have no affine wrap bit (13), a window register only holds six bits a
             // byte (its top two read zero), BLDCNT's top two bits and BLDALPHA's bits 5-7 and
@@ -1724,6 +1801,7 @@ impl Bus {
             0x28..=0x2F | 0x38..=0x3F => {
                 self.set_io16(a, v);
                 self.ppu.reload_affine(&self.io, false);
+                self.dots.moved(a);
             }
             0x82 => {
                 self.set_io16(a, v);
@@ -2012,11 +2090,15 @@ impl Bus {
                 rom = Some(s);
             }
             let to = if in_rom(d) { rom.unwrap_or(d) } else { d } & !(step - 1);
-            self.data(to, word, (seq || in_rom(from) && in_rom(d)) && !d_edge);
+            let halves = word && self.dots.on && matches!(to >> 24, 5 | 6);
+            self.data(to, word && !halves, (seq || in_rom(from) && in_rom(d)) && !d_edge);
             self.dma_advance();
             d_edge = in_rom(d) && d & 0x1_FFFF & !(step - 1) == last;
             if word {
                 self.poke16(to, v as u16);
+                if halves {
+                    self.picture_memory(to);
+                }
                 self.poke16(to + 2, (v >> 16) as u16);
             } else {
                 self.poke16(to, (v >> ((to & 2) * 8)) as u16);
@@ -2488,6 +2570,10 @@ impl Bus {
     /// background enables are the delayed ones — so the span shows the picture as it was,
     /// not as the write is about to make it.
     fn flush_span(&mut self) {
+        if self.dots.on {
+            self.draw_dots(self.line_cycle);
+            return;
+        }
         if self.line >= 160 || self.line_cycle >= HBLANK_AT || self.ppu.no_render {
             return;
         }
@@ -2510,7 +2596,7 @@ impl Bus {
     }
 
     fn hblank(&mut self) {
-        if self.line < 160 && !self.ppu.no_render {
+        if self.line < 160 && !self.ppu.no_render && !self.dots.on {
             // Finish the line: the spans already drawn stop where the last mid-line write
             // left off, and the rest renders with the state as it stands at HBlank.
             let y = self.line as usize;
@@ -2545,6 +2631,9 @@ impl Bus {
 
     fn next_line(&mut self) {
         self.sio_line();
+        if self.dots.on {
+            self.draw_dots(LINE);
+        }
         self.line += 1;
         self.line_abs += 1;
         if self.line == 228 {
@@ -2554,6 +2643,9 @@ impl Bus {
             if self.mp2k.on {
                 self.mp2k_sync();
             }
+        }
+        if self.dots.on {
+            self.dots.begin_line(self.line, self.cycles, &self.io);
         }
         let stat = self.io16(4);
         if self.line == 160 {

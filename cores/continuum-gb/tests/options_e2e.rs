@@ -280,6 +280,15 @@ fn every_option_through_the_libretro_api() {
         let exact = run(scx, &[], 30, None);
         assert_ne!(last(&standard).3, last(&exact).3, "the drawers must differ on a mid-line SCX change");
     }
+    // The same choice for Advance games: this program changes DISPCNT along the lines.
+    let latch = "hw-test/ppu/dispcnt-latch/dispcnt-latch.gba";
+    if rom(latch).is_some() {
+        let exact = run(latch, &[], 60, None);
+        let standard = run(latch, &[("cboy_gba_renderer", "standard")], 60, None);
+        assert_ne!(last(&standard).3, last(&exact).3, "the Advance drawers must differ on a mid-line DISPCNT change");
+        let switched = run(latch, &[("cboy_gba_renderer", "standard")], 60, Some((30, &[("cboy_gba_renderer", "exact")])));
+        assert_eq!(last(&switched).3, last(&exact).3, "switched on mid-game");
+    }
     // Tone stages.
     for (k, v) in [("cboy_color_temp", "warm"), ("cboy_color_temp", "cool"), ("cboy_contrast", "reduce"), ("cboy_dark_filter", "20")] {
         let o = run(dmg, &[(k, v)], 30, None);

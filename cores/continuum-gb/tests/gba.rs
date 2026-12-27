@@ -6,6 +6,7 @@ mod common;
 
 use std::path::PathBuf;
 
+use continuum_gb::gba::save::{Save, SaveKind};
 use continuum_gb::gba::Gba;
 
 fn rom(name: &str) -> Option<Vec<u8>> {
@@ -527,6 +528,15 @@ const ALYOSHA_FAIL: &[&str] = &[
 
 #[test]
 fn alyosha_timing_tests() {
+    alyosha(false);
+}
+
+#[test]
+fn alyosha_timing_tests_exact() {
+    alyosha(true);
+}
+
+fn alyosha(exact: bool) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test-roms/alyosha");
     if !root.is_dir() {
         common::skipped(format_args!("{} not found", root.display()));
@@ -549,6 +559,7 @@ fn alyosha_timing_tests() {
     for p in &all {
         let name = p.strip_prefix(&root).unwrap().display().to_string();
         let mut gba = Gba::new(std::fs::read(p).unwrap());
+        gba.bus.set_exact(exact);
         let r = run_to_idle(&mut gba, 600);
         let pinned = !ALYOSHA_FAIL.contains(&name.as_str());
         match r {
@@ -737,10 +748,11 @@ fn hw_console(gba: &Gba) -> Vec<String> {
 
 /// Runs one hw-test ROM until its summary appears or its console text stops changing
 /// (120 frames stable), at most 1200 frames. Returns the console lines.
-fn hw_run(name: &str) -> Option<Vec<String>> {
+fn hw_run(name: &str, exact: bool) -> Option<Vec<String>> {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test-roms/hw-test").join(name);
     let data = std::fs::read(&p).ok()?;
     let mut gba = Gba::new(data);
+    gba.bus.set_exact(exact);
     let mut last = Vec::new();
     let mut stable = 0;
     for f in 0..1200 {
@@ -765,15 +777,26 @@ fn hw_run(name: &str) -> Option<Vec<String>> {
     Some(hw_console(&gba))
 }
 
-/// nba-emu/hw-test, all of it: every prebuilt ROM in the repo, run headless, its console
-/// text parsed for PASS/FAIL. Reports each ROM's count; the fully-passing set is pinned
-/// in HW_TEST_PASSING below. The visual-only ROMs (ppu/mode2, mode3, mode4, bgpd, bgx,
-/// dispcnt-latch, greenswap, sprite-hmosaic) draw a picture with no text result, and the
-/// two menu ROMs (ppu/ram-access-timing, ppu/status-irq-dma) are timing sweeps that dump
-/// a table to SRAM rather than a pass/fail — neither can be checked headlessly, so they
-/// are reported as such and not pinned.
+/// nba-emu/hw-test, all of it: every prebuilt ROM in the repo, run headless with each drawer, its
+/// console text parsed for PASS/FAIL. Reports each ROM's count; the fully-passing set is pinned
+/// in HW_TEST_PASSING below. The ten with no result in text have their own tests further down:
+/// eight that draw a picture (`hw_test_pictures`) and two behind a menu (`hw_test_menus`,
+/// `hw_test_ram_access`).
 #[test]
 fn hw_test_report() {
+    hw_report(false, &[]);
+}
+
+/// The same with the exact drawer. `exact-timing` starts its first count from a loop on VCOUNT,
+/// seven cycles round, and where in it the program arrives comes from how long everything before
+/// it took: its DMA3 XFER comes out two cycles over here ($52D5 for $52D3, and NanoBoyAdvance's
+/// $52D4). The other six of its seven pass.
+#[test]
+fn hw_test_report_exact() {
+    hw_report(true, &["archive/ppu/exact-timing/exact-timing.gba"]);
+}
+
+fn hw_report(exact: bool, not_here: &[&str]) {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test-roms/hw-test");
     if !root.is_dir() {
         common::skipped("hw-test not fetched");
@@ -797,7 +820,7 @@ fn hw_test_report() {
     let mut noword = Vec::new();
     for p in &all {
         let name = p.strip_prefix(&root).unwrap().display().to_string();
-        let Some(lines) = hw_run(&name) else { continue };
+        let Some(lines) = hw_run(&name, exact) else { continue };
         let (mut ok, mut bad) = (0usize, 0usize);
         let mut fails = Vec::new();
         for (i, l) in lines.iter().enumerate() {
@@ -836,15 +859,13 @@ fn hw_test_report() {
     }
     eprintln!("HW-TEST: {} fully pass, {} fail, {} no text result, of {}", pass.len(), fail.len(), noword.len(), all.len());
     assert_eq!(all.len(), 25, "the hw-test set changed; re-pin HW_TEST_PASSING");
-    for must in HW_TEST_PASSING {
+    for must in HW_TEST_PASSING.iter().filter(|m| !not_here.contains(m)) {
         assert!(pass.iter().any(|p| p == must), "hw-test regressed: {must}");
     }
 }
 
 /// The hw-test ROMs that fully pass on cBoy: every one that reports in text. This list only
-/// ever grows. The 10 no-text ROMs are visual-only (mode2/3/4, bgpd, bgx, dispcnt-latch, greenswap, sprite-hmosaic) or
-/// menu-driven timing sweeps that dump a table to SRAM (ram-access-timing, status-irq-dma), not
-/// pass/fail tests.
+/// ever grows.
 const HW_TEST_PASSING: &[&str] = &[
     "archive/irq/cancel-irq-ie/cancel-irq-ie.gba",
     "archive/irq/cancel-irq-if/cancel-irq-if.gba",
@@ -863,6 +884,153 @@ const HW_TEST_PASSING: &[&str] = &[
     "timer/start-stop/start-stop.gba",
 ];
 
+
+fn hw_rom(name: &str) -> Option<Vec<u8>> {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test-roms/hw-test").join(name);
+    let data = std::fs::read(p).ok();
+    if data.is_none() {
+        common::skipped(format_args!("hw-test {name} not fetched"));
+    }
+    data
+}
+
+fn fnv(bytes: impl Iterator<Item = u8>) -> u64 {
+    bytes.fold(0xCBF2_9CE4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01B3))
+}
+
+/// FNV-1a over the picture's red, green and blue bytes.
+fn picture_hash(gba: &Gba) -> u64 {
+    fnv(gba.bus.ppu.frame.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]))
+}
+
+/// hw-test's eight pictures with the exact drawer, after 60 frames. All but the first are
+/// NanoBoyAdvance's own (commit 55b5cf0, built without a window, Cult-of-GBA's open BIOS), which
+/// were laid beside the photos and pictures in hw-test's folders. NanoBoyAdvance's `mode2` has
+/// straight edges where the photo of the console has them stepping from line to line in both
+/// halves; ours steps as the photo does, so that one is held to what was compared by eye.
+#[test]
+fn hw_test_pictures() {
+    let mut wrong = vec![];
+    for (name, want) in [
+        ("archive/ppu/mode2/mode2.gba", 0x38EA_621F_DA9B_C926),
+        ("archive/ppu/mode3/mode3.gba", 0x3731_14F5_A009_AEA9),
+        ("archive/ppu/mode4/mode4.gba", 0xF171_B69D_27CC_BEF3),
+        ("ppu/bgpd/bgpd.gba", 0x5C40_9FA6_B011_3BF5),
+        ("ppu/bgx/bgx.gba", 0x06B8_8B9E_C704_E701),
+        ("ppu/dispcnt-latch/dispcnt-latch.gba", 0xAA56_04A9_9115_28B9),
+        ("ppu/greenswap/greenswap.gba", 0xD091_629E_935C_2207),
+        ("ppu/sprite-hmosaic/sprite-hmosaic.gba", 0x63E3_0C5B_1F6A_88F3u64),
+    ] {
+        let Some(data) = hw_rom(name) else { continue };
+        let mut gba = Gba::new(data);
+        gba.bus.set_exact(true);
+        for _ in 0..60 {
+            gba.run_frame();
+        }
+        let got = picture_hash(&gba);
+        eprintln!("  {} {name}", if got == want { "PASS" } else { "FAIL" });
+        if got != want {
+            wrong.push(format!("{name}: {got:#x}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// hw-test's `status-irq-dma`: the cycles DISPSTAT, VCOUNT and IF change on and the picture's DMAs
+/// start on, against the console's, which the program has in it. Each of its menu's four.
+#[test]
+fn hw_test_menus() {
+    let Some(data) = hw_rom("ppu/status-irq-dma/status-irq-dma.gba") else { return };
+    std::thread::scope(|s| {
+        for (exact, item) in [false, true].into_iter().flat_map(|e| (0..4).map(move |i| (e, i))) {
+            let data = data.clone();
+            s.spawn(move || {
+                let mut gba = Gba::new(data);
+                gba.bus.set_exact(exact);
+                for _ in 0..40 {
+                    gba.run_frame();
+                }
+                for key in std::iter::repeat_n(0x80, item).chain([1]) {
+                    for k in [key, 0] {
+                        gba.set_keys(k);
+                        for _ in 0..4 {
+                            gba.run_frame();
+                        }
+                    }
+                }
+                for _ in 0..600 {
+                    for _ in 0..10 {
+                        gba.run_frame();
+                    }
+                    let text = hw_console(&gba);
+                    if text.iter().any(|l| l.contains("congratulations!")) {
+                        return;
+                    }
+                    assert!(!text.iter().any(|l| l.starts_with("total:")), "item {item}, exact {exact}: {text:#?}");
+                }
+                // The DMA page stops at its three results, with no last line.
+                let text = hw_console(&gba);
+                let ok = text.iter().filter(|l| l.contains("PASS")).count();
+                assert!(item == 3 && ok == 3 && !text.iter().any(|l| l.contains("FAIL")), "item {item}, exact {exact}: {text:#?}");
+            });
+        }
+    });
+}
+
+/// hw-test's `ram-access-timing`: which of a line's cycles a read of a picture memory waits on,
+/// with the exact drawer. The keys that open one of its pages (A, up, down, right), and FNV-1a of
+/// the 1,231 yeses and noes it saves, which are NanoBoyAdvance's. All 55 pages were compared when
+/// the drawer was written; these are 16 of them, from every kind there is.
+///
+/// One is ours: objects with HBlank left to the processor ("UUADDDDDDDDDA") read their last dots
+/// two reads sooner than NanoBoyAdvance has it, which Alyosha's two tests of that very read ask.
+#[test]
+fn hw_test_ram_access() {
+    let Some(data) = hw_rom("ppu/ram-access-timing/ram-access-timing.gba") else { return };
+    const PAGES: [(&str, u64); 16] = [
+        ("AAA", 0xE431_E8F4_0734_69E4),
+        ("ADDDARRRA", 0x4720_DA62_51AC_FC6E),
+        ("ADDDDDDDARRRRRRRA", 0x685A_3800_0405_0287),
+        ("DADDA", 0x48B3_2BD0_6BE6_167E),
+        ("DDA", 0x4EF8_9018_638D_B36E),
+        ("DDDA", 0x4EF8_9018_638D_B36E),
+        ("DDDDDADDDDDA", 0x3A1E_BE5C_F536_D787),
+        ("DDDDDADDDDDDDA", 0x3A1E_BE5C_F536_D787),
+        ("DDDDDADDDDDDDDDDA", 0x0D12_D066_08E8_0F07),
+        ("UUAA", 0x7ABB_CDF7_0425_0C3E),
+        ("UUADA", 0x6358_E0CD_EEBC_38A7),
+        ("UUADDDDA", 0xA23F_6C08_F207_9AEE),
+        ("UUADDDDDA", 0x3856_646F_2FAC_0AC7),
+        ("UUADDDDDDDDA", 0x43F1_DEF3_D1D1_F07F),
+        ("UUADDDDDDDDDA", 0x32A6_054B_47F9_6D6F),
+        ("UUADDDDDDDDDDDA", 0x2228_B920_4ABA_C2FE),
+    ];
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                while let Some((keys, want)) = PAGES.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+                    let mut gba = Gba::new(data.clone());
+                    gba.bus.set_exact(true);
+                    // The program has no mark in it that says what it saves to.
+                    gba.bus.save = Save::new(SaveKind::Sram);
+                    let mut run = |keys: u16, frames: u32| {
+                        gba.set_keys(keys);
+                        (0..frames).for_each(|_| gba.run_frame());
+                    };
+                    run(0, 40);
+                    for key in keys.bytes() {
+                        run(match key { b'A' => 0x01, b'R' => 0x10, b'U' => 0x40, _ => 0x80 }, 3);
+                        run(0, 4);
+                    }
+                    // A cycle a frame.
+                    run(0, 1300);
+                    assert_eq!(fnv(gba.bus.save.data[..1231].iter().copied()), *want, "page {keys}");
+                }
+            });
+        }
+    });
+}
 
 /// The BIOS's own arithmetic (SWI 6 to 10), which games use in place of their own: the signs a
 /// division leaves behind, the value a division by zero answers with, the whole part of a square

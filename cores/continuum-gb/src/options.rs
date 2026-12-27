@@ -181,6 +181,9 @@ const SPECS: &[Spec] = &[
     (c"video", c"cboy_renderer", c"Picture drawing",
      c"Exact draws dot by dot, so mid-line picture changes land on the right pixel.",
      &[(c"standard", c"Standard"), (c"exact", c"Exact")], c"exact"),
+    (c"video", c"cboy_gba_renderer", c"Advance picture drawing",
+     c"Standard keeps the phone cooler, and Exact draws dot by dot as the console does.",
+     &[(c"standard", c"Standard"), (c"exact", c"Exact")], c"exact"),
     (c"video", c"cboy_color_temp", c"Colour temperature", c"",
      &[(c"neutral", c"Neutral"), (c"warm", c"Warm"), (c"cool", c"Cool")], c"neutral"),
     (c"video", c"cboy_contrast", c"Contrast", c"",
@@ -511,6 +514,8 @@ pub struct Settings {
     pub interference: u8,
     /// "Picture drawing": the exact (experimental) pixel-by-pixel drawer instead of the standard one.
     pub exact_renderer: bool,
+    /// The same choice for Advance games (`gba/dots.rs`).
+    pub gba_exact: bool,
     /// A game that looks for an Advance Wireless Adapter finds one (`gba/rfu.rs`).
     pub gba_wireless: bool,
     /// Two Game Boys on this phone, joined by a cable (`dual.rs`).
@@ -584,6 +589,7 @@ impl Default for Settings {
             opposing: false, stick_dpad: false, sprite_limit: true, sgb_pal: false, auto_sgb: false, cgb_rev0: false, cgb_rev: crate::ppu::CgbRev::E, stick_deadzone: 0.15, swap_stick: false,
             frameskip_threshold: 85, frameskip_interval: 1, gba_obj_limit: true, force_color: false, gbp: false, gbc_light: 0, frameskip_auto: false, interference: 0,
             exact_renderer: true,
+            gba_exact: true,
             gba_wireless: true,
             dual: false, dual_side_by_side: false, dual_show: Which::Both, dual_swap: false, dual_audio: Which::First,
             dual_controls_second: false, dual_second_rom: String::new(), dual_second_save: String::new(),
@@ -843,6 +849,7 @@ pub fn parse(get: impl Fn(&CStr) -> Option<String>, system_dir: Option<&str>) ->
     s.idle_skip = on(c"cboy_idle_skip", false);
     s.gb_idle_skip = on(c"cboy_gb_idle_skip", false);
     s.exact_renderer = get(c"cboy_renderer").map_or(true, |v| v == "exact");
+    s.gba_exact = get(c"cboy_gba_renderer").map_or(true, |v| v == "exact");
     s.gba_wireless = !get(c"cboy_gba_link_port").is_some_and(|v| v == "cable");
     s.dual = on(c"cboy_dual", false);
     s.dual_side_by_side = get(c"cboy_dual_layout").is_some_and(|v| v == "side");

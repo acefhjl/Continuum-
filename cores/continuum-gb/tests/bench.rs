@@ -12,6 +12,8 @@
 //! - GBA jsmolka hello.gba (target <= 2.0 ms/frame).
 //! - GBA heavy.gba (Mode 2 affine BG2+BG3, alpha blend, 128 sprites; target <= 2.0). Our own
 //!   program: tests/data has it built by scripts/p8-bench-build/build.sh, with the logo blanked.
+//! - The two GBA ones again with the exact drawer (target <= 4.5: what it has to keep to for
+//!   being the one a game starts with).
 
 mod common;
 
@@ -91,38 +93,48 @@ fn bench_gb_cgb_acid2_double_speed() {
     report("gb-cgb-acid2-double-speed", ms, 2.5);
 }
 
-#[test]
-fn bench_gba_hello() {
+/// `path` with the exact or the standard drawer; the heavy one also has to be drawing Mode 2.
+fn gba(name: &str, path: &str, exact: bool, heavy: bool, target: f64) {
     let _guard = BENCH_LOCK.lock().unwrap();
-    let Some(data) = rom("test-roms/jsmolka/ppu/hello.gba") else { return };
+    let Some(data) = rom(path) else { return };
     let mut gba = Gba::new(data);
+    gba.bus.set_exact(exact);
     for _ in 0..WARMUP {
         gba.run_frame();
+    }
+    if heavy {
+        // The heavy ROM must really be drawing Mode 2, not idling on a blank screen.
+        assert_eq!(gba.bus.peek16(0x04000000) & 7, 2, "heavy.gba is not in Mode 2");
+        let nz = gba.bus.ppu.frame.iter().filter(|&&p| p != 0x00FF_FFFF && p != 0).count();
+        assert!(nz > 1000, "heavy.gba frame is blank ({} non-backdrop px)", nz);
     }
     let t = Instant::now();
     for _ in 0..FRAMES {
         gba.run_frame();
     }
     let ms = t.elapsed().as_secs_f64() * 1000.0 / FRAMES as f64;
-    report("gba-hello", ms, 2.0);
+    report(name, ms, target);
+}
+
+const HELLO: &str = "test-roms/jsmolka/ppu/hello.gba";
+const HEAVY: &str = "tests/data/heavy.gba";
+
+#[test]
+fn bench_gba_hello() {
+    gba("gba-hello", HELLO, false, false, 2.0);
 }
 
 #[test]
 fn bench_gba_heavy() {
-    let _guard = BENCH_LOCK.lock().unwrap();
-    let Some(data) = rom("tests/data/heavy.gba") else { return };
-    let mut gba = Gba::new(data);
-    for _ in 0..WARMUP {
-        gba.run_frame();
-    }
-    // The heavy ROM must really be drawing Mode 2, not idling on a blank screen.
-    assert_eq!(gba.bus.peek16(0x04000000) & 7, 2, "heavy.gba is not in Mode 2");
-    let nz = gba.bus.ppu.frame.iter().filter(|&&p| p != 0x00FF_FFFF && p != 0).count();
-    assert!(nz > 1000, "heavy.gba frame is blank ({} non-backdrop px)", nz);
-    let t = Instant::now();
-    for _ in 0..FRAMES {
-        gba.run_frame();
-    }
-    let ms = t.elapsed().as_secs_f64() * 1000.0 / FRAMES as f64;
-    report("gba-heavy-mode2-affine-blend", ms, 2.0);
+    gba("gba-heavy-mode2-affine-blend", HEAVY, false, true, 2.0);
+}
+
+#[test]
+fn bench_gba_hello_exact() {
+    gba("gba-hello-exact", HELLO, true, false, 4.5);
+}
+
+#[test]
+fn bench_gba_heavy_exact() {
+    gba("gba-heavy-mode2-affine-blend-exact", HEAVY, true, true, 4.5);
 }

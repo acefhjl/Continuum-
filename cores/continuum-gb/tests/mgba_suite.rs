@@ -93,9 +93,10 @@ fn failures(gba: &Gba) -> Vec<String> {
     out
 }
 
-fn run_part(rom: &[u8], i: usize) -> (u32, u32, Vec<String>) {
+fn run_part(rom: &[u8], i: usize, exact: bool) -> (u32, u32, Vec<String>) {
     let (passes, total) = counters(rom, FLOOR[i].0);
     let mut gba = Gba::new(rom.to_vec());
+    gba.bus.set_exact(exact);
     frames(&mut gba, 60);
     for _ in 0..i {
         press(&mut gba, KEY_DOWN);
@@ -117,6 +118,15 @@ fn run_part(rom: &[u8], i: usize) -> (u32, u32, Vec<String>) {
 
 #[test]
 fn mgba_suite() {
+    suite(false);
+}
+
+#[test]
+fn mgba_suite_exact() {
+    suite(true);
+}
+
+fn suite(exact: bool) {
     let Some(rom) = rom() else {
         common::skipped("test-roms/mgba-suite-rom/suite.gba not found");
         return;
@@ -127,14 +137,14 @@ fn mgba_suite() {
     let results: Vec<_> = std::thread::scope(|s| {
         let runs: Vec<_> = (0..FLOOR.len())
             .filter(|i| only_ref.as_ref().is_none_or(|o| FLOOR[*i].0.contains(o.as_str())))
-            .map(|i| (i, s.spawn(move || run_part(rom, i))))
+            .map(|i| (i, s.spawn(move || run_part(rom, i, exact))))
             .collect();
         runs.into_iter().map(|(i, r)| (i, r.join().unwrap())).collect()
     });
     let (mut p, mut t, mut low) = (0, 0, Vec::new());
     for (i, (passes, total, fails)) in &results {
         let (name, floor) = FLOOR[*i];
-        println!("MGBA {name}: {passes}/{total}");
+        println!("MGBA {name}{}: {passes}/{total}", if exact { " (exact)" } else { "" });
         for f in fails {
             println!("  FAIL {f}");
         }
@@ -144,7 +154,7 @@ fn mgba_suite() {
             low.push(format!("{name}: {passes}, was {floor}"));
         }
     }
-    println!("MGBA total: {p}/{t}");
+    println!("MGBA total{}: {p}/{t}", if exact { " (exact)" } else { "" });
     assert!(low.is_empty(), "fewer pass than before: {low:?}");
 }
 
@@ -159,14 +169,15 @@ const PICTURES: [(&str, usize); 7] = [
     ("Basic Mode 4", 0),
     ("Degenerate OBJ transforms", 0),
     ("Layer toggle", 0),
-    ("Layer toggle 2", 14),
+    ("Layer toggle 2", 14), // 24 with the exact drawer
     ("OAM Update Delay", 0),
     ("Window offscreen reset", 0),
 ];
 
-fn picture_differs(rom: &[u8], i: usize) -> usize {
+fn picture_differs(rom: &[u8], i: usize, exact: bool) -> usize {
     let mut gba = Gba::new(rom.to_vec());
     gba.bus.ppu.obj_limit = true;
+    gba.bus.set_exact(exact);
     frames(&mut gba, 60);
     for _ in 0..FLOOR.len() {
         press(&mut gba, KEY_DOWN);
@@ -192,11 +203,18 @@ fn mgba_suite_pictures() {
         return;
     };
     let mut worse = Vec::new();
-    for (i, (name, allowed)) in PICTURES.iter().enumerate() {
-        let n = picture_differs(&rom, i);
-        println!("MGBA Video {name}: {}", if n == 0 { "PASS".into() } else { format!("FAIL {n} dots differ") });
-        if n > *allowed {
-            worse.push(format!("{name}: {n} dots, was {allowed}"));
+    for (i, (name, standard)) in PICTURES.iter().enumerate() {
+        for exact in [false, true] {
+            // Both draw what the program asks for when it asks. Its last write on two of the lines
+            // comes some cycles after the console's, and how many dots that is depends on how the
+            // drawer takes it.
+            let allowed = if exact && *standard > 0 { 24 } else { *standard };
+            let n = picture_differs(&rom, i, exact);
+            let which = if exact { "exact" } else { "standard" };
+            println!("MGBA Video {name} ({which}): {}", if n == 0 { "PASS".into() } else { format!("FAIL {n} dots differ") });
+            if n > allowed {
+                worse.push(format!("{name} ({which}): {n} dots, was {allowed}"));
+            }
         }
     }
     assert!(worse.is_empty(), "{worse:?}");

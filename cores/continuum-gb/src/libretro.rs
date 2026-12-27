@@ -765,6 +765,7 @@ impl Core {
         }
         let s = &self.settings;
         if let Some(g) = self.gba.as_mut() {
+            g.bus.set_exact(s.gba_exact);
             g.bus.ppu.layers = s.gba_layers;
             g.bus.apu.chan_vol = s.chan_vol;
             g.bus.fifo_vol = s.fifo_vol;
