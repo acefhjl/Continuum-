@@ -30,6 +30,8 @@ pub const IRQ_VCOUNT: u16 = 4;
 pub const IRQ_TIMER0: u16 = 8;
 pub const IRQ_DMA0: u16 = 0x100;
 pub const IRQ_KEYPAD: u16 = 0x1000;
+/// Raised by the cartridge itself.
+pub const IRQ_CARTRIDGE: u16 = 0x2000;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Dma {
@@ -548,6 +550,12 @@ pub struct Bus {
     /// that looks for one find it.
     #[serde(skip)]
     pub rfu: super::rfu::Rfu,
+    /// The e-Reader's scanner (`ereader.rs`) and an unlicensed board's bank switch
+    /// (`multicart.rs`), on the cartridges that have them. In a state they come last of all.
+    #[serde(skip)]
+    pub ereader: Option<Box<super::ereader::EReader>>,
+    #[serde(skip)]
+    pub multicart: Option<Box<super::multicart::Multicart>>,
     #[serde(skip)]
     pub rfu_allowed: bool,
     /// RCNT's SD pin was driven high in general-purpose mode: the start of the adapter's reset.
@@ -594,7 +602,23 @@ pub struct Bus {
 
 impl Bus {
     pub fn new(rom: Vec<u8>) -> Bus {
-        let save = Save::detect(&rom);
+        let board = super::multicart::detect(&rom);
+        Bus::with_board(rom, board)
+    }
+
+    /// A machine whose cartridge has the given unlicensed board, or none.
+    pub fn with_board(mut rom: Vec<u8>, board: Option<super::multicart::Board>) -> Bus {
+        use super::multicart::{Board, Multicart};
+        let mut save = Save::detect(&rom);
+        if board == Some(Board::Games) {
+            // One battery memory for whatever is picked, each game patched to use it.
+            save = Save::new(SaveKind::Sram);
+        }
+        let ereader = super::ereader::detect(&rom).then(Box::default);
+        if ereader.is_some() {
+            save = Save::new(SaveKind::Flash128);
+        }
+        let multicart = board.map(|b| Box::new(Multicart::new(b, &mut rom)));
         let mut apu = Apu::default();
         apu.agb = true;
         apu.write(0xFF26, 0); // the GBA starts with sound off
@@ -614,6 +638,8 @@ impl Bus {
             sound_mode: super::bios::SOUND_DRIVER_DEFAULT_MODE,
             sound_vsync_on: true,
             rfu: Default::default(),
+            ereader,
+            multicart,
             rfu_allowed: true,
             rfu_sd_high: false,
             gbp_motor: false,
@@ -1371,7 +1397,7 @@ impl Bus {
         self.run_pending();
         if addr >> 25 == 7 {
             // The save chip's 8-bit bus takes the byte the address lands on.
-            self.save.write8(addr, (v >> ((addr & 1) * 8)) as u8);
+            self.save_write(addr, (v >> ((addr & 1) * 8)) as u8);
             return;
         }
         self.poke16(addr & !1, v);
@@ -1401,7 +1427,7 @@ impl Bus {
         self.data(addr, true, seq);
         self.run_pending();
         if addr >> 25 == 7 {
-            self.save.write8(addr, (v >> ((addr & 3) * 8)) as u8);
+            self.save_write(addr, (v >> ((addr & 3) * 8)) as u8);
             return;
         }
         // A single store to a channel's control register sets the count and switches it on in
@@ -1419,6 +1445,59 @@ impl Bus {
         self.poke16(addr & !3, v as u16);
         self.poke16((addr & !3) + 2, (v >> 16) as u16);
         self.run_pending();
+    }
+
+    /// The save chip's space, with what else a cartridge has put there.
+    fn save_read(&self, addr: u32) -> u8 {
+        if let Some(v) = self.ereader.as_ref().and_then(|e| e.read_low(addr)) {
+            return v;
+        }
+        if let Some(v) = self.multicart.as_ref().and_then(|m| m.read_save(addr, &self.save.data)) {
+            return v;
+        }
+        self.save.read8(addr)
+    }
+
+    fn save_write(&mut self, addr: u32, v: u8) {
+        let now = self.now();
+        let taken = match (&mut self.ereader, &mut self.multicart) {
+            (Some(e), _) => e.write_low(addr, v, now),
+            (_, Some(m)) => m.write_save(addr, v, now, &mut self.save.data),
+            _ => false,
+        };
+        if taken {
+            // Something may now be due sooner than was thought.
+            self.fast_until = 0;
+        } else {
+            self.save.write8(addr, v);
+        }
+    }
+
+    /// Cycles until the cartridge's own machinery has something to do.
+    fn cycles_to_board(&self) -> Option<u64> {
+        let at = match (&self.ereader, &self.multicart) {
+            (None, None) => return None,
+            (e, m) => e.as_ref().map_or(u64::MAX, |e| e.next_event()).min(m.as_ref().map_or(u64::MAX, |m| m.next_event())),
+        };
+        (at != u64::MAX).then(|| at.saturating_sub(self.now()))
+    }
+
+    fn board_tick(&mut self) {
+        let now = self.now();
+        if self.ereader.as_mut().is_some_and(|e| e.tick(now)) {
+            self.request_irq(IRQ_CARTRIDGE);
+        }
+        if let Some(m) = self.multicart.as_mut() {
+            m.tick(now, &mut self.rom);
+        }
+    }
+
+    /// Cycles until the link port or the cartridge has an event of its own.
+    fn cycles_to_odd(&self) -> Option<u64> {
+        match (self.cycles_to_sio(), self.cycles_to_board()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     fn vram_index(addr: u32) -> usize {
@@ -1467,7 +1546,7 @@ impl Bus {
             }
         }
         if addr >> 25 == 7 {
-            return u32::from(self.save.read8(addr));
+            return u32::from(self.save_read(addr));
         }
         let h = self.peek16(addr & !1);
         if addr & 1 != 0 { h >> 8 } else { h & 0xFF }
@@ -1475,7 +1554,7 @@ impl Bus {
 
     pub fn peek16(&self, addr: u32) -> u32 {
         if addr >> 25 == 7 {
-            return u32::from(self.save.read8(addr)) * 0x0101;
+            return u32::from(self.save_read(addr)) * 0x0101;
         }
         let addr = addr & !1;
         let r = |m: &[u8], i: usize| u32::from(m[i]) | u32::from(m[i + 1]) << 8;
@@ -1525,6 +1604,8 @@ impl Bus {
                 if a + 1 < self.rom.len() {
                     let v = r(&self.rom, a);
                     if self.rom_patches.is_empty() { v } else { self.patched(a as u32, v) }
+                } else if let Some(v) = self.ereader.as_ref().filter(|_| addr >> 23 == 0x1B).and_then(|e| e.read_high(addr)) {
+                    u32::from(v)
                 } else {
                     // Past the end of the cartridge image the space is zero-filled (GBAHawk keeps
                     // a full-size ROM array and indexes it), while the jsmolka program that checks
@@ -1534,7 +1615,7 @@ impl Bus {
                     (addr >> 1) & 0xFFFF
                 }
             }
-            0x0E | 0x0F => u32::from(self.save.read8(addr)) * 0x0101,
+            0x0E | 0x0F => u32::from(self.save_read(addr)) * 0x0101,
             _ => self.open_bus >> ((addr & 2) * 8) & 0xFFFF,
         }
     }
@@ -1542,7 +1623,7 @@ impl Bus {
     pub fn peek32(&self, addr: u32) -> u32 {
         let a = addr & !3;
         if a >> 24 == 0x0E || a >> 24 == 0x0F {
-            return u32::from(self.save.read8(addr)) * 0x0101_0101;
+            return u32::from(self.save_read(addr)) * 0x0101_0101;
         }
         self.peek16(a) | self.peek16(a + 2) << 16
     }
@@ -1584,7 +1665,12 @@ impl Bus {
             }
             0x0E | 0x0F => {
                 if !self.gpio.tilt_write(addr, v) {
-                    self.save.write8(addr, v);
+                    self.save_write(addr, v);
+                }
+            }
+            0x08..=0x0D => {
+                if let Some(m) = self.multicart.as_mut() {
+                    m.write_rom(addr, v);
                 }
             }
             _ => {}
@@ -1631,7 +1717,17 @@ impl Bus {
                 self.gpio.write(addr, v);
             }
             0x0D if self.save.kind == SaveKind::Eeprom => self.save.eeprom_write(v),
-            0x0E | 0x0F => self.save.write8(addr, (v >> ((addr & 1) * 8)) as u8),
+            0x0D if self.ereader.is_some() => {
+                if let Some(e) = self.ereader.as_mut() {
+                    e.write_high(addr, v);
+                }
+            }
+            0x08..=0x0D => {
+                if let Some(m) = self.multicart.as_mut() {
+                    m.write_rom(addr, v as u8);
+                }
+            }
+            0x0E | 0x0F => self.save_write(addr, (v >> ((addr & 1) * 8)) as u8),
             _ => {}
         }
     }
@@ -2465,7 +2561,7 @@ impl Bus {
     /// the full way) while anything shorter-lived is under way.
     fn work_out_fast_until(&mut self) -> u64 {
         if self.in_dma
-            || self.cycles_to_sio().is_some()
+            || self.cycles_to_odd().is_some()
             || self.apu.hq
             || self.apu.out_hz == 0
             || self.apu.settling()
@@ -2509,7 +2605,7 @@ impl Bus {
             // The next timer overflow (remembered between accesses) or link transfer's end.
             let timer_at = self.next_timer_at();
             let timer = (timer_at != u64::MAX).then(|| timer_at.saturating_sub(self.cycles));
-            let event = match (timer, self.cycles_to_sio()) {
+            let event = match (timer, self.cycles_to_odd()) {
                 (Some(a), Some(b)) => Some(a.min(b)),
                 (a, b) => a.or(b),
             };
@@ -2530,6 +2626,7 @@ impl Bus {
                 self.next_line();
             }
             self.sio_tick();
+            self.board_tick();
         }
         self.sound(n);
     }
@@ -2689,7 +2786,7 @@ impl Bus {
         }
         // The link port's transfer ending is an event of its own: never jump past it, or the
         // interrupt it raises lands later than the console raises it.
-        if let Some(d) = self.cycles_to_sio() {
+        if let Some(d) = self.cycles_to_odd() {
             to = to.min(d.min(256) as u32);
         }
         // The processor starts again at its own cycle, and a DMA can run meanwhile.

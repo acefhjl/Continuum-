@@ -7,6 +7,7 @@ use std::ffi::{c_char, c_void, CStr};
 
 use crate::gb::Model;
 use crate::gba::gpio::Hardware;
+use crate::gba::multicart::Board;
 use crate::gba::save::SaveKind;
 
 #[repr(C)]
@@ -137,6 +138,9 @@ const SPECS: &[Spec] = &[
      c"Auto knows which games have a clock, sensor or rumble built in; changes apply at the next start.",
      &[(c"auto", c"Auto"), (c"none", c"None"), (c"rtc", c"Clock"), (c"solar", c"Solar sensor and clock"),
        (c"gyro", c"Gyro sensor and rumble"), (c"tilt", c"Tilt sensor"), (c"rumble", c"Rumble")], c"auto"),
+    (c"system", c"cboy_gba_multicart", c"Game Boy Advance multi-game cartridge",
+     c"Auto spots unlicensed cartridges that switch between games; changes apply at the next start.",
+     &[(c"auto", c"Auto"), (c"off", c"Off"), (c"games", c"Many games"), (c"save", c"One game, double save")], c"auto"),
     (c"system", c"cboy_gbp", c"Game Boy Player rumble",
      c"Lets Advance games made for the Game Boy Player shake the phone, from the next start; leave it off for link-cable games.",
      OFF_ON, c"off"),
@@ -432,6 +436,8 @@ pub struct Settings {
     pub gba_bios_file: bool,
     pub gba_save: Option<(SaveKind, u8)>,
     pub gba_hardware: Option<Hardware>,
+    /// The unlicensed board: worked out from the cartridge, or as set here.
+    pub gba_board: Option<Option<Board>>,
     pub rtc_mode: RtcMode,
     pub rtc_offset_hours: i64,
     pub dmg_palette: [u32; 4],
@@ -579,7 +585,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             model: Model::Auto, hybrid_model: Model::Cgb, gba_model: GbaModel::Gba, gba_game_clock: false,
-            vba_compat: true, boot_rom: false, gba_bios_file: false, gba_save: None, gba_hardware: None,
+            vba_compat: true, boot_rom: false, gba_bios_file: false, gba_save: None, gba_hardware: None, gba_board: None,
             rtc_mode: RtcMode::Real, rtc_offset_hours: 0, dmg_palette: crate::ppu::SHADES, custom_palette: false,
             colorize: Colorize::Off, gbc_color: 0, gba_color: 0, blend: 0, sgb_border: true, volume: 100,
             chan_vol: [100; 4], fifo_vol: [100; 2], lowpass: 0, highpass: true, gba_smooth: false, gba_sound_limit: Default::default(),
@@ -778,6 +784,9 @@ pub fn parse(get: impl Fn(&CStr) -> Option<String>, system_dir: Option<&str>) ->
     s.gba_hardware = get(c"cboy_gba_hardware").and_then(|v| match v.as_str() {
         "none" => Some(Hardware::NONE), "rtc" => Some(Hardware::RTC), "solar" => Some(Hardware::SOLAR | Hardware::RTC),
         "gyro" => Some(Hardware::GYRO | Hardware::RUMBLE), "tilt" => Some(Hardware::TILT), "rumble" => Some(Hardware::RUMBLE), _ => None,
+    });
+    s.gba_board = get(c"cboy_gba_multicart").and_then(|v| match v.as_str() {
+        "off" => Some(None), "games" => Some(Some(Board::Games)), "save" => Some(Some(Board::SaveHalves)), _ => None,
     });
     s.rtc_mode = match get(c"cboy_rtc").as_deref() { Some("game") => RtcMode::Game, Some("phone") => RtcMode::Phone, _ => RtcMode::Real };
     s.rtc_offset_hours = get(c"cboy_rtc_offset").and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -1145,7 +1154,7 @@ mod tests {
     #[test]
     fn settings_that_wait_for_the_next_start_say_so() {
         for key in [c"cboy_gb_model", c"cboy_cgb_revision", c"cboy_hybrid_model", c"cboy_gba_model", c"cboy_force_color",
-            c"cboy_gba_save_type", c"cboy_gba_hardware", c"cboy_gbp", c"cboy_dmg_colorize", c"cboy_newer_console",
+            c"cboy_gba_save_type", c"cboy_gba_hardware", c"cboy_gba_multicart", c"cboy_gbp", c"cboy_dmg_colorize", c"cboy_newer_console",
             c"cboy_sgb_speed", c"cboy_dual", c"cboy_dual_layout", c"cboy_dual_show"] {
             let info = SPECS.iter().find(|s| s.1 == key).unwrap().3.to_str().unwrap();
             assert!(info.contains("next start"), "{key:?}: \"{info}\"");
@@ -1264,7 +1273,7 @@ mod tests {
     fn each_option_parses() {
         let s = settings(&[
             ("cboy_gb_model", "sgb2"), ("cboy_boot_rom", "on"), ("cboy_gba_bios", "file"),
-            ("cboy_gba_save_type", "eeprom512"), ("cboy_gba_hardware", "solar"), ("cboy_rtc", "phone"),
+            ("cboy_gba_save_type", "eeprom512"), ("cboy_gba_hardware", "solar"), ("cboy_gba_multicart", "games"), ("cboy_rtc", "phone"),
             ("cboy_rtc_offset", "-6"), ("cboy_dmg_palette", "green"), ("cboy_dmg_colorize", "ocean"),
             ("cboy_gbc_color", "soft"), ("cboy_gba_color", "tv"), ("cboy_blend", "heavy"), ("cboy_sgb_border", "off"),
             ("cboy_volume", "50"), ("cboy_vol_sq1", "0"), ("cboy_vol_sq2", "25"), ("cboy_vol_wave", "75"),
@@ -1279,6 +1288,7 @@ mod tests {
         assert!(s.boot_rom && s.gba_bios_file);
         assert_eq!(s.gba_save, Some((SaveKind::Eeprom, 6)));
         assert_eq!(s.gba_hardware, Some(Hardware::SOLAR | Hardware::RTC));
+        assert_eq!(s.gba_board, Some(Some(Board::Games)));
         assert_eq!((s.rtc_mode, s.rtc_offset_hours), (RtcMode::Phone, -6));
         assert_eq!(s.dmg_palette, palette("green"));
         assert_eq!(s.colorize, Colorize::Scheme(1));

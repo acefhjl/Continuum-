@@ -14,6 +14,7 @@
 pub mod apu;
 pub mod bess;
 pub mod bus;
+pub mod cards;
 pub mod cart;
 pub mod cheats;
 pub mod compat;

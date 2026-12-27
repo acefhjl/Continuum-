@@ -323,19 +323,23 @@ fn an_advance_word_crosses_to_the_other_phone_and_back() {
     unsafe {
         load(&advance_sender_rom());
         let iface = app().iface.expect("cBoy did not offer the Advance link");
-        assert_eq!(app().protocol, "cboy-advance-link-1", "never mixed up with a Game Boy game's cable");
+        assert_eq!(app().protocol, "cboy-advance-link-2", "never mixed up with a Game Boy game's cable");
         (iface.start.unwrap())(0, Some(send), None);
+        assert!((iface.connected.unwrap())(1), "room for it");
+        let hello = sio::Packet::Hello { phone: 1, ready: true }.encode();
+        (iface.receive.unwrap())(hello.as_ptr() as *const c_void, hello.len(), 1);
         for _ in 0..3 {
             frame(&iface);
         }
         let out: Vec<sio::Packet> = app().sent.iter().map(|(flags, client, bytes)| {
-            assert_eq!((*flags & 1, *client, bytes.len()), (1, 0xFFFF, sio::PACKET_LEN));
+            assert_eq!((*flags & 1, *client), (1, 0xFFFF));
             sio::Packet::decode(bytes).unwrap()
         }).collect();
-        assert_eq!(out.first(), Some(&sio::Packet::Clock { seq: 0, mode: sio::MODE_MULTI, word: 0xAAAA }), "{out:?}");
+        assert_eq!(out[0], sio::Packet::Roll { phones: [1, 0, 0], ready: 3 }, "{out:?}");
+        assert_eq!(out[1], sio::Packet::Clock { seq: 0, mode: sio::MODE_MULTI, from: 0, word: 0xAAAA }, "{out:?}");
         let ram = retro_get_memory_data(2) as *const u16;
         assert_eq!(*ram, 0, "the game is still waiting for the answer");
-        let answer = sio::Packet::Answer { seq: 0, word: 0xBBBB }.encode();
+        let answer = sio::Packet::Answer { seq: 0, from: 1, word: 0xBBBB }.encode();
         (iface.receive.unwrap())(answer.as_ptr() as *const c_void, answer.len(), 0);
         for _ in 0..3 {
             frame(&iface);

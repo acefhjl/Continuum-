@@ -2181,6 +2181,7 @@ mod tests {
         };
         for agb in [false, true] {
             let mut a = Apu { agb, ..Apu::default() };
+            a.write(0xFF26, 0x00);
             a.write(0xFF26, 0x80);
             a.write(0xFF24, 0x77);
             a.write(0xFF25, 0xFF);

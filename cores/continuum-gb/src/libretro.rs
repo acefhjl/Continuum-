@@ -158,7 +158,7 @@ struct NetpacketInterface {
 const LINK_PROTOCOL: &[u8] = b"cboy-link-1\0";
 /// The Advance's: its own, so a phone playing a Game Boy game never links to one playing an
 /// Advance game.
-const ADVANCE_LINK_PROTOCOL: &[u8] = b"cboy-advance-link-1\0";
+const ADVANCE_LINK_PROTOCOL: &[u8] = b"cboy-advance-link-2\0";
 
 /// This phone's end of the cable, and the frontend's way of putting a packet on it. Kept apart
 /// from `CORE` on purpose: the frontend touches these from its own thread, between frames, and a
@@ -178,9 +178,9 @@ unsafe extern "C" fn netpacket_start(client: u16, send: Option<NetpacketSendFn>,
         c.start();
     }
     // The phone that hosted the session (client 0) is the parent in the Advance's multi-player
-    // mode, the one that joined is the child.
+    // mode, the ones that joined are the children.
     if let Ok(mut c) = ADVANCE_LINK.lock() {
-        c.start(client == 0);
+        c.start(client);
     }
     log_line("linked up with another phone");
 }
@@ -198,6 +198,19 @@ unsafe extern "C" fn netpacket_receive(buf: *const c_void, len: usize, _client: 
     }
     if let Ok(mut c) = ADVANCE_LINK.lock() {
         c.deliver(bytes);
+    }
+}
+
+/// The host is asked about each phone that joins. An Advance's cable has room for four and gives
+/// the places out itself; whoever is over that number has nothing plugged in.
+unsafe extern "C" fn netpacket_connected(_client: u16) -> bool {
+    true
+}
+
+/// A phone has left while others are still there.
+unsafe extern "C" fn netpacket_disconnected(client: u16) {
+    if let Ok(mut c) = ADVANCE_LINK.lock() {
+        c.gone(client);
     }
 }
 
@@ -243,8 +256,8 @@ unsafe fn offer_the_link(env: EnvFn, advance: bool) {
         receive: Some(netpacket_receive),
         stop: Some(netpacket_stop),
         poll: Some(netpacket_poll),
-        connected: None,
-        disconnected: None,
+        connected: Some(netpacket_connected),
+        disconnected: Some(netpacket_disconnected),
         protocol_version: if advance { ADVANCE_LINK_PROTOCOL } else { LINK_PROTOCOL }.as_ptr() as *const c_char,
     };
     if !env(ENV_SET_NETPACKET_INTERFACE, &mut cb as *mut NetpacketInterface as *mut c_void) {
@@ -1244,15 +1257,23 @@ pub extern "C" fn retro_deinit() {
 #[no_mangle]
 pub extern "C" fn retro_set_controller_port_device(_port: u32, _device: u32) {}
 
+/// Slides an e-Reader card (one strip, as printed) through the running game's reader.
+pub fn swipe_card(strip: Vec<u8>) -> bool {
+    let Ok(mut core) = CORE.lock() else { return false };
+    let reader = core.as_mut().and_then(|c| c.gba.as_mut()).and_then(|g| g.bus.ereader.as_mut());
+    reader.map(|e| e.swipe(strip)).is_some()
+}
+
 /// Builds the machine the options ask for.
 fn build_machine(rom: Vec<u8>, s: &crate::options::Settings, dir: Option<&str>) -> Option<(GameBoy, Option<Box<Gba>>)> {
     use crate::gb::Model;
     if gba::is_gba_rom(&rom) {
         let idle = GameBoy::new(vec![0; 0x8000]).ok()?;
         let mut g = None;
+        let board = s.gba_board.unwrap_or_else(|| gba::multicart::detect(&rom));
         if s.gba_bios_file {
             match system_file(dir, "gba_bios.bin") {
-                Some(bios) => match Gba::with_bios(rom.clone(), bios) {
+                Some(bios) => match Gba::with_bios_on_board(rom.clone(), bios, board) {
                     Ok(mut m) => {
                         if s.gba_bios_skip_logo {
                             m.cpu = gba::cpu::Cpu::default();
@@ -1267,7 +1288,7 @@ fn build_machine(rom: Vec<u8>, s: &crate::options::Settings, dir: Option<&str>) 
                 None => log_line("no gba_bios.bin in the system folder; using the built-in BIOS"),
             }
         }
-        let mut g = Box::new(g.unwrap_or_else(|| Gba::new(rom)));
+        let mut g = Box::new(g.unwrap_or_else(|| Gba::on_board(rom, board)));
         if let Some((kind, bits)) = s.gba_save {
             g.bus.save = gba::save::Save::new(kind);
             g.bus.save.eeprom_addr_bits = bits;
@@ -1275,6 +1296,9 @@ fn build_machine(rom: Vec<u8>, s: &crate::options::Settings, dir: Option<&str>) 
         }
         if let Some(hw) = s.gba_hardware {
             g.bus.gpio = gba::gpio::Gpio::new(hw);
+        }
+        if let Some(m) = &g.bus.multicart {
+            log_line(&format!("unlicensed cartridge board: {:?}", m.board));
         }
         if g.bus.gpio.hw != gba::gpio::Hardware::NONE {
             log_line(&format!("cartridge extras: {:?}", g.bus.gpio.hw));
@@ -1452,6 +1476,16 @@ pub unsafe extern "C" fn retro_load_game(game: *const RetroGameInfo) -> bool {
     if let (Some(env), true) = (env, second.is_none()) {
         offer_the_link(env, gba_machine.is_some());
     }
+    crate::cards::forget();
+    if let (Some(env), true) = (env, gba_machine.as_ref().is_some_and(|g| g.bus.ereader.is_some())) {
+        let path = (!(*game).path.is_null()).then(|| std::path::PathBuf::from(std::ffi::CStr::from_ptr((*game).path).to_string_lossy().into_owned()));
+        let mut table = crate::cards::offer(crate::cards::folders(path.as_deref(), system_dir.as_deref()));
+        let table = &mut table as *mut crate::cards::DiskControl as *mut c_void;
+        if !env(crate::cards::ENV_SET_DISK_CONTROL_EXT_INTERFACE, table) {
+            env(crate::cards::ENV_SET_DISK_CONTROL_INTERFACE, table);
+        }
+        log_line("e-Reader: cards are put in like discs");
+    }
     if gba_machine.is_some() {
         log_line("loaded a Game Boy Advance ROM");
     } else {
@@ -1597,12 +1631,16 @@ impl Core {
         {
             let dir = core.system_dir.clone();
             if let Some(g) = core.gba.as_mut() {
-                let rom = g.bus.rom.clone();
+                let rom = g.bus.multicart.as_ref().map_or_else(|| g.bus.rom.clone(), |m| m.whole(&g.bus.rom));
+                let reader = g.bus.ereader.take();
                 let save = g.bus.save.clone();
                 let gpio_hw = g.bus.gpio.hw;
                 if let Some((_, Some(mut fresh))) = build_machine(rom, &core.settings, dir.as_deref()) {
                     fresh.bus.save = save;
                     fresh.bus.gpio = gba::gpio::Gpio::new(gpio_hw);
+                    if let (Some(e), Some(mut before)) = (fresh.bus.ereader.as_mut(), reader) {
+                        e.take_over(&mut before, u64::MAX, u64::MAX);
+                    }
                     crate::memory_map::replace_advance(g, *fresh);
                 }
             } else {
@@ -1670,7 +1708,7 @@ pub unsafe extern "C" fn retro_run() {
             c.attach(&mut core.gb.bus);
         }
     }
-    if let (Some(g), Ok(c)) = (core.gba.as_mut(), ADVANCE_LINK.lock()) {
+    if let (Some(g), Ok(mut c)) = (core.gba.as_mut(), ADVANCE_LINK.lock()) {
         c.attach(&mut g.bus);
     }
     let inputs = core.read_inputs(input);

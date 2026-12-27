@@ -9,7 +9,9 @@ pub mod dots;
 pub mod mp2k;
 pub mod ppu;
 pub mod fifo_filter;
+pub mod ereader;
 pub mod gpio;
+pub mod multicart;
 pub mod save;
 pub mod rfu;
 pub mod sio;
@@ -68,11 +70,21 @@ struct IdleWatch {
 }
 
 const STATE_MAGIC: &[u8; 8] = b"CGBASTA3";
+/// What comes after everything else in a state of a cartridge with an e-Reader's or a multi-game
+/// board's parts.
+const EREADER_TAG: &[u8; 4] = b"EREA";
+const MULTICART_TAG: &[u8; 4] = b"MULT";
 const LEGACY_STATE_MAGIC: &[u8; 8] = b"CGBASTA2";
 
 impl Gba {
     pub fn new(rom: Vec<u8>) -> Gba {
-        let mut bus = Bus::new(rom);
+        let board = multicart::detect(&rom);
+        Gba::on_board(rom, board)
+    }
+
+    /// The same with the unlicensed board named, or ruled out.
+    pub fn on_board(rom: Vec<u8>, board: Option<multicart::Board>) -> Gba {
+        let mut bus = Bus::with_board(rom, board);
         bus.post_bios();
         Gba { cpu: Cpu::default(), bus, idle_skip: false, idle: IdleWatch::default(), cheats: Default::default() }
     }
@@ -80,10 +92,15 @@ impl Gba {
     /// Boots through a real BIOS image (16 KiB) from address 0: the logo and chime play, then
     /// the BIOS jumps to the cartridge itself.
     pub fn with_bios(rom: Vec<u8>, bios: Vec<u8>) -> Result<Gba, String> {
+        let board = multicart::detect(&rom);
+        Gba::with_bios_on_board(rom, bios, board)
+    }
+
+    pub fn with_bios_on_board(rom: Vec<u8>, bios: Vec<u8>, board: Option<multicart::Board>) -> Result<Gba, String> {
         if bios.len() != 0x4000 {
             return Err(format!("a Game Boy Advance BIOS is 16384 bytes, this one is {}", bios.len()));
         }
-        let mut bus = Bus::new(rom);
+        let mut bus = Bus::with_board(rom, board);
         bus.bios = bios;
         bus.real_bios = true;
         bus.power_on();
@@ -170,6 +187,9 @@ impl Gba {
     pub fn run_frame(&mut self) {
         self.bus.frame_ready = false;
         self.bus.sync_all();
+        if let Some(e) = self.bus.ereader.as_mut() {
+            e.settle(&mut self.bus.save.data);
+        }
         let start = self.bus.cycles;
         while !self.bus.frame_ready && self.bus.cycles - start < FRAME_CYCLES * 2 {
             self.step();
@@ -203,6 +223,15 @@ impl Gba {
         out.extend(bincode::serialize(&self.bus.lines).unwrap_or_default());
         // And what the exact drawer carries from one picture to the next.
         out.extend(bincode::serialize(&(&self.bus.dots.kept, self.bus.lines.raised_before, self.bus.apu.latches())).unwrap_or_default());
+        // And a cartridge's own machinery, where it has some.
+        if let Some(e) = &self.bus.ereader {
+            out.extend(EREADER_TAG);
+            out.extend(bincode::serialize(e).unwrap_or_default());
+        }
+        if let Some(m) = &self.bus.multicart {
+            out.extend(MULTICART_TAG);
+            out.extend(bincode::serialize(m).unwrap_or_default());
+        }
         out
     }
 
@@ -235,6 +264,7 @@ impl Gba {
         let used = 8 + bincode::serialized_size(&next).map_err(|e| e.to_string())? as usize;
         next.bus.hold_fifo_levels();
         let mut has_lines = false;
+        let mut parts: &[u8] = &[];
         let mut kept: Option<(dots::Kept, (u16, u64), ([bool; 2], u8))> = None;
         match data.get(used..).filter(|rest| !rest.is_empty()) {
             Some(rest) => {
@@ -259,6 +289,10 @@ impl Gba {
                                 has_lines = true;
                                 let end = end + bincode::serialized_size(&next.bus.lines).map_or(tail.len(), |n| n as usize);
                                 kept = tail.get(end..).filter(|t| !t.is_empty()).and_then(|t| crate::state_decode(t).ok());
+                                if let Some(k) = &kept {
+                                    let end = end + bincode::serialized_size(k).map_or(tail.len(), |n| n as usize);
+                                    parts = tail.get(end..).unwrap_or_default();
+                                }
                             }
                         }
                     }
@@ -279,6 +313,22 @@ impl Gba {
         // solar game's clock was there would take it away again.
         next.bus.gpio.hw = self.bus.gpio.hw;
         next.bus.rom = std::mem::take(&mut self.bus.rom);
+        // What the board has is the cartridge's too; how it was set is the state's, and one made
+        // without it starts from its power-on settings.
+        if let Some(mut before) = self.bus.ereader.take() {
+            let mut e: ereader::EReader = parts.strip_prefix(EREADER_TAG).and_then(|p| crate::state_decode(p).ok()).unwrap_or_default();
+            if !e.sound() {
+                e = Default::default();
+            }
+            e.take_over(&mut before, self.bus.cycles, next.bus.cycles);
+            next.bus.ereader = Some(Box::new(e));
+        }
+        if let Some(before) = self.bus.multicart.take() {
+            let read = parts.strip_prefix(MULTICART_TAG).and_then(|p| crate::state_decode::<multicart::Multicart>(p).ok());
+            let mut m = read.filter(|m| m.board == before.board).unwrap_or_else(|| before.reset());
+            m.take_over(&before, &mut next.bus.rom);
+            next.bus.multicart = Some(Box::new(m));
+        }
         next.bus.bios = std::mem::take(&mut self.bus.bios);
         // The cheat codes the app switched on stay on (they're not in the state).
         next.cheats = std::mem::take(&mut self.cheats);

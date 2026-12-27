@@ -85,8 +85,8 @@ fn shot(g: &Gba, name: &str) {
 fn two_advances_find_each_other_and_talk_through_their_wireless_adapters() {
     let Some(rom) = rom() else { return };
     let mut p = Pair { a: Box::new(Gba::new(rom.clone())), b: Box::new(Gba::new(rom)), ca: Cable::new(), cb: Cable::new() };
-    p.ca.start(true);
-    p.cb.start(false);
+    p.ca.start(0);
+    p.cb.start(1);
     p.frames(120, 0, 0);
     shot(&p.a, "0_title");
     p.press(true, A);
