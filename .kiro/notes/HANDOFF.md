@@ -5,7 +5,32 @@ Paste this to start a new chat:
 > Continue Continuum (repo 2c2bhdhw9z-cell/Continuum-). Read `.kiro/steering/owner-rules.md`,
 > then `.kiro/notes/HANDOFF.md`, then carry on.
 
-## START HERE (26 December 2026, afternoon Eastern): cBoy's leftovers, and the build after 260
+## START HERE (27 December 2026): achievements, Steady sound, cBoy's STAT, and the build after 261
+
+The owner asked for this round and for one build at the end of it. It is on master.
+
+- **Achievements** (`Bridge::achievements_complete_request`): rcheevos tries every watched address once,
+  as the set loads, and gives up for good on what reads as nothing. The engine only pointed it at the
+  game's memory after that, so every achievement of every game was "Unsupported". Tests:
+  `uniffi_api/achievements_api/tests.rs` (needs the `uniffi-bindings` feature; CI runs it).
+- **Steady sound** (`audio/rate.rs`, `AudioOutput.swift`): the depth it steered by still counted the
+  block the hardware was playing, so it always shortened the sound until the queue ran dry. It now goes
+  by what is unplayed, learns the clocks' difference slowly, and deepens the queue after a gap.
+  `audio/device_tests.rs` is a simulated phone. The engine's ring holds 5 frames, not 3.
+- **cBoy, Game Boy and Color** (`src/stat.rs`, `ppu.rs`): STAT interrupts asked for ahead of the dot and
+  settled by what the registers hold then, WY on line 0, the object scan two dots an object, LY and
+  mode 1's last dots by Color revision. All 73 STAT and LYC misses are fixed. The states' new part is
+  the `ASKS` block; old states load.
+- **cBoy, Advance** (`gba/bios.rs`): CpuFastSet's cycles; hw-test's DMA3 XFER passes.
+- **Left in Gambatte** (99): sound 29, speed switches 12, the window 12, sprite copies 11 (four need
+  power-on memory), palettes on a Game Boy 8, the rest in ones and twos. AGE: `dmg:oam-write-dmgC`,
+  `spsw-interrupts-cgbBC`, `spsw-ch2-lc-delay` (two), `spsw-tima-cgbE`.
+- **Alyosha stays 125 of 133, on purpose.** `prefetcher_branch_thumb_arm_2` crashes a real console by
+  its own README, and `fifo_dma/fifo` was built on an assumption its author took back and never rebuilt.
+- The automatic checks of build 261 (`tools/verify`, the slow Mac simulator run) are on branch
+  `claude/project-thread-a4n7vj` only. The owner wants them kept off master.
+
+## Earlier (26 December 2026, afternoon Eastern): cBoy's leftovers, and the build after 260
 
 BUILD 261 (1d6574b) PASSED and was handed over; the owner tests it next (TESTING.md, first section).
 The owner asked for everything still open in cBoy, one build, the .ipa and a new report. The build

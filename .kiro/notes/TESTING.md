@@ -1,11 +1,30 @@
 # What to test, and what to tell me
 
-Last updated 26 December 2026. The newest install is build 261, handed over; its
-steps are the first section below. (Written 14 November, history: the build after 246
+Last updated 27 December 2026. The newest install is the build after 261; its
+steps are the first section below, and build 261's still stand where it doesn't repeat them. (Written 14 November, history: the build after 246
 was the cBoy-timing build, 79 of Alyosha's 133 Advance timing tests inside it, and every link-port, halt and Game Boy test still passing.)
 Every older section is history. Do not ask the 192 passes again.
 No discs, no swapping discs, no second phone, no online, until they say otherwise. The TV check
 is still open.
+
+## The build after 261 (27 December 2026): achievements, Steady sound, cBoy's picture timing
+
+Pick cBoy first (Settings, Cores).
+
+1. Achievements: sign in (Settings), open a game that has easy early ones and earn one. It pops up.
+   In every build before this one none could, in any game on any emulator. Try one game on another
+   emulator too.
+2. In that game's card, the achievements list no longer shows them all as impossible to earn, and what
+   you earned is ticked after you close the game.
+3. Settings, Sound, Steady sound on. Play any game for ten minutes. No crackles and no gaps.
+4. Turn Steady sound off, play the same game for a few minutes, and say which is better.
+5. Open four Game Boy and Game Boy Color games you know, two of them with a status bar or a moving
+   background. The bar stays still and nothing flickers or tears.
+6. A Game Boy game that blanks the screen between rooms or menus: the blank is white, with no flash of
+   the old picture.
+7. Load a cBoy save state from before this install, one Game Boy and one Advance. It carries on.
+8. GameCube, if you have it unlocked, with Rumble on: close the game while it is shaking. The shaking
+   stops at once.
 
 ## Build 261 (26 December 2026): cBoy's leftovers, and the other cores
 

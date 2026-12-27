@@ -1,5 +1,13 @@
 # What is finished, and what is not
 
+**27 December 2026: achievements, Steady sound and cBoy's picture timing. In the build after 261.**
+- Achievements can unlock. In the app none ever could, on any emulator. Tested through the app's own
+  calls for GB, GBC and GBA.
+- Steady sound no longer causes gaps. In a simulated phone: 0 gaps a minute, 26 before.
+- cBoy: 5,126 of 5,225 Gambatte checks (4,983 before), AGE 62 of 67, hw-test 15 of 15.
+- The screen is white while a Game Boy's LCD is off, and rumble stops when a game is closed.
+- **Untested on a phone.** Steps in TESTING.md, first section.
+
 **26 December 2026, afternoon Eastern: cBoy's leftovers. In the build after 260, which the owner asked for.**
 - Alyosha's Advance timing programs 99 to 125 of 133, the hw-test set 10 to 14 of 15, the clock
   cartridge test 4 to 6 of 6, Gambatte 4,895 to 4,983 of 5,225. The heaviest Advance scenes cost
