@@ -7,6 +7,11 @@
 //! default, through PokeMini's model of the piezo (three high-pass and three low-pass stages).
 //! The samples are handed over the frame they were made in (PokeMini's own buffer holds them
 //! back about 80 ms; cMini doesn't).
+//!
+//! With `exact` each sample is instead the pulse's average over the time it stands for, which is
+//! what a speaker makes of it. A look at one moment misses or catches a pulse thinner than a sample
+//! by chance, and games play their quiet notes with such pulses. Nothing needs adding then for the
+//! pulse's width, and the pulse is its pivot's counts long (none at 0).
 
 use crate::timers::Timers;
 use serde::{Deserialize, Serialize};
@@ -30,6 +35,20 @@ pub struct Audio {
     low_pass: [i32; 4],
     /// This frame's samples, one channel.
     pub samples: Vec<i16>,
+    /// Averaged, as the console's speaker does.
+    #[serde(skip)]
+    pub exact: bool,
+    #[serde(skip)]
+    pub part: Part,
+}
+
+/// The sample being made: how much pulse it has had (in 65536ths of a cycle, times the volume),
+/// and its cycles so far. A saved state keeps it apart from the console, whose form is that of
+/// the states already on people's phones.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Part {
+    pulse: u64,
+    cycles: u32,
 }
 
 impl Audio {
@@ -42,6 +61,7 @@ impl Audio {
     /// state carries on.)
     pub fn reset(&mut self) {
         self.clock = 0;
+        self.part = Part::default();
         self.volume = 0;
         self.pwm_share = 0;
     }
@@ -66,14 +86,39 @@ impl Audio {
 
     /// Moves the sample clock on by `cycles`, taking a sample when it comes round.
     pub fn sync(&mut self, timers: &Timers, cycles: u32) {
+        if self.exact {
+            self.average(timers, cycles);
+            return;
+        }
         self.clock += STEP * cycles as i32;
         if self.clock >= 0x0100_0000 {
             self.clock -= 0x0100_0000;
-            let mut sample = self.level(timers);
-            if self.piezo {
-                sample = self.through_piezo(i32::from(sample));
+            self.take(self.level(timers));
+        }
+    }
+
+    fn take(&mut self, mut sample: i16) {
+        if self.piezo {
+            sample = self.through_piezo(i32::from(sample));
+        }
+        self.samples.push(sample);
+    }
+
+    fn average(&mut self, timers: &Timers, mut cycles: u32) {
+        let mut wave = timers.wave;
+        while cycles > 0 {
+            // To the end of the sample, or of the step.
+            let to_go = ((0x0100_0000 - self.clock) as u32).div_ceil(STEP as u32).max(1);
+            let now = to_go.min(cycles);
+            self.part.pulse = self.part.pulse.wrapping_add(wave.pulse(now) * self.volume as u64);
+            self.part.cycles = self.part.cycles.wrapping_add(now);
+            self.clock += STEP * now as i32;
+            cycles -= now;
+            if self.clock >= 0x0100_0000 {
+                self.clock -= 0x0100_0000;
+                let Part { pulse, cycles } = std::mem::take(&mut self.part);
+                self.take((pulse / u64::from(cycles.max(1)) >> 16) as i16);
             }
-            self.samples.push(sample);
         }
     }
 

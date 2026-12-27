@@ -6,13 +6,14 @@
 //! PokeMini lays it out) as system RAM for achievements.
 
 use crate::{
-    audio::{LowPass, RATE},
+    audio::{LowPass, Part, RATE},
     colour::{ColourMap, Kept},
     lcd::{self, HEIGHT, WIDTH},
     link::{Pad, Phones},
     machine::{Machine, BIOS_SIZE, MEMORY},
     options::Settings,
     ports::EEPROM_SIZE,
+    prc::EXACT_FPS,
 };
 use serde::{Deserialize, Serialize};
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -224,6 +225,13 @@ struct State {
     low_pass: LowPass,
     shake_step: usize,
 }
+/// What comes after it in a saved state: a cMini that knows nothing of these (up to build 263)
+/// stops reading before they begin, and finds none in its own.
+#[derive(Default, Serialize, Deserialize)]
+struct Extra {
+    sound: Part,
+    colours: Option<Kept>,
+}
 fn tag(b: &[u8]) -> u64 {
     let mut h = 0xcbf29ce484222325u64;
     for &x in b {
@@ -302,10 +310,10 @@ pub unsafe extern "C" fn retro_get_system_info(p: *mut RetroSystemInfo) {
 #[no_mangle]
 pub unsafe extern "C" fn retro_get_system_av_info(p: *mut RetroSystemAvInfo) {
     if let Some(p) = p.as_mut() {
-        let s = CORE
+        let (s, exact) = CORE
             .lock()
             .ok()
-            .and_then(|c| c.as_ref().map(|c| c.s.clone()))
+            .and_then(|c| c.as_ref().map(|c| (c.s.clone(), c.m.exact())))
             .unwrap_or_default();
         let k = s.scale as u32;
         *p = RetroSystemAvInfo {
@@ -317,7 +325,13 @@ pub unsafe extern "C" fn retro_get_system_av_info(p: *mut RetroSystemAvInfo) {
                 aspect_ratio: 1.5,
             },
             timing: RetroSystemTiming {
-                fps: if s.hz60 { 60.0 } else { 72.0 },
+                fps: match (s.hz60, exact) {
+                    (false, false) => 72.0,
+                    (false, true) => EXACT_FPS,
+                    // Six to every five pictures.
+                    (true, false) => 60.0,
+                    (true, true) => EXACT_FPS * 5.0 / 6.0,
+                },
                 sample_rate: f64::from(RATE),
             },
         }
@@ -452,6 +466,7 @@ pub unsafe extern "C" fn retro_load_game(g: *const RetroGameInfo) -> bool {
         return false;
     };
     let colours = if g.path.is_null() { None } else { colour_file(&CStr::from_ptr(g.path).to_string_lossy()) };
+    m.set_exact(s.console_timing);
     apply(&mut m, &s, &colours);
     install_cheats(&mut m);
     net_stop();
@@ -728,12 +743,9 @@ pub unsafe extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool
     let Ok(mut bytes) = bincode::serialize(&s) else {
         return false;
     };
-    // The colours, if there are any, after all of the console: a cMini that knows nothing of them
-    // stops reading before they begin.
-    if let Some(colours) = &c.m.colours {
-        if bincode::serialize_into(&mut bytes, &colours.kept()).is_err() {
-            return false;
-        }
+    let extra = Extra { sound: c.m.audio.part, colours: c.m.colours.as_ref().map(|k| k.kept()) };
+    if bincode::serialize_into(&mut bytes, &extra).is_err() {
+        return false;
     }
     if bytes.len() + 4 > size {
         return false;
@@ -758,7 +770,7 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
     let Ok(s): Result<State, _> = bincode::deserialize_from(&mut rest) else {
         return false;
     };
-    let kept: Option<Kept> = bincode::deserialize_from(rest).ok();
+    let extra: Extra = bincode::deserialize_from(rest).unwrap_or_default();
     if s.magic != *b"CMINISTA" || s.version != STATE_VERSION {
         return false;
     }
@@ -771,7 +783,8 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
         return false;
     }
     c.m.take_state(s.machine);
-    if let (Some(colours), Some(kept)) = (&mut c.m.colours, kept) {
+    c.m.audio.part = extra.sound;
+    if let (Some(colours), Some(kept)) = (&mut c.m.colours, extra.colours) {
         colours.take(kept);
     }
     c.m.ports.infrared.alone();

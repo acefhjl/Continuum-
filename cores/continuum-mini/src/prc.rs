@@ -7,12 +7,24 @@
 //! Its timing, as PokeMini measures it (the emulator cMini replaces): a counter rising one step
 //! every 855 cycles, drawing at step $18, copying at $39, and ending the frame at $42, about 72
 //! frames a second. Registers: $2080-$208A.
+//!
+//! What was measured on the console (pokemon-mini.net's PRC page) is a little more: a frame is
+//! 55638 cycles rather than 55575, and the chip lets the processor go, raises its frame interrupt
+//! and moves its rate divider on as the counter comes round to 3, not as it turns. With `exact` it
+//! does (as the MiSTer core does, on which every official game plays).
 
 use crate::minx::Bus;
 use serde::{Deserialize, Serialize};
 
 /// The counter's step per cycle, in 8.24 fixed point.
 pub const STEP: u32 = 16_777_216 / 855;
+/// The console's: 65 counts in 55638 cycles.
+const STEP_EXACT: u32 = (65 * 16_777_216u64 / 55_638) as u32;
+/// How many pictures a second that is.
+pub const EXACT_FPS: f64 = 4_000_000.0 * STEP_EXACT as f64 / (65.0 * 16_777_216.0);
+/// In `state`: the frame before is still to end, at 3.
+const ENDING: u8 = 0x80;
+const TOP: i32 = 0x4200_0000;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Prc {
@@ -32,6 +44,9 @@ pub struct Prc {
     pub state: u8,
     /// The processor waits.
     pub stall: bool,
+    /// The console's own timing rather than PokeMini's.
+    #[serde(skip)]
+    pub exact: bool,
 }
 
 impl Default for Prc {
@@ -48,6 +63,7 @@ impl Default for Prc {
             map_h: 0,
             state: 0,
             stall: false,
+            exact: false,
         }
     }
 }
@@ -62,6 +78,8 @@ pub enum Event {
     DrawNothing,
     /// Copy the frame buffer to the LCD and raise the copy interrupt.
     Copy,
+    /// The chip's work is done (the frame interrupt).
+    Done,
     /// The frame is over; `worked` when this was a frame the chip worked in (the frame
     /// interrupt comes with it).
     Frame { worked: bool },
@@ -81,11 +99,52 @@ pub struct Drawing {
 
 impl Prc {
     pub fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self { exact: self.exact, ..Self::default() };
+    }
+
+    fn advance_exactly(&mut self, io: &mut [u8], cycles: u32) -> Event {
+        self.count = self.count.wrapping_add(STEP_EXACT.wrapping_mul(cycles) as i32);
+        let works = io[0x81] & 0xF0 >= self.rate_match;
+        if self.count >= TOP {
+            self.count -= TOP - 0x0100_0000;
+            self.state |= ENDING;
+            return Event::Frame { worked: works };
+        }
+        if self.state & ENDING != 0 {
+            if self.count < 0x0300_0000 {
+                return Event::Nothing;
+            }
+            self.state = 0;
+            self.stall = false;
+            if works {
+                io[0x81] &= 0x0F;
+                return Event::Done;
+            }
+            io[0x81] = io[0x81].wrapping_add(0x10);
+        } else if works {
+            match self.count as u32 >> 24 {
+                0x18 if self.state != 1 && self.mode == 2 => {
+                    self.stall = true;
+                    self.state = 1;
+                    return Event::Draw;
+                }
+                0x18 if self.state != 1 => return Event::DrawNothing,
+                0x39 if self.state != 2 && self.mode != 0 => {
+                    self.stall = true;
+                    self.state = 2;
+                    return Event::Copy;
+                }
+                _ => {}
+            }
+        }
+        Event::Nothing
     }
 
     /// Moves the counter on by `cycles`.
     pub fn advance(&mut self, io: &mut [u8], cycles: u32) -> Event {
+        if self.exact {
+            return self.advance_exactly(io, cycles);
+        }
         self.count = self.count.wrapping_add(STEP.wrapping_mul(cycles) as i32);
         let top = self.count as u32 & 0xFF00_0000;
         if io[0x81] & 0xF0 >= self.rate_match {

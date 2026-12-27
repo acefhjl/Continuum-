@@ -12,8 +12,10 @@
 - Two phones with the same Pokémon Mini game on cMini can face each other over infrared (game menu,
   "Infrared to a second phone"). Cheat codes like `14E0:63` work. A test inside the app's engine.
 - Games with an unofficial colour file (`.minc`) beside them play in colour, as on PokeMini, with a
-  setting to turn it off.
-- **Built, untested**: no phone, no real game with infrared, no real game's colour file.
+  setting to turn it off. A free game with its own colour file (Deathtrap) comes out as on PokeMini.
+- cMini keeps the real console's time now, as measured on one, and its notes are in tune and quiet
+  ones no longer hiss. Core settings, "Timing", goes back to PokeMini's.
+- **Built, untested**: no phone, no real game with infrared, no commercial game in the new timing.
   `docs/POKEMON_MINI_CORE.md`.
 
 **27 December 2026: cAtari's missing controllers and cheats. On master, in no install yet.**

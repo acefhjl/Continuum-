@@ -32,7 +32,11 @@ Pick cMini first (Settings, Cores, Core for Pokémon Mini games).
    games find each other.
 4. Only if you have a colour file for a game (it ends in .minc): give it the game's exact name, like
    Race.min and Race.minc, import both, and open the game. It's in colour. ⋯, Core settings, "Colour
-   games", Off: it goes back to the console's own picture straight away.
+   games", Off: it goes back to the console's own picture straight away. A free game to try it with:
+   Deathtrap, whose two files are at github.com/gameblabla/deathtrap-pm.
+5. Listen to a game's music. Notes are steady and quiet ones don't hiss. If a game stutters, sounds
+   wrong or stops, set ⋯, Core settings, "Timing" to PokeMini, close it and open it again, and tell
+   me which game.
 
 ## Next install, not built yet: cAtari (27 December 2026)
 

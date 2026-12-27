@@ -56,8 +56,10 @@ impl Infrared {
     }
 }
 
-/// The cycles of one frame (the picture chip's 65 steps of 855).
+/// The cycles of one frame (the picture chip's 65 steps of 855), and of one in the console's own
+/// timing, when either console is in it.
 const FRAME: i64 = 65 * 855;
+const FRAME_EXACT: i64 = 55_638;
 
 /// Runs two consoles facing each other for one frame's time. `clocks` is how far past the last
 /// frame's time each one is, kept from call to call. Always the one that is behind runs next, a
@@ -66,7 +68,8 @@ const FRAME: i64 = 65 * 855;
 pub fn run_together(first: &mut Machine, second: &mut Machine, clocks: &mut [i64; 2]) {
     first.audio.samples.clear();
     second.audio.samples.clear();
-    while clocks[0] < FRAME || clocks[1] < FRAME {
+    let frame = if first.exact() || second.exact() { FRAME_EXACT } else { FRAME };
+    while clocks[0] < frame || clocks[1] < frame {
         if clocks[0] <= clocks[1] {
             first.see_light(second.ports.infrared.tx);
             clocks[0] += i64::from(first.slice());
@@ -75,8 +78,8 @@ pub fn run_together(first: &mut Machine, second: &mut Machine, clocks: &mut [i64
             clocks[1] += i64::from(second.slice());
         }
     }
-    clocks[0] -= FRAME;
-    clocks[1] -= FRAME;
+    clocks[0] -= frame;
+    clocks[1] -= frame;
 }
 
 /// What a player holds for a frame.
@@ -108,6 +111,8 @@ struct Console {
     machine: Machine,
     /// The cartridge's bytes its cheat codes have changed.
     cart: Vec<(u32, u8)>,
+    /// It runs in the console's own timing, whatever this phone's is.
+    exact: bool,
 }
 
 /// The blocks that cross. The second byte is always the meeting's number: phones that start
@@ -362,7 +367,7 @@ impl Phones {
         self.waiting = false;
         self.waits = 0;
         self.waits_since = 0;
-        let console = Console { machine: m.clone(), cart: m.cheats.cart_changes() };
+        let console = Console { machine: m.clone(), cart: m.cheats.cart_changes(), exact: m.exact() };
         let Ok(bytes) = bincode::serialize(&console) else { return };
         for piece in bytes.chunks(PIECE) {
             let mut block = vec![TAG_CONSOLE, self.meeting];
@@ -419,7 +424,7 @@ impl Phones {
             return;
         }
         let read = bincode::deserialize::<Console>(&std::mem::take(&mut self.pieces));
-        let Ok(Console { machine: mut other, cart }) = read else { return };
+        let Ok(Console { machine: mut other, cart, exact }) = read else { return };
         if !other.consistent() || cart.iter().any(|&(at, _)| at as usize >= m.cart.len()) {
             return;
         }
@@ -431,6 +436,7 @@ impl Phones {
             other.cart[at as usize] = v;
         }
         other.lcd_mode = m.lcd_mode;
+        other.set_exact(exact);
         self.other = Some(other);
     }
 

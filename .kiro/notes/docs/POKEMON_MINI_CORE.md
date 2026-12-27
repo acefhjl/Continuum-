@@ -81,6 +81,31 @@ buttons, a few frames ahead. `Phones` is one phone's half; its header explains t
 Nobody made a cheat device for this console, so codes are plain addresses (`cheats.rs`): `14E0:63`
 in memory or in the cartridge, `14E0?05:63` only while the byte is 05, several joined with `+`.
 
+## The console's own timing (27 December 2026)
+
+`cmini_timing`, read as a game starts: **Console** (the default) or **PokeMini** (all as described
+above, and what every comparison with PokeMini runs). `Machine::set_exact`. What Console changes, from
+the measurements written down by Team Pokeme (pokemon-mini/pm-dev-docs) and read for behaviour in the
+MiSTer core, which plays the official games this way:
+
+- **A frame** is 55,638 cycles, 71.89 a second (PokeMini's: 55,575). The picture chip lets the
+  processor go and raises its interrupt at count 3 of the next frame, not at the turn, so a game that
+  draws gets 21 of the 65 counts to itself where PokeMini gives it about 23.
+- **Timers** last their preset plus one, whatever happens meanwhile. PokeMini starts a count over at
+  the end of the 8 or 32 cycles it ran out in, so notes were a little flat and moved while the
+  picture chip drew (a 6,666.7 Hz test tone came out at 6,578.9; now it is right to 0.01%).
+- **Sound** is the pulse's average over each sample, not a look at one moment of it. Quiet notes are
+  thin pulses, and a single look caught or missed them by chance, which was the hiss in them.
+- Everything is caught up after each instruction (PokeMini: each 8 cycles or more, 32 while the chip
+  works). A frame takes about twice as long to work out, a fiftieth of the time there is on the test
+  machine.
+- States are the same either way: one from PokeMini's timing or an older build carries on. What the
+  sound needs comes after the console in the state, with the colours. On infrared each phone's console
+  keeps its own timing, on both phones.
+
+`tests/console_timing.rs` checks these against the measurements, and that PokeMini's five programs
+show the same pictures either way.
+
 ## Unofficial colour (27 December 2026)
 
 The console has no colour. PokeMini's author gave it some with a file beside the game, `Game.min` and
@@ -98,7 +123,9 @@ for dots drawn straight into the frame buffer or the LCD, its switches).
 - The 256 colours come from a rule (hue in the low four bits, light to dark in the high four), and are
   PokeMini's to the last digit.
 - Checked against PokeMini on its five programs and 16 made-up ones, with both kinds of file: every
-  colour of every frame. **Never tried with a real game's colour file.**
+  colour of every frame. **A real one, too:** Deathtrap, Gameblabla's free game, comes with its colour file
+  (github.com/gameblabla/deathtrap-pm; not kept here). Played with random buttons for 12,000 frames,
+  every colour was PokeMini's.
 
 ## How it is proved
 
@@ -116,8 +143,8 @@ PokeMini's libretro core starts:
 
 On 29 October all agree: 300,000 instructions and 1,200 frames per program. `tests/cpu_pokemini.rs`
 checks every opcode on 42,768 random states, interrupt check points included.
-`tests/libretro.rs` drives the core as the app does (frames, sound counts, memory sizes, a state
-played back exactly, reset, 60 Hz). `tests/infrared.rs` joins two consoles over a slow connection.
+`tests/libretro.rs` drives the core as the app does (frames, sound counts, memory sizes, states
+played back exactly in either timing, reset, 60 Hz). `tests/infrared.rs` joins two consoles over a slow connection.
 Run them all, PokeMini set up first (without it the comparisons fail, they never pass unrun):
 
     cores/continuum-mini/scripts/test-all.sh
@@ -147,5 +174,6 @@ Linux checks and never skips.
 ## Known gaps
 
 - Infrared has not been tried with a real game or on two real phones.
-- No colour file for a real game has been tried.
+- The console's own timing has been tried with six free programs, not with a commercial game. If one
+  misbehaves, "PokeMini" is there.
 - Not yet played on a phone: Built, untested.

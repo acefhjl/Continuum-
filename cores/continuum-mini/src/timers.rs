@@ -8,6 +8,12 @@
 //! Counted as PokeMini counts them (the emulator cMini replaces): every counter in 8.24 fixed
 //! point, moved on by the cycles of each step of the machine, so a counter's top byte is what a
 //! program reads. Their registers: $2008-$200B, $2018-$201D, $2030-$2041, $2048-$204F.
+//!
+//! That way a counter passes zero a count early (a preset of 299 gives 299 counts, not the
+//! console's 300), and starts again only at the end of the step it did so in, which is longer
+//! while the picture chip works: notes come out a little off and uneven. With `exact` each period
+//! is the preset plus one, wherever the steps fall (pokemon-mini.net's formula; asterick's Minimon
+//! and the MiSTer core count so too).
 
 use crate::irq::Irq;
 use serde::{Deserialize, Serialize};
@@ -51,8 +57,11 @@ const OSC2: [u32; 16] = [
     16_777_216 / 7812,
     16_777_216 / 15625,
 ];
+/// The same to the nearest step rather than from whole cycles: 32768 steps in 4,000,000 cycles.
+const OSC2_EXACT: [u32; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 137_439, 68_719, 34_360, 17_180, 8_590, 4_295, 2_147, 1_074];
 /// The 256 Hz timer's step per cycle.
 const HZ256: u32 = 16_777_216 / 15_625;
+const HZ256_EXACT: u32 = 1_074;
 /// One count of a top byte.
 const ONE: u32 = 0x0100_0000;
 
@@ -77,6 +86,59 @@ pub struct Timers {
     sixteen: [bool; 3],
     low_on: [bool; 3],
     high_on: [bool; 3],
+    /// The console's own periods rather than PokeMini's.
+    #[serde(skip)]
+    exact: bool,
+    /// Timer 3 over the last step, for the sound.
+    #[serde(skip)]
+    pub wave: Wave,
+}
+
+/// Timer 3's count over one step of the machine, in 8.24 fixed point (its low 16 bits' worth of
+/// counts above the fraction).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Wave {
+    /// Where it stood, how fast it falls, and what it goes up by as it passes zero.
+    from: i64,
+    per_cycle: i64,
+    period: i64,
+    /// The pulse is there below this.
+    pivot: i64,
+}
+
+impl Wave {
+    /// The part of the next `cycles` the pulse is there for, in 65536ths of a cycle; the wave
+    /// moves on by them.
+    pub fn pulse(&mut self, cycles: u32) -> u64 {
+        if self.per_cycle == 0 {
+            return if self.from < self.pivot { u64::from(cycles) << 16 } else { 0 };
+        }
+        let (mut left, mut there) = (self.per_cycle * i64::from(cycles), 0);
+        while left > 0 {
+            if self.from <= 0 {
+                self.from += self.period;
+            }
+            let to = if self.from > self.pivot { self.pivot } else { 0 };
+            let step = left.min(self.from - to);
+            if self.from <= self.pivot {
+                there += step;
+            }
+            self.from -= step;
+            left -= step;
+        }
+        ((there as u64) << 16) / self.per_cycle as u64
+    }
+}
+
+/// Moves a counter down by `by`, from its preset's top again (the preset plus one counts) each
+/// time it passes zero; whether it did.
+fn fall(count: &mut i64, by: i64, preset: i64) -> bool {
+    *count -= by;
+    let passed = *count < 0;
+    if passed {
+        *count = count.rem_euclid((preset + 1) << 24);
+    }
+    passed
 }
 
 /// Each timer's registers: scale, oscillator select, control low, control high.
@@ -93,11 +155,90 @@ impl Timers {
         self.preset = [0xFFFF_FFFF; 6];
     }
 
+    /// The console's own periods, or PokeMini's.
+    pub fn set_exact(&mut self, io: &[u8], exact: bool) {
+        self.exact = exact;
+        for t in 0..3 {
+            self.rescale(io, t);
+        }
+    }
+
+    /// What a half starts from as its preset is loaded.
+    fn loaded(&self, half: usize) -> u32 {
+        // The whole of its first count is still to go.
+        self.preset[half] | if self.exact { ONE - 1 } else { 0 }
+    }
+
+    /// One of a timer's halves, or both together, moved on; whether it passed zero.
+    fn fall_half(&mut self, half: usize, cycles: u32) -> bool {
+        let mut count = i64::from(self.count[half]);
+        let passed = fall(&mut count, i64::from(self.step[half]) * i64::from(cycles), i64::from(self.preset[half] >> 24));
+        self.count[half] = count as u32;
+        passed
+    }
+
+    fn whole(&self, low: usize) -> i64 {
+        i64::from(self.count[low + 1] >> 24) << 32 | i64::from(self.count[low])
+    }
+
+    fn whole_preset(&self, low: usize) -> i64 {
+        i64::from(self.preset[low + 1] >> 24) << 8 | i64::from(self.preset[low] >> 24)
+    }
+
+    fn fall_whole(&mut self, low: usize, cycles: u32) -> bool {
+        let mut count = self.whole(low);
+        let passed = fall(&mut count, i64::from(self.step[low]) * i64::from(cycles), self.whole_preset(low));
+        self.count[low] = count as u32;
+        self.count[low + 1] = ((count >> 32) as u32) << 24;
+        passed
+    }
+
+    fn run_exactly(&mut self, io: &mut [u8], irq: &mut Irq, cycles: u32) {
+        // Per timer: its lower half's interrupt (timer 3's has none), its upper half's and the
+        // whole's.
+        for (t, low_irq, high_irq) in [(0, Some(0x08), 0x07), (1, Some(0x06), 0x05), (2, None, 0x09)] {
+            let (low, high) = (2 * t, 2 * t + 1);
+            let before = self.whole(low);
+            let mut passed = false;
+            if self.sixteen[t] {
+                passed = self.low_on[t] && self.fall_whole(low, cycles);
+            } else {
+                if self.low_on[t] && self.fall_half(low, cycles) {
+                    if let Some(n) = low_irq {
+                        irq.raise(io, n);
+                    }
+                }
+                if self.high_on[t] {
+                    passed = self.fall_half(high, cycles);
+                }
+            }
+            if passed {
+                irq.raise(io, high_irq);
+            }
+            if t == 2 {
+                // Down to the pivot, this time round or the next.
+                let limit = (i64::from(self.t3_pivot) + 1) << 24;
+                let now = self.whole(low);
+                if before >= limit && (passed || now < limit) || passed && self.whole_preset(low) << 24 >= limit && now < limit {
+                    irq.raise(io, 0x0A);
+                }
+                self.t3_count = (now >> 24) as u16;
+                self.wave = Wave {
+                    from: if self.sixteen[2] { before } else { now },
+                    per_cycle: if self.sixteen[2] && self.low_on[2] { i64::from(self.step[low]) } else { 0 },
+                    period: (self.whole_preset(low) + 1) << 24,
+                    pivot: i64::from(self.t3_pivot) << 24,
+                };
+            }
+        }
+    }
+
     /// Moves every running clock on by `cycles`, raising the interrupts they reach.
     pub fn sync(&mut self, io: &mut [u8], irq: &mut Irq, cycles: u32) {
         if io[0x40] != 0 {
             let before = self.hz256;
-            self.hz256 = before.wrapping_add(HZ256.wrapping_mul(cycles));
+            let step = if self.exact { HZ256_EXACT } else { HZ256 };
+            self.hz256 = before.wrapping_add(step.wrapping_mul(cycles));
             let flipped = before ^ self.hz256;
             if flipped & 0x0800_0000 != 0 {
                 irq.raise(io, 0x0B);
@@ -118,6 +259,10 @@ impl Timers {
                 self.seconds = self.seconds.wrapping_add(1);
                 self.second_cycles -= 4_000_000;
             }
+        }
+        if self.exact {
+            self.run_exactly(io, irq, cycles);
+            return;
         }
         self.run_pair(io, irq, 0, cycles, 0x08, 0x07);
         self.run_pair(io, irq, 1, cycles, 0x06, 0x05);
@@ -195,10 +340,11 @@ impl Timers {
     /// A timer's prescalers, from its scale and oscillator registers and the oscillators on.
     fn rescale(&mut self, io: &[u8], t: usize) {
         let (scale, osc) = (io[SCALE[t]], io[OSC[t]]);
+        let exact = self.exact;
         let pick = |second: bool, k: u8, osc2: bool, osc1: bool| {
             if second {
                 if osc2 {
-                    OSC2[k as usize]
+                    (if exact { OSC2_EXACT } else { OSC2 })[k as usize]
                 } else {
                     0
                 }
@@ -288,9 +434,9 @@ impl Timers {
                 self.low_on[t] = value & 0x04 != 0;
                 self.sixteen[t] = io[reg] & 0x80 != 0;
                 if value & 0x02 != 0 {
-                    self.count[2 * t] = self.preset[2 * t];
+                    self.count[2 * t] = self.loaded(2 * t);
                     if self.sixteen[t] {
-                        self.count[2 * t + 1] = self.preset[2 * t + 1];
+                        self.count[2 * t + 1] = self.loaded(2 * t + 1);
                     }
                 }
             }
@@ -299,7 +445,7 @@ impl Timers {
                 io[reg] = value & 0x0D;
                 self.high_on[t] = value & 0x04 != 0;
                 if io[reg - 1] & 0x80 == 0 && value & 0x02 != 0 {
-                    self.count[2 * t + 1] = self.preset[2 * t + 1];
+                    self.count[2 * t + 1] = self.loaded(2 * t + 1);
                 }
             }
             0x32 => self.preset[0] = u32::from(value) << 24,
@@ -347,5 +493,59 @@ mod tests {
         t.sync(&mut io, &mut irq, 2);
         assert_eq!(t.read(&io, 0x36), 3, "reloaded");
         assert_eq!(irq.accepted, Some(0x10));
+    }
+
+    /// When each interrupt comes, run cycle by cycle: the cycle, and the active bits of
+    /// $2027-$202A it set.
+    fn interrupts(t: &mut Timers, io: &mut [u8], cycles: u32, step: u32) -> Vec<(u32, [u8; 4])> {
+        let (mut irq, mut all) = (Irq::default(), Vec::new());
+        for now in (step..=cycles).step_by(step as usize) {
+            t.sync(io, &mut irq, step);
+            if io[0x27..0x2B] != [0; 4] {
+                all.push((now, io[0x27..0x2B].try_into().unwrap()));
+                io[0x27..0x2B].fill(0);
+            }
+        }
+        all
+    }
+
+    /// With the console's periods, timer 3 comes to its pivot after preset less pivot counts and
+    /// to its end after preset plus one, the first time too, over and over.
+    #[test]
+    fn exactly_the_first_period_is_whole_and_the_pivot_comes_where_it_is_set() {
+        let mut io = [0u8; 256];
+        let mut t = Timers::default();
+        t.reset(true);
+        t.set_exact(&io, true);
+        // Two cycles a count, preset 99, pivot 30, as one 16-bit timer.
+        for (reg, v) in [(0x19, 0x20), (0x1C, 0x08), (0x4A, 99), (0x4B, 0), (0x4C, 30), (0x4D, 0), (0x48, 0x86)] {
+            t.write(&mut io, reg, v);
+        }
+        let all: Vec<(u32, [u8; 4])> = interrupts(&mut t, &mut io, 600, 1);
+        let at: Vec<u32> = all.iter().map(|a| a.0).collect();
+        assert_eq!(at, [138, 200, 338, 400, 538, 600], "{all:?}");
+        assert!(all[0].1 != all[1].1 && all[0].1 == all[2].1 && all[1].1 == all[3].1);
+    }
+
+    /// The 32768 Hz crystal's counts and the 256 Hz timer, over ten seconds.
+    #[test]
+    fn exactly_the_second_oscillator_keeps_its_time() {
+        let mut io = [0u8; 256];
+        let mut t = Timers::default();
+        t.reset(true);
+        t.set_exact(&io, true);
+        // Timer 1's lower half on the 32768 Hz oscillator as it is, preset 255: 128 a second.
+        for (reg, v) in [(0x19, 0x11), (0x18, 0x08), (0x32, 255), (0x30, 0x06)] {
+            t.write(&mut io, reg, v);
+        }
+        let n = interrupts(&mut t, &mut io, 40_000_000, 8).len();
+        assert_eq!(n, 1280, "in ten seconds");
+        let mut io = [0u8; 256];
+        let mut t = Timers::default();
+        t.reset(true);
+        t.set_exact(&io, true);
+        t.write(&mut io, 0x40, 0x03);
+        let n = interrupts(&mut t, &mut io, 40_000_000, 8).iter().filter(|a| a.1[1] & 0x20 != 0).count();
+        assert_eq!(n, 320, "32 a second for ten seconds");
     }
 }

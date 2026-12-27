@@ -1,8 +1,8 @@
 //! cMini through its libretro interface, as the app drives it: a game starts on cMini's own
 //! start-up program, the picture and the sound come every frame (the sound of each frame as the
 //! console made it, 612 to 614 samples of 44100 Hz at 72 frames a second, 735 at 60), save RAM
-//! and system RAM have PokeMini's sizes and layout, a saved state plays back exactly, and the
-//! reset starts the game again.
+//! and system RAM have PokeMini's sizes and layout, a saved state plays back exactly (in the
+//! console's own timing and in PokeMini's), and the reset starts the game again.
 
 use std::ffi::{c_char, c_void};
 use std::sync::Mutex;
@@ -14,6 +14,7 @@ type Pictures = Mutex<Vec<(u32, u32, u64)>>;
 static FRAMES: Pictures = Mutex::new(Vec::new());
 static SOUND: Mutex<Vec<(usize, u64)>> = Mutex::new(Vec::new());
 static HZ60: Mutex<bool> = Mutex::new(false);
+static POKEMINI_TIMING: Mutex<bool> = Mutex::new(false);
 
 fn fnv(bytes: &[u8], mut h: u64) -> u64 {
     for &b in bytes {
@@ -30,7 +31,7 @@ unsafe extern "C" fn env(cmd: u32, data: *mut c_void) -> bool {
             false
         }
         10 | 11 | 67 => true,
-        // A setting: only the 60 Hz one is given.
+        // A setting: only the 60 Hz one and the timing are given.
         15 => {
             #[repr(C)]
             struct Var {
@@ -40,6 +41,10 @@ unsafe extern "C" fn env(cmd: u32, data: *mut c_void) -> bool {
             let v = &mut *(data as *mut Var);
             if std::ffi::CStr::from_ptr(v.key).to_bytes() == b"cmini_60hz" && *HZ60.lock().unwrap() {
                 v.value = c"on".as_ptr();
+                return true;
+            }
+            if std::ffi::CStr::from_ptr(v.key).to_bytes() == b"cmini_timing" && *POKEMINI_TIMING.lock().unwrap() {
+                v.value = c"pokemini".as_ptr();
                 return true;
             }
             false
@@ -175,9 +180,58 @@ fn ram() -> Vec<u8> {
     unsafe { std::slice::from_raw_parts(p, retro_get_memory_size(2)) }.to_vec()
 }
 
+fn pictures_a_second() -> f64 {
+    let mut info = std::mem::MaybeUninit::<RetroSystemAvInfo>::zeroed();
+    unsafe {
+        retro_get_system_av_info(info.as_mut_ptr());
+        info.assume_init().timing.fps
+    }
+}
+
+fn state() -> Vec<u8> {
+    let mut state = vec![0u8; retro_serialize_size()];
+    assert!(unsafe { retro_serialize(state.as_mut_ptr() as *mut c_void, state.len()) });
+    state
+}
+
+fn restore(state: &[u8]) -> bool {
+    unsafe { retro_unserialize(state.as_ptr() as *const c_void, state.len()) }
+}
+
 #[test]
 fn a_game_runs_through_the_libretro_interface_as_on_pokemini_s_core() {
     let rom = game();
+    let mut states = Vec::new();
+    for pokemini in [true, false] {
+        *POKEMINI_TIMING.lock().unwrap() = pokemini;
+        load(&rom, false);
+        // 72, or the 71.9 measured on a console; as many samples as are due come with each picture.
+        let fps = pictures_a_second();
+        assert!((fps - if pokemini { 72.0 } else { 71.893 }).abs() < 0.001, "{fps}");
+        run(20);
+        let (_, sound) = run(720);
+        let total: usize = sound.iter().map(|s| s.0).sum();
+        assert!((total as f64 / 720.0 * fps - 44_100.0).abs() < if pokemini { 40.0 } else { 5.0 }, "{total}");
+        // Wherever in a frame's sound a state was saved, it plays back exactly.
+        for _ in 0..40 {
+            let kept = state();
+            let first = run(3);
+            assert!(restore(&kept));
+            assert_eq!(first, run(3), "PokeMini's timing: {pokemini}");
+        }
+        states.push(state());
+        if !pokemini {
+            // One saved in PokeMini's timing (as all before build 264 were) carries on in the
+            // console's.
+            assert!(restore(&states[0]));
+            let count = ram()[0x500];
+            run(60);
+            assert!((29..=31).contains(&ram()[0x500].wrapping_sub(count)));
+        }
+        retro_unload_game();
+        retro_deinit();
+    }
+
     load(&rom, false);
     assert_eq!((retro_get_memory_size(0), retro_get_memory_size(2)), (8192, 8192));
     let (frames, sound) = run(240);

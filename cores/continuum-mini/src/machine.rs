@@ -31,6 +31,7 @@ pub const CLOCK: u32 = 4_000_000;
 pub const SYNC: u32 = 8;
 /// The cycles a processor waiting for the PRC gives it at a time.
 const STALL: u32 = 32;
+const STALL_EXACT: u32 = 4;
 /// The 8 KiB block: RAM, then the I/O registers.
 pub const MEMORY: usize = 0x2000;
 const IO: usize = 0x1000;
@@ -202,6 +203,8 @@ pub struct Machine {
     pub lcd_mode: u8,
     pub cycles: u64,
     frame_over: bool,
+    #[serde(skip)]
+    exact: bool,
 }
 
 /// The memory map as the processor or the PRC sees it.
@@ -339,6 +342,7 @@ impl Machine {
             lcd_mode: crate::lcd::ANALOG,
             cycles: 0,
             frame_over: false,
+            exact: false,
         };
         // Power arrives.
         m.timers.reset(true);
@@ -455,6 +459,7 @@ impl Machine {
                     }
                 }
             }
+            Event::Done => self.irq.raise(io, 0x04),
             Event::DrawNothing => {
                 if let Some(c) = &mut self.colours {
                     c.next_picture();
@@ -467,7 +472,8 @@ impl Machine {
                 self.irq.raise(&mut io[..256], 0x03);
             }
             Event::Frame { worked } => {
-                if worked {
+                // (On the console it comes a little later, with `Done`.)
+                if worked && !self.exact {
                     self.irq.raise(io, 0x04);
                 }
                 self.lcd.end_frame(self.lcd_mode, worked);
@@ -489,8 +495,14 @@ impl Machine {
     }
 
     /// The console's smallest step: at least `SYNC` cycles of the processor (or `STALL` while it
-    /// waits for the PRC), and everything caught up. Gives back the cycles it took.
+    /// waits for the PRC), and everything caught up; with the console's own timing, one instruction.
+    /// Gives back the cycles it took.
     pub fn slice(&mut self) -> u32 {
+        if self.exact {
+            let spent = if self.prc.stall { STALL_EXACT } else { self.step_cpu() };
+            self.catch_up(spent, true);
+            return spent;
+        }
         let mut spent = 0;
         while spent < SYNC {
             spent += if self.prc.stall { STALL } else { self.step_cpu() };
@@ -503,6 +515,25 @@ impl Machine {
     /// already gets its colours as the game draws again.
     pub fn set_colours(&mut self, map: Option<Arc<ColourMap>>) {
         self.colours = map.map(|map| Colours::new(map, &self.lcd, &self.color.ink()));
+    }
+
+    /// The console's own timing, as it was measured on real ones (`true`), or PokeMini's: the picture
+    /// chip's frame, the timers' periods, the sound of each sample's whole time, and every part
+    /// caught up after each instruction rather than each 8 cycles.
+    pub fn set_exact(&mut self, exact: bool) {
+        self.exact = exact;
+        self.prc.exact = exact;
+        self.audio.exact = exact;
+        self.timers.set_exact(&self.mem[IO..IO + 256], exact);
+    }
+
+    pub fn exact(&self) -> bool {
+        self.exact
+    }
+
+    /// The picture chip's counter, as $208A reads.
+    pub fn peek_count(&self) -> u8 {
+        (self.prc.count >> 24) as u8
     }
 
     /// Switches these cheat codes on, and no others.
@@ -572,6 +603,7 @@ impl Machine {
         other.cart = std::mem::take(&mut self.cart);
         other.cheats = std::mem::take(&mut self.cheats);
         other.set_colours(self.colours.take().map(|c| c.map().clone()));
+        other.set_exact(self.exact);
         *self = other;
     }
 }

@@ -27,7 +27,13 @@ struct Phone {
 
 impl Phone {
     fn new(solo_frames: u32) -> Phone {
+        Self::timed(solo_frames, false)
+    }
+
+    /// `exact`: in the console's own timing.
+    fn timed(solo_frames: u32, exact: bool) -> Phone {
         let mut m = Machine::new(&game(), bios::image()).unwrap();
+        m.set_exact(exact);
         for _ in 0..solo_frames {
             m.run_frame();
         }
@@ -62,8 +68,12 @@ fn play(a: &mut Phone, b: &mut Phone, now: &mut u32, calls: u32, late: u32) {
 }
 
 fn joined(late: u32) -> (Phone, Phone, u32) {
+    met(late, false, false)
+}
+
+fn met(late: u32, a_exact: bool, b_exact: bool) -> (Phone, Phone, u32) {
     // The two games are at different places when the phones meet.
-    let (mut a, mut b) = (Phone::new(30), Phone::new(67));
+    let (mut a, mut b) = (Phone::timed(30, a_exact), Phone::timed(67, b_exact));
     a.link.start(true);
     b.link.start(false);
     let mut now = 0;
@@ -84,8 +94,9 @@ fn with_nobody_there_a_flash_gets_no_answer() {
 
 #[test]
 fn a_flash_is_seen_by_the_other_phone_s_console_and_answered_at_once() {
-    for late in [0, 1, 4] {
-        let (mut a, mut b, mut now) = joined(late);
+    for (late, a_exact, b_exact) in [(0, false, false), (1, false, false), (4, false, false), (1, true, true), (4, true, false), (1, false, true)] {
+        let (mut a, mut b, mut now) = met(late, a_exact, b_exact);
+        assert_eq!((a.m.exact(), b.m.exact()), (a_exact, b_exact));
         a.held = ports::A;
         play(&mut a, &mut b, &mut now, 30, late);
         assert_eq!((a.ram(SENT), b.ram(SEEN)), (1, 1), "late {late}");
@@ -96,6 +107,9 @@ fn a_flash_is_seen_by_the_other_phone_s_console_and_answered_at_once() {
         play(&mut a, &mut b, &mut now, 30, late);
         assert_eq!((b.ram(SENT), a.ram(SEEN)), (1, 1), "late {late}");
         assert!((1..=10).contains(&b.ram(WAITED)), "answered after {} turns, late {late}", b.ram(WAITED));
+        // Each phone runs the other's console in that phone's timing.
+        play(&mut a, &mut b, &mut now, 200, late);
+        assert!(a.link.checks() > 1);
         assert_eq!((a.link.mismatches(), b.link.mismatches()), (0, 0));
     }
 }

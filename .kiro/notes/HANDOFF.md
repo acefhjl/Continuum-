@@ -7,8 +7,8 @@ Paste this to start a new chat:
 
 ## cMini (27 December 2026, on master, in no install yet)
 
-Infrared between two phones, cheat codes, unofficial colours (the owner said yes, 11:58 AM), a test in
-the engine, and comparisons that fail without PokeMini (`cores/continuum-mini/scripts/test-all.sh`).
+Infrared between two phones, cheat codes, unofficial colours (the owner said yes, 11:58 AM), the
+console's own timing and cleaner sound (`cmini_timing`, PokeMini's to go back to), a test in the engine, and comparisons that fail without PokeMini (`cores/continuum-mini/scripts/test-all.sh`).
 `docs/POKEMON_MINI_CORE.md` has how and what is unproved. Pushed with `[skip ci]`; a new build needs a
 new yes.
 

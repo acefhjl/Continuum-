@@ -1,5 +1,6 @@
 //! cMini settings. The first thirteen match PokeMini's current controls; the start-up program
-//! and infrared are hardware-backed additions, and the unofficial colours PokeMini's own.
+//! and infrared are hardware-backed additions, the unofficial colours PokeMini's own, and the
+//! timing is the console's or PokeMini's.
 
 use std::ffi::{c_char, c_void, CStr};
 #[repr(C)]
@@ -251,6 +252,14 @@ const SPECS: &[Spec] = &[
     ),
     (
         c"system",
+        c"cmini_timing",
+        c"Timing",
+        c"Console follows the real one, with truer notes. PokeMini if a game misbehaves. Next start.",
+        &[(c"console", c"Console"), (c"pokemini", c"PokeMini")],
+        c"console",
+    ),
+    (
+        c"system",
         c"cmini_infrared",
         c"Infrared link",
         c"Two phones with the same game play together, from the game menu. Next start.",
@@ -293,6 +302,8 @@ pub struct Settings {
     pub rumble: u8,
     pub turbo: u8,
     pub real_bios: bool,
+    /// The console's own timing rather than PokeMini's.
+    pub console_timing: bool,
     pub infrared: bool,
     /// Frames the buttons are sent ahead (`None`: as many as it takes).
     pub infrared_ahead: Option<u32>,
@@ -317,6 +328,7 @@ impl Default for Settings {
             rumble: 10,
             turbo: 18,
             real_bios: false,
+            console_timing: true,
             infrared: true,
             infrared_ahead: None,
             sample_rate: 44_100,
@@ -433,6 +445,7 @@ pub unsafe fn read(env: Env) -> Settings {
     s.rumble = n(c"cmini_rumble", 10) as u8;
     s.turbo = n(c"cmini_turbo", 18) as u8;
     s.real_bios = on(c"cmini_bios", false);
+    s.console_timing = get(env, c"cmini_timing").as_deref() != Some("pokemini");
     s.infrared = on(c"cmini_infrared", true);
     s.infrared_ahead = get(env, c"cmini_infrared_delay").and_then(|v| v.parse().ok());
     s
