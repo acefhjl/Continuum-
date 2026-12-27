@@ -512,7 +512,7 @@ impl Cart {
     /// What MARIA's DMA sees at $4000-$FFFF.
     pub fn maria_peek(&self, addr: u16) -> u8 {
         match self.kind {
-            Kind::Souper => self.souper_maria(addr),
+            Kind::Souper => self.souper_read(addr, true),
             k if k.bankset() => self.view(addr, 1),
             _ => self.view(addr, 0),
         }
@@ -582,15 +582,7 @@ impl Cart {
                     self.rom_at((off & 0x3FFF) + mask * 0x4000)
                 }
             }
-            Kind::Souper => {
-                if off < 0x4000 {
-                    self.ram[self.souper_ram(addr)]
-                } else if off < 0x8000 {
-                    self.rom_at((off & 0x3FFF) + bank * 0x4000)
-                } else {
-                    self.rom_at((off & 0x3FFF) + 31 * 0x4000)
-                }
-            }
+            Kind::Souper => self.souper_read(addr, false),
             Kind::BankSet => {
                 let a = addr as u32;
                 if a < self.base_rom {
@@ -630,37 +622,42 @@ impl Cart {
         }
     }
 
-    /// The Souper board's RAM: four 4 KB pages at $4000-$7FFF, of eight; in its extended mode the
-    /// pages at $6000 and $7000 are picked by its registers.
-    fn souper_ram(&self, addr: u16) -> usize {
-        let mut page = ((addr as usize - 0x4000) >> 12) & 3;
-        if self.souper[2] & SOUPER_EXS != 0 {
-            match addr {
-                0x6000..=0x6FFF => page = self.souper[3] as usize & 7,
-                0x7000..=0x7FFF => page = self.souper[4] as usize & 7,
-                _ => {}
-            }
+    /// Where the Souper board sends a read of `addr`, by its designer's own logic: whether it is the
+    /// RAM, and the place in it or in the ROM. RAM is four 4 KB pages, of eight; in the extended
+    /// mode registers pick the upper two. MARIA has a map of her own: with "MARIA fetch" on, the RAM
+    /// is at $C000 as well; with the character mode on, the ROM shows the fixed bank with A13 low,
+    /// and with it high the two character banks (A for the first 128 bytes of each 256, B for the
+    /// rest).
+    fn souper_at(&self, addr: u16, maria: bool) -> (bool, usize) {
+        let a = addr as usize;
+        let [chr_a, chr_b, mode, page_v, page_d] = self.souper;
+        let on = |bit: u8| mode & bit != 0;
+        let (half, quarter) = (a & 0x2000 != 0, a & 0x1000 != 0);
+        let fixed = 31 * 0x4000 | (a & 0x3FFF);
+        if a & 0x4000 != 0 && (a < 0x8000 || (maria && on(SOUPER_MFT))) {
+            let page = match (half && on(SOUPER_EXS), quarter) {
+                (true, false) => page_v as usize & 7,
+                (true, true) => page_d as usize & 7,
+                _ => a >> 12 & 3,
+            };
+            return (true, page << 12 | (a & 0x0FFF));
         }
-        (addr as usize & 0x0FFF) | (page << 12)
+        let rom = if maria && on(SOUPER_CHR) {
+            let chr = if a & 0x80 != 0 { chr_b } else { chr_a } as usize;
+            if half { (chr & 0xFE) << 11 | (chr & 1) << 7 | (a & 0x0F7F) } else { fixed }
+        } else if a & 0x4000 != 0 {
+            fixed
+        } else {
+            self.bank as usize * 0x4000 | (a & 0x3FFF)
+        };
+        (false, rom)
     }
 
-    /// The Souper board's map for MARIA: with its "MARIA fetch" mode on, $C000 and up shows the
-    /// RAM, and with its character mode too, $8000-$9FFF shows the fixed bank and $A000-$BFFF
-    /// the two character banks (A for the first 128 bytes of each 256, B for the rest).
-    fn souper_maria(&self, addr: u16) -> u8 {
-        let mode = self.souper[2];
-        if mode & SOUPER_MFT == 0 || addr < 0x8000 || (mode & SOUPER_CHR == 0 && addr < 0xC000) {
-            return self.view(addr, 0);
+    fn souper_read(&self, addr: u16, maria: bool) -> u8 {
+        match self.souper_at(addr, maria) {
+            (true, i) => self.ram[i],
+            (false, i) => self.rom_at(i),
         }
-        if addr >= 0xC000 {
-            return self.ram[self.souper_ram(addr - 0x8000)];
-        }
-        if addr < 0xA000 {
-            return self.view(addr + 0x4000, 0);
-        }
-        let page = self.souper[if addr & 0x80 != 0 { 1 } else { 0 }] as usize;
-        let chr = (((page & 0xFE) << 4) | (page & 1)) << 7;
-        self.rom.get((addr as usize & 0x0F7F) | chr).copied().unwrap_or(0)
     }
 
     /// A write to $4000-$FFFF. True if it went to the POKEY at $4000.
@@ -733,18 +730,19 @@ impl Cart {
             }
             Kind::Souper => {
                 if off < 0x4000 {
-                    let i = self.souper_ram(addr);
+                    let (_, i) = self.souper_at(addr, false);
                     self.ram[i] = v;
                 } else {
-                    match addr {
-                        0x8000 => self.bank = v & 31,
-                        0x8001 => self.souper[0] = v,
-                        0x8002 => self.souper[1] = v,
-                        0x8003 => self.souper[2] = v,
-                        0x8004 => self.souper[3] = v & 7,
-                        0x8005 => self.souper[4] = v & 7,
+                    // Its registers repeat every eight bytes, all the way up.
+                    match addr & 7 {
+                        0 => self.bank = v & 31,
+                        1 => self.souper[0] = v,
+                        2 => self.souper[1] = v,
+                        3 => self.souper[2] = v,
+                        4 => self.souper[3] = v & 7,
+                        5 => self.souper[4] = v & 7,
                         // The board's music player (the "BupChip", bupchip.rs).
-                        0x8007 => {
+                        7 => {
                             if let Some(b) = self.bupchip.as_mut() {
                                 b.command(v);
                             }

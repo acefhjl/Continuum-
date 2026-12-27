@@ -1060,7 +1060,7 @@ impl Sys {
                 if addr < 0x8000 && self.cart.has_pokey() {
                     self.pokey_sync();
                 }
-                if addr == 0x8007 && self.cart.bupchip.is_some() {
+                if addr >= 0x8000 && addr & 7 == 7 && self.cart.bupchip.is_some() {
                     // A command for the music player: its samples up to now come first.
                     self.sound_to(self.now);
                 }

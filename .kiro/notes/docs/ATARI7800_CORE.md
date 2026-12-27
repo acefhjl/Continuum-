@@ -117,6 +117,14 @@ How the app's buttons reach the new controllers:
   MiSTer project's 7800, built from the schematics, has it. MAME reads 0 there (`as_mame`). Neither
   game was run here. MARIA's own reads of an empty address still give 0. The TIA's latch on INPT4
   and INPT5 (VBLANK bit 6) is there too.
+- The Souper board against its designer's own logic (`tests/souper.rs`): Osman Celimli's published
+  Verilog, run through Verilator by `tests/souper/harness.cpp`. After every eighth of 4,096 random
+  register writes, where each 128 bytes of $4000-$FFFF go, for the processor and for MARIA. Two
+  things were wrong before: the registers repeat every eight bytes up to $FFFF, and the character
+  mode works without the "MARIA fetch" one.
+- POKEY at $0440, $0450, all of $0800-$0FFF and both halves of the dual board
+  (`tests/pokey_places.rs`): the program that matches MAME at $4000 gives the same level at every
+  clock there.
 - The music player against the original CoreTone, driven by ProSystem's BupChip layer through
   `tests/coretone/bupchip_harness.c`. All 520,000 samples are the same (`tests/coretone.rs`). The
   test runs made-up sample, instrument and song files through every script command and every
@@ -167,9 +175,8 @@ How the app's buttons reach the new controllers:
   cartridge's POKEY with the processor whose clock it runs on. MAME doesn't have them, so the tests
   against it run without. In 29 homebrew games they changed no more than when things happen.
 - The AtariVox's speech isn't played (no emulator does); its memory is the SaveKey's.
-- Not compared with anything: the Souper board and POKEY at $0440 (MAME 0.289 has neither, and no
-  free test program uses them), and any finished game against ProSystem: no 7800 game whose maker
-  clearly lets it be downloaded was found on 27 December 2026.
+- No finished game was compared with ProSystem: no 7800 game whose maker clearly lets it be
+  downloaded was found on 27 December 2026.
 - The trak-ball, driving controller, keypad, mice and Mega Drive pad have been tried only with the
   published drivers' reads, not with a finished game. The light gun and paddles have their core unit tests plus the FEAT-002 app-input
   probe: taps follow the exact drawn picture, bars do not fire, controls keep precedence, and the
