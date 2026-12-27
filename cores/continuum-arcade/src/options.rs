@@ -427,9 +427,16 @@ mod tests {
                 if port == "FAKE" {
                     continue;
                 }
+                // Jr. Pac-Man's drivers in MAME name their ports their own way.
+                let named = match port {
+                    "P1" => "IN0",
+                    "P2" => "IN1",
+                    "DSW" => "DSW1",
+                    other => other,
+                };
                 let i = tags
                     .iter()
-                    .position(|&t| t == port)
+                    .position(|&t| t == named)
                     .unwrap_or_else(|| panic!("{}: a switch in {port}", set.name));
                 assert_eq!(s.ports[i] & mask, value, "{}: {port}", set.name);
             }

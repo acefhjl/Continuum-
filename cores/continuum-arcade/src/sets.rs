@@ -46,6 +46,9 @@ pub enum Control {
     Coin(u8),
     /// Player 1's or player 2's start.
     Start(u8),
+    /// A trackball's rolling, left to right and up: four lines counting round.
+    BallX(u8),
+    BallY(u8),
 }
 
 /// One input bit: which port (0 IN0 to 3 IN3), which bit, whether pressing it sets the bit, and
@@ -103,6 +106,9 @@ pub struct Rom {
 pub enum Op {
     /// `len` bytes of chip `rom`, from `from` in the file, to `at` in the region.
     Load { rom: usize, at: usize, from: usize, len: usize },
+    /// The low halves of chip `rom`'s bytes, to the low or the high halves of `len` bytes at `at`
+    /// (two chips four data lines wide, side by side).
+    Nibble { rom: usize, at: usize, len: usize, high: bool },
     /// A patch over a known bad byte of a dump.
     Fill { at: usize, len: usize, value: u8 },
     /// Bytes of an earlier region (a big EPROM a bootleg's board splits up).
@@ -158,8 +164,11 @@ pub fn find(name: &str) -> Option<&'static SetSpec> {
 
 /// The games named in the "can't play this one yet" line, per board.
 fn headline(board: Board) -> &'static str {
+    use crate::pacman_family::Family as F;
     use galaxian::{Konami, Variant as G};
     match board {
+        Board::Pacman(Variant::Other(F::JrPacman | F::JrPacmanPengo), _) => "Jr. Pac-Man",
+        Board::Pacman(Variant::Other(F::Pengo), _) => "Pengo",
         Board::Pacman(..) => "Pac-Man, Ms. Pac-Man",
         Board::Galaxian(G::Galaxian | G::MoonCresta { .. } | G::Pisces { .. }, ..) => "Galaxian",
         Board::Galaxian(G::Konami(Konami::Frogger), ..) => "Frogger",
@@ -181,6 +190,8 @@ fn headline(board: Board) -> &'static str {
 /// The order the boards are named in.
 const HEADLINES: &[&str] = &[
     "Pac-Man, Ms. Pac-Man",
+    "Jr. Pac-Man",
+    "Pengo",
     "Galaga",
     "Dig Dug",
     "Xevious",
@@ -514,6 +525,13 @@ impl Found {
                             .ok_or_else(|| format!("{} doesn't fit its region", self.spec.roms[rom].name))?
                             .copy_from_slice(src);
                     }
+                    Op::Nibble { rom, at, len, high } => {
+                        let Some(place) = self.places[rom] else { continue };
+                        let bytes = self.archives[place.archive].zip.read(place.entry)?;
+                        for (d, &s) in r[at..at + len].iter_mut().zip(&bytes) {
+                            *d = if high { *d & 0x0F | s << 4 } else { *d & 0xF0 | s & 0x0F };
+                        }
+                    }
                     Op::Fill { at, len, value } => {
                         if let Some(dst) = r.get_mut(at..at + len) {
                             dst.fill(value);
@@ -616,11 +634,13 @@ impl Found {
             v
         };
         pacman::Roms {
-            program: get("maincpu", 0, 0x10000),
+            program: get("maincpu", 0, self.region(regions, "maincpu").len().max(0x10000)),
             gfx: get("gfx1", 0, self.region(regions, "gfx1").len().max(0x2000)),
             palette: get("proms", 0, 0x20),
             lookup: get("proms", 0x20, 0x100),
             wave: get("namco", 0, 0x100),
+            // Questions or graphics in chips of their own (MAME's user1), or Ali Baba's clock (gfx2).
+            extra: [self.region(regions, "user1"), self.region(regions, "gfx2")].concat(),
             mods: match self.spec.board {
                 Board::Pacman(_, mods) => mods,
                 _ => pacman::Mods::NONE,
@@ -632,6 +652,7 @@ impl Found {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pacman_family::Family;
     use crate::zip::{crc32, write_stored};
 
     fn archive(stem: &str, files: &[(&str, Vec<u8>)]) -> Archive {
@@ -668,6 +689,9 @@ mod tests {
             // The board's regions are all there.
             let tags: Vec<&str> = s.regions.iter().map(|r| r.tag).collect();
             let needs: &[&str] = match s.board {
+                Board::Pacman(Variant::Other(Family::DreamShopper | Family::VanVan | Family::CrushAy), _) => {
+                    &["maincpu", "gfx1", "proms"]
+                }
                 Board::Pacman(..) => &["maincpu", "gfx1", "proms", "namco"],
                 Board::Galaxian(galaxian::Variant::Konami(_), ..) => &["maincpu", "gfx1", "proms", "audiocpu"],
                 Board::Galaxian(..) => &["maincpu", "gfx1", "proms"],
@@ -685,7 +709,9 @@ mod tests {
             // A generated set has its controls: a coin and a start at least.
             if let Dips::Table(_) = s.dips {
                 assert!(s.inputs.iter().any(|i| i.control == Control::Coin(0)), "{}: no coin", s.name);
-                assert!(s.inputs.iter().any(|i| i.control == Control::Start(0)), "{}: no start", s.name);
+                // (Big Bucks' cabinet has no start button: a coin starts it.)
+                let start = s.inputs.iter().any(|i| i.control == Control::Start(0));
+                assert!(start || s.name == "bigbucks", "{}: no start", s.name);
             }
         }
         assert!(find("pacman").is_some() && find("MsPacman").is_some());
@@ -696,7 +722,7 @@ mod tests {
     fn the_known_boards_are_named_to_the_player() {
         assert_eq!(
             Refusal::Unknown.line(),
-            "Our arcade emulator can\u{2019}t play this one yet. Right now it plays Pac-Man, Ms. Pac-Man, Galaga, Dig Dug, Xevious, Galaxian, Scramble, Frogger, Amidar, Jump Bug, Donkey Kong, Donkey Kong Jr., Radar Scope and games on the same boards."
+            "Our arcade emulator can\u{2019}t play this one yet. Right now it plays Pac-Man, Ms. Pac-Man, Jr. Pac-Man, Pengo, Galaga, Dig Dug, Xevious, Galaxian, Scramble, Frogger, Amidar, Jump Bug, Donkey Kong, Donkey Kong Jr., Radar Scope and games on the same boards."
         );
         assert_eq!(
             Refusal::NeedsParent { parent: "mspacman".into() }.line(),

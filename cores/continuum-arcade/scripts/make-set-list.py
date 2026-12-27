@@ -92,10 +92,9 @@ BOARDS = [
 # GAME() lines of MAME's pacman.cpp -> our layout and what the board adds (pacman::Mods). Only sets
 # of the pacman_state and mschamp_state classes not in PACMAN_SETS above, without the flags below,
 # whose regions are the board's, go in; their inputs and switches are generated from MAME's port
-# lists like the Galaxian family's. Left out for now: the machines with other sound chips, CPUs or
-# custom chips (Ali Baba, Dream Shopper, Van-Van Car, the Epos games, the S2650 games, the
-# question-ROM trivia games, Number Crash, Super ABC, Jump Shot, Club Pac-Man, Ms Pac Man Twin and
-# the AY-3-8912 Crush Roller bootleg).
+# lists like the Galaxian family's. The relatives with maps and chips of their own (src/pacman_family.rs)
+# are the "Variant::Other" ones, Jr. Pac-Man's and Pengo's from MAME's jrpacman.cpp and pengo.cpp.
+# Left out: the games on an S2650 processor.
 def mods(**kw):
     return kw
 
@@ -105,6 +104,10 @@ def mods_rs(kw):
     if not kw:
         return "MODS_NONE"
     return "Mods { " + ", ".join(f"{k}: {v}" for k, v in kw.items()) + ", ..MODS_NONE }"
+
+
+def other(family):
+    return f"Variant::Other(Family::{family})"
 
 
 TURNS = {"ROT90": None, "ROT270": "Turn::ThreeQuarters", "ROT0": "Turn::None"}
@@ -131,9 +134,46 @@ PACMAN_MACHINES = {
     ("mschamp", "empty_init"): ("Variant::Champion", mods()),
     ("pengojpm", "empty_init"): ("Variant::Pengo", mods()),
     ("pengojpm", "init_pengomc1"): ("Variant::Pengo", mods(program="Scramble::PageReversed")),
+    ("pacman", "init_jumpshot"): ("Variant::Plain", mods(program="Scramble::JumpShot")),
+    ("clubpacm", "empty_init"): (other("ClubPacman { shared: true }"), mods()),
+    ("clubpacm", "init_clubpacma"): (other("ClubPacman { shared: false }"), mods(program="Scramble::ClubPacman")),
+    ("mspactwin", "init_mspactwin"): (other("Twin"), mods()),
+    ("numcrash", "empty_init"): (other("NumberCrash"), mods()),
+    ("alibaba", "init_alibaba"): (other("AliBaba"), mods()),
+    ("dremshpr", "empty_init"): (other("DreamShopper"), mods()),
+    ("vanvan", "empty_init"): (other("VanVan"), mods()),
+    ("theglobp", "empty_init"): (other("Epos(Epos::Glob)"), mods()),
+    ("acitya", "empty_init"): (other("Epos(Epos::AtlanticCity)"), mods()),
+    ("eeekkp", "empty_init"): (other("Epos(Epos::Eeekk)"), mods()),
+    ("rocktrv2", "init_rocktrv2"): (other("RockTrivia"), mods()),
+    ("bigbucks", "empty_init"): (other("BigBucks"), mods()),
+    ("superabc", "init_superabc"): (other("SuperAbc"), mods()),
+    ("crushs", "empty_init"): (other("CrushAy"), mods()),
+    ("jrpacman", "init_jrpacman"): (other("JrPacman"), mods()),
+    ("jrpacmbl", "empty_init"): (other("JrPacmanPengo"), mods()),
+    ("pengou", "empty_init"): (other("Pengo"), mods()),
+    ("pengoe", "empty_init"): (other("Pengo"), mods(program="Scramble::Sega(Sega::Z5010)")),
+    ("pengo", "init_pengo6"): (other("Pengo"), mods(program="Scramble::Sega(Sega::Z5007)")),
 }
-PACMAN_CLASSES = ("pacman_state", "mschamp_state")
+PACMAN_DRIVERS = ("pacman.cpp", "jrpacman.cpp", "pengo.cpp")
+PACMAN_CLASSES = ("pacman_state", "mschamp_state", "clubpacm_state", "mspactwin_state", "alibaba_state",
+                  "epospm_state", "jrpacman_state", "pengo_state")
 PACMAN_REGIONS = {"maincpu", "gfx1", "proms", "namco"}
+# The regions of the machines that don't have exactly those: the graphics' size where it isn't 8 KB,
+# questions or graphics in chips of their own, and no Namco sound chip's PROMs on some.
+PACMAN_OTHER_REGIONS = {
+    "JrPacman": {"gfx1": 0x4000}, "JrPacmanPengo": {"gfx1": 0x4000}, "Pengo": {"gfx1": 0x4000},
+    "AliBaba": {"gfx2": 0x1000}, "RockTrivia": {"user1": 0x40000}, "BigBucks": {"user1": 0x60000},
+    "SuperAbc": {"maincpu": 0x80000, "user1": 0x20000},
+    "DreamShopper": {"namco": None}, "VanVan": {"namco": None}, "CrushAy": {"namco": None},
+}
+# Input ports the board's four don't have as such: Pacman Club's two sticks, held together in the
+# fourth (player 2's four bits in its upper half); and the names some drivers give the four.
+PACMAN_PORT_TAGS = {
+    "ClubPacman { shared: true }": ([":IN0", ":IN1", ":DSW1", None], {":P1": (3, 0), ":P2": (3, 4)}),
+    "JrPacman": ([":P1", ":P2", ":DSW1", None], {}),
+    "JrPacmanPengo": ([":P1", ":P2", ":DSW", None], {}),
+}
 
 
 # The Galaxian family: (machine, init) in MAME's GAME() lines -> our board variant. Only sets of the
@@ -354,6 +394,13 @@ def parse_block(name, body, skip_nodump=False):
             roms.append(rom)
             region["ops"].append(("load", rom["index"], at, 0, length))
             rom["pos"] = length
+        elif mac in ("ROM_LOAD_NIB_LOW", "ROM_LOAD_NIB_HIGH"):
+            # Four data lines a chip: its bytes' low halves go to the low or the high half of the region's.
+            fname, at, length = args[0].strip('"'), num(args[1]), num(args[2])
+            crc = int(re.search(r"CRC\(([0-9a-fA-F]{8})\)", args[3]).group(1), 16)
+            rom = {"name": fname, "crc": crc, "status": "Good", "pos": length, "index": len(roms)}
+            roms.append(rom)
+            region["ops"].append(("nibble", rom["index"], at, length, mac.endswith("HIGH")))
         elif mac == "ROM_CONTINUE":
             at, length = num(args[0]), num(args[1])
             region["ops"].append(("load", rom["index"], at, rom["pos"], length))
@@ -529,7 +576,7 @@ def switch_values(mach, switch):
     return out
 
 
-def emit_generated(mame, mach, regions, roms, board, tags_in, out, families, unread=frozenset(), port_mach=None, machines=None):
+def emit_generated(mame, mach, regions, roms, board, tags_in, out, families, unread=frozenset(), port_mach=None, machines=None, fold=None, buttons_start=False):
     """Writes one generated set's SetSpec into `out`: its inputs from MAME's port lists (ports
     `tags_in`, in the board's order), its switches from -listxml (sharing a family in `families`
     with sets whose switches are the same), its chips and regions. `port_mach` lets a bootleg use
@@ -538,10 +585,15 @@ def emit_generated(mame, mach, regions, roms, board, tags_in, out, families, unr
     xroms = mach.findall("rom")
     ports = dump_ports(mame, port_mach if port_mach is not None else mach, machines)
     rest = [ports.get(t, [0, []])[0] & 0xFF for t in tags_in]
+    # Ports folded into one of the four, `fold` says where (PACMAN_PORT_TAGS).
+    fields = {t: ports.get(t, [0, []])[1] for t in tags_in}
+    for tag, (into, shift) in (fold or {}).items():
+        rest[into] |= (ports[tag][0] & 0x0F) << shift
+        fields.setdefault(tags_in[into], []).extend((f[0] << shift, f[1] << shift, *f[2:]) for f in ports[tag][1])
     inputs, four_way = [], False
     # In bit order: MAME's Lua lists a port's fields in no fixed order.
     for pi, t in enumerate(tags_in):
-        for mask, dflt, token, klass, player, way, cocktail in sorted(ports.get(t, [0, []])[1]):
+        for mask, dflt, token, klass, player, way, cocktail in sorted(fields[t]):
             token = re.sub(r"^P\d_", "", token)
             active_high = dflt == 0
             ctl = None
@@ -554,6 +606,11 @@ def emit_generated(mame, mach, regions, roms, board, tags_in, out, families, unr
                 ctl = f"Control::Coin({int(token[4:]) - 1})"
             elif re.fullmatch(r"START(\d)", token):
                 ctl = f"Control::Start({int(token[5:]) - 1})"
+            elif token in ("TRACKBALL_X", "TRACKBALL_Y"):
+                ctl = f"Control::{'BallX' if token.endswith('X') else 'BallY'}({player})"
+            # A panel with no start buttons of its own has the game's buttons on their two lines.
+            if buttons_start and ctl and "Button" in ctl and pi == 1 and mask in (0x20, 0x40):
+                inputs.append(f"InputBit {{ port: {pi}, mask: {mask:#04x}, active_high: {str(active_high).lower()}, control: Control::Start({0 if mask == 0x20 else 1}) }}")
             if ctl and mask < 0x100:
                 inputs.append(f"InputBit {{ port: {pi}, mask: {mask:#04x}, active_high: {str(active_high).lower()}, control: {ctl} }}")
     # The switches, as -listxml has them, worded for players.
@@ -607,6 +664,8 @@ def emit_generated(mame, mach, regions, roms, board, tags_in, out, families, unr
         for op in reg["ops"]:
             if op[0] == "load":
                 out.append(f"                Op::Load {{ rom: {op[1]}, at: {op[2]:#x}, from: {op[3]:#x}, len: {op[4]:#x} }},")
+            elif op[0] == "nibble":
+                out.append(f"                Op::Nibble {{ rom: {op[1]}, at: {op[2]:#x}, len: {op[3]:#x}, high: {str(op[4]).lower()} }},")
             elif op[0] == "fill":
                 out.append(f"                Op::Fill {{ at: {op[1]:#x}, len: {op[2]:#x}, value: {op[3]:#04x} }},")
             else:
@@ -619,15 +678,16 @@ def emit_generated(mame, mach, regions, roms, board, tags_in, out, families, unr
 def pacman_generated_sets(src_dir, mame, machines, out, families):
     """Writes the Pac-Man driver's other sets (PACMAN_MACHINES) into `out`, their switches into
     `families`, the chips the board never reads (the 3M timing PROM) marked not needed."""
-    text = (src_dir / "src/mame/pacman/pacman.cpp").read_text()
+    text = "".join((src_dir / "src/mame/pacman" / d).read_text() for d in PACMAN_DRIVERS)
     blocks = {m.group(1): m.group(2) for m in re.finditer(r"ROM_START\(\s*(\w+)\s*\)(.*?)ROM_END", text, re.S)}
     hand = {n for n, _, _ in PACMAN_SETS}
     count = 0
     for name, mach_fn, init, cls, rot, flags, inp in galaxian_games(text):
         layout = PACMAN_MACHINES.get((mach_fn, init))
         if layout is None or cls not in PACMAN_CLASSES or name in hand \
-                or any(b in flags for b in GALAXIAN_BAD_FLAGS):
+                or any(b in flags for b in GALAXIAN_BAD_FLAGS if (name, b) != ("jrpacmbl", "NO_COCKTAIL")):
             continue
+        family = m.group(1) if (m := re.fullmatch(r"Variant::Other\(Family::(.*)\)", layout[0])) else None
         mach = machines.get(name)
         if mach is None or name not in blocks:
             print(f"  skipped {name}: not in this MAME")
@@ -638,11 +698,14 @@ def pacman_generated_sets(src_dir, mame, machines, out, families):
             print(f"  skipped {name}: {e}")
             continue
         sizes = {r["tag"]: r["size"] for r in regions}
-        gfx_size = 0x4000 if layout[1].get("gfx") == "GfxWiring::Crush4" else 0x2000
+        wanted = {"maincpu": 0x10000, "gfx1": 0x2000, "proms": 0x120, "namco": 0x200}
+        if layout[1].get("gfx") == "GfxWiring::Crush4":
+            wanted["gfx1"] = 0x4000
+        wanted.update(PACMAN_OTHER_REGIONS.get(family, {}))
+        wanted = {t: n for t, n in wanted.items() if n}
         # Extra regions the board never reads (a PAL or a bootleg board's own PROM) are allowed:
         # their chips aren't needed.
-        if not PACMAN_REGIONS <= set(sizes) or sizes["gfx1"] < gfx_size or sizes["maincpu"] < 0x10000 \
-                or sizes["proms"] < 0x120 or sizes["namco"] != 0x200:
+        if any(sizes.get(t, 0) < n for t, n in wanted.items()):
             print(f"  skipped {name}: regions {sorted(sizes.items())} aren't the board's")
             continue
         xroms = mach.findall("rom")
@@ -654,7 +717,7 @@ def pacman_generated_sets(src_dir, mame, machines, out, families):
         # the regions it doesn't have.
         unread = set()
         for reg in regions:
-            if reg["tag"] not in PACMAN_REGIONS:
+            if reg["tag"] not in wanted:
                 unread |= {op[1] for op in reg["ops"] if op[0] == "load"}
             if reg["tag"] == "namco":
                 for op in reg["ops"]:
@@ -666,8 +729,9 @@ def pacman_generated_sets(src_dir, mame, machines, out, families):
         kw = dict(layout[1])
         if TURNS[rot]:
             kw["turn"] = TURNS[rot]
+        tags, fold = PACMAN_PORT_TAGS.get(family, ([":IN0", ":IN1", ":DSW1", ":DSW2"], None))
         emit_generated(mame, mach, regions, roms, f"Board::Pacman({layout[0]}, {mods_rs(kw)})",
-                       [":IN0", ":IN1", ":DSW1", ":DSW2"], out, families, unread)
+                       tags, out, families, unread, fold=fold, buttons_start=True)
         count += 1
     return count
 
@@ -811,6 +875,7 @@ def main():
         "use crate::galaxian::{Konami, Rotation, Variant as GVariant};",
         "use crate::options::{Switch, SwitchFamily};",
         "use crate::pacman::{GfxWiring, Mods, Protection, Scramble, Turn, Variant, VectorWiring};",
+        "use crate::pacman_family::{Epos, Family, Sega};",
         "",
         "const MODS_NONE: Mods = Mods::NONE;",
         "use crate::sets::{Board, Control, Dips, InputBit, Op, Region, Rom, SetSpec, Status};",

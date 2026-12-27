@@ -10,9 +10,11 @@
 
 use std::ffi::{c_void, CString};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use continuum_arcade::libretro::*;
+use continuum_arcade::pacman_family::{jump_shot_decode, program as program_of, Family};
 use continuum_arcade::sets::{self, Op};
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -38,6 +40,43 @@ const LAYOUTS: &[Layout] = &[
         sets: &["pacman", "mspacman", "mspacmab", "ponpoko", "crush", "maketrax", "lizwiz", "mschamp"],
         size: 0x1815,
         pieces: &[(0x0400, 0x4C00, 0x400), (0x1000, 0x5060, 0x10), (0x1010, 0x4400, 0x400), (0x1410, 0x4000, 0x400)],
+        scrolls: None,
+        watchdog: Some((0x50C0, false)),
+    },
+    // The Pac-Man board's relatives, from the list of memories in FinalBurn Neo's source,
+    // which the measured layouts above follow too.
+    Layout {
+        sets: &["numcrash", "rocktrv2", "bigbucks", "crushs"],
+        size: 0x1815,
+        pieces: &[(0x0400, 0x4C00, 0x400), (0x1000, 0x5060, 0x10), (0x1010, 0x4400, 0x400), (0x1410, 0x4000, 0x400)],
+        scrolls: None,
+        watchdog: Some((0x50C0, false)),
+    },
+    Layout {
+        sets: &["dremshpr", "vanvan", "superabc"],
+        size: 0x1815,
+        pieces: &[(0, 0x4800, 0x800), (0x1000, 0x5060, 0x10), (0x1010, 0x4400, 0x400), (0x1410, 0x4000, 0x400)],
+        scrolls: None,
+        watchdog: Some((0x50C0, false)),
+    },
+    Layout {
+        sets: &["alibaba"],
+        size: 0x1815,
+        pieces: &[(0x0400, 0x4C00, 0x400), (0, 0x9000, 0x400), (0x1000, 0x5050, 0x10), (0x1010, 0x4400, 0x400), (0x1410, 0x4000, 0x400)],
+        scrolls: None,
+        watchdog: Some((0x5000, false)),
+    },
+    Layout {
+        sets: &["pengo", "pengoj"],
+        size: 0x1815,
+        pieces: &[(0, 0x8800, 0x800), (0x1000, 0x9020, 0x10), (0x1010, 0x8400, 0x400), (0x1410, 0x8000, 0x400)],
+        scrolls: None,
+        watchdog: Some((0x9070, false)),
+    },
+    Layout {
+        sets: &["jrpacman"],
+        size: 0x1010,
+        pieces: &[(0x0810, 0x4800, 0x800), (0, 0x5060, 0x10), (0x0010, 0x4000, 0x800)],
         scrolls: None,
         watchdog: Some((0x50C0, false)),
     },
@@ -161,8 +200,11 @@ unsafe extern "C" fn audio(_d: *const i16, n: usize) -> usize {
     n
 }
 unsafe extern "C" fn poll() {}
-unsafe extern "C" fn input(_p: u32, _d: u32, _i: u32, _id: u32) -> i16 {
-    0
+/// Player 1's buttons, by libretro's numbers.
+static PAD: AtomicU32 = AtomicU32::new(0);
+
+unsafe extern "C" fn input(port: u32, device: u32, _i: u32, id: u32) -> i16 {
+    i16::from(port == 0 && device == 1 && id < 16 && PAD.load(Ordering::Relaxed) >> id & 1 != 0)
 }
 
 /// Loads `set` with `program` in its main processor's chips and everything else blank.
@@ -175,6 +217,16 @@ fn load(set: &str, program: &[u8]) {
         if set == "mschamp" {
             // Champion Edition's second game: the same program.
             bytes.copy_within(..program.len(), 0x8000);
+        }
+        if set == "jrpacman" {
+            // Its program's lines are crossed by turns; crossing them again undoes it.
+            bytes = program_of(Family::JrPacman, None, &bytes, &[]).0;
+            bytes.truncate(region.size);
+        }
+        if set == "shootbul" {
+            for (a, b) in bytes[..0x4000].iter_mut().enumerate() {
+                *b = (0..=255).find(|&v| jump_shot_decode(a, v) == *b).unwrap();
+            }
         }
         for op in region.ops {
             if let Op::Load { rom, at, from, len } = *op {
@@ -357,4 +409,57 @@ fn cheat_codes_reach_every_board() {
     retro_unload_game();
     cheat(0, true, "4C00:5A");
     retro_cheat_reset();
+}
+
+/// Two cabinets whose controls the board makes from the buttons: Pengo's coin switch, which closes
+/// for a moment however long the button is held, and Shoot the Bull's trackball, which the
+/// direction pad rolls.
+#[test]
+fn pengos_coin_and_shoot_the_bulls_ball() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let (select, up, down, left, right) = (1u32 << 2, 1 << 4, 1 << 5, 1 << 6, 1 << 7);
+    let press = |b: u32| PAD.store(b, Ordering::Relaxed);
+    // For ever: IN0 to the memory's first byte, IN1 to its second.
+    let copier = |in0: u16, in1: u16, ram: u16, watchdog: u16| {
+        let ld = |op: u8, a: u16| [op, a as u8, (a >> 8) as u8];
+        let mut p = vec![0xF3];
+        for (op, a) in [(0x3A, in0), (0x32, ram), (0x3A, in1), (0x32, ram + 1), (0x32, watchdog)] {
+            p.extend(ld(op, a));
+        }
+        p.extend([0x18, (-(p.len() as i32) - 1) as u8]);
+        p
+    };
+
+    press(0);
+    load("pengo", &copier(0x90C0, 0x9080, 0x8800, 0x9070));
+    run(2);
+    let rest = shared()[0];
+    press(select);
+    let held: Vec<bool> = (0..6).map(|_| { run(1); shared()[0] != rest }).collect();
+    assert_eq!(held, [true, true, false, false, false, false], "one short coin");
+    press(0);
+    run(1);
+    press(select);
+    run(1);
+    assert_ne!(shared()[0], rest, "and another when it's pressed again");
+
+    press(0);
+    load("shootbul", &copier(0x5000, 0x5040, 0x4C00, 0x50C0));
+    run(2);
+    let at = || (shared()[0x400] & 0x0F, shared()[0x401] & 0x0F);
+    let start = at();
+    let rolled = |buttons: u32| {
+        let from = at();
+        press(buttons);
+        run(1);
+        press(0);
+        run(1);
+        ((at().0.wrapping_sub(from.0)) & 0x0F, (at().1.wrapping_sub(from.1)) & 0x0F)
+    };
+    assert_eq!(rolled(right), (3, 0));
+    assert_eq!(rolled(up), (0, 3));
+    assert_eq!(rolled(left), (13, 0));
+    assert_eq!(rolled(down), (0, 13));
+    assert_eq!(at(), start, "back where it began");
+    retro_unload_game();
 }

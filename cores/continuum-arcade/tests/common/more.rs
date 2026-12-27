@@ -191,6 +191,8 @@ fn scrambled_regions(case: &MoreCase) -> HashMap<&'static str, Vec<u8>> {
                 *b = bitswap(u32::from(*b), &[7, 6, 5, 3, 4, 2, 1, 0]) as u8;
             }
         }
+        // The relatives' tests (family.rs) have these.
+        Scramble::JumpShot | Scramble::ClubPacman | Scramble::Sega(_) => panic!("not one of these cases"),
     }
     let gfx_wiring = if m.program == Scramble::Eyes { GfxWiring::Eyes } else { m.gfx };
     let plain_gfx = r["gfx1"].clone();

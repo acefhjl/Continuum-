@@ -33,6 +33,8 @@ Only with arcade games you have. The zip keeps its own name, like galaga.zip.
 3. ⋯, Core settings, in one of them. Its own switches are there, like lives and extra life.
 4. Make a save state in the middle of a game, play on, load it. You're back where you saved.
 5. In Pac-Man or Ms. Pac-Man: ⋯, Cheats, add 4E14:05. The lives don't run out. Switch it off and they do.
+6. Open Pengo, Jr. Pac-Man, Ali Baba or The Glob if you have one. It plays with sound, and a coin and START begin
+   a game.
 
 ## Next install, not built yet: cGear (27 December 2026)
 

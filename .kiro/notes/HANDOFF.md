@@ -5,7 +5,7 @@ Paste this to start a new chat:
 > Continue Continuum (repo 2c2bhdhw9z-cell/Continuum-). Read `.kiro/steering/owner-rules.md`,
 > then `.kiro/notes/HANDOFF.md`, then carry on.
 
-## cArcade: Galaga, Dig Dug, Xevious (27 December 2026, on master, in no install yet)
+## cArcade: Galaga, Dig Dug, Xevious, Pengo, Jr. Pac-Man (27 December 2026, on master, in no install yet)
 
 - `src/galaga.rs`, `namco_io.rs`, `namco_54xx.rs`; how it works, what proves it and what doesn't:
   `docs/ARCADE_CORE.md`, "Namco's Galaga, Dig Dug and Xevious". Tests: `galaga_board.rs` everywhere,
@@ -16,7 +16,10 @@ Paste this to start a new chat:
   `docs/ARCADE_CORE.md`, "Cheat codes".
 - Sounds, second look: King & Balloon's voice (it was half as loud), Konami's filters solved more exactly, and
   Galaxian's explosion proved with MAME's own noise. Donkey Kong Jr.'s effects differ only in phase.
-- When it ships, add Radar Scope, Galaga, Dig Dug and Xevious to the README's arcade lines.
+- The Pac-Man board's 41 relatives: `src/pacman_family.rs`, `sn76496.rs`, tests `pacman_family_board.rs` and
+  `pacman_family_mame.rs` (`CARCADE_ONLY=pengo,alibaba` runs some); `docs/ARCADE_CORE.md`, "How the Pac-Man
+  board's relatives are proved". That finishes item A1 of `tasks/arcade-2.json`.
+- When it ships, add Radar Scope, Galaga, Dig Dug, Xevious, Pengo and Jr. Pac-Man to the README's arcade lines.
 
 ## cMini (27 December 2026, on master, in no install yet)
 

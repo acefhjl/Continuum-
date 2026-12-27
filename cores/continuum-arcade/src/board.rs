@@ -6,6 +6,7 @@ use crate::dkong::{self, Dkong};
 use crate::galaga::{self, Galaga};
 use crate::galaxian::{self, Galaxian};
 use crate::pacman::{self, Pacman, Ports, Variant};
+use crate::pacman_family::Family;
 use crate::sets::{Board, Control, Found, SetSpec};
 
 /// One player's side of the control panel.
@@ -135,7 +136,7 @@ impl Image {
     /// The board, switched on.
     pub fn power_on(&self) -> Result<Box<dyn Machine>, String> {
         match self {
-            Image::Pacman(v, roms, set) => Ok(Box::new(PacmanBoard { board: Pacman::new(*v, roms)?, set })),
+            Image::Pacman(v, roms, set) => Ok(Box::new(PacmanBoard { board: Pacman::new(*v, roms)?, set, coins: [0; 2], ball: [0; 2] })),
             Image::Galaxian(v, r, roms, set) => Ok(Box::new(GalaxianBoard {
                 board: Galaxian::new(*v, *r, roms)?,
                 set,
@@ -150,6 +151,7 @@ impl Image {
     pub fn size(&self) -> (usize, usize) {
         match self {
             Image::Pacman(_, roms, _) if roms.mods.turn == pacman::Turn::None => (pacman::HEIGHT, pacman::WIDTH),
+            Image::Pacman(Variant::Other(Family::VanVan), ..) => (pacman::WIDTH, pacman::HEIGHT - 32),
             Image::Pacman(..) => (pacman::WIDTH, pacman::HEIGHT),
             Image::Galaxian(..) => (galaxian::WIDTH, GALAXIAN_HEIGHT),
             Image::Dkong(..) => (dkong::WIDTH, dkong::HEIGHT),
@@ -178,8 +180,11 @@ pub fn generated_ports(set: &SetSpec, controls: &Controls, switches: &Switches) 
             Control::Left(n) => pl(n).left,
             Control::Right(n) => pl(n).right,
             Control::Button(n, b) => pl(n).buttons.get(usize::from(b)).copied().unwrap_or(false),
-            Control::Coin(n) => pl(n).coin,
+            // A third slot is the service one.
+            Control::Coin(n) => n < 2 && pl(n).coin,
             Control::Start(n) => pl(n).start,
+            // `PacmanBoard` rolls it.
+            Control::BallX(_) | Control::BallY(_) => false,
         };
         if pressed {
             let r = &mut p[usize::from(bit.port)];
@@ -409,7 +414,14 @@ impl Machine for GalagaBoard {
 struct PacmanBoard {
     board: Pacman,
     set: &'static SetSpec,
+    /// Pengo's coin slots: how long each has been pressed.
+    coins: [u8; 2],
+    /// Shoot the Bull's trackball, as far as the direction pad has rolled it, across and up.
+    ball: [u8; 2],
 }
+
+/// How far the direction pad rolls the trackball in a frame, of the 16 steps its lines count.
+const ROLL: u8 = 3;
 
 impl PacmanBoard {
     /// The ports for these controls and switches.
@@ -434,7 +446,28 @@ impl PacmanBoard {
 
 impl Machine for PacmanBoard {
     fn run_frame(&mut self, controls: &Controls, switches: &Switches) {
-        self.board.set_ports(Self::ports(self.set, controls, switches));
+        let mut controls = *controls;
+        if self.board.variant() == Variant::Other(Family::Pengo) {
+            // Pengo wants a coin to pass its switch in a few frames, as a real one does, and stops until
+            // it has: a held button is one short coin.
+            for (player, held) in controls.players.iter_mut().zip(&mut self.coins) {
+                *held = if player.coin { held.saturating_add(1) } else { 0 };
+                player.coin = matches!(*held, 1..=2);
+            }
+        }
+        let mut ports = Self::ports(self.set, &controls, switches);
+        for bit in self.set.inputs {
+            let p = &controls.players[0];
+            let (axis, forward, back, port) = match bit.control {
+                Control::BallX(_) => (0, p.right, p.left, &mut ports.in0),
+                Control::BallY(_) => (1, p.up, p.down, &mut ports.in1),
+                _ => continue,
+            };
+            let ball = &mut self.ball[axis];
+            *ball = ball.wrapping_add(if forward { ROLL } else { 0 }).wrapping_sub(if back { ROLL } else { 0 });
+            *port = *port & !bit.mask | *ball & bit.mask;
+        }
+        self.board.set_ports(ports);
         self.board.run_frame();
     }
 
@@ -455,12 +488,16 @@ impl Machine for PacmanBoard {
         self.set.inputs.is_empty() || self.set.four_way
     }
 
+    fn save_ram(&mut self) -> Option<&mut [u8]> {
+        self.board.save_ram()
+    }
+
     fn save_state(&self) -> Vec<u8> {
         self.board.save_state()
     }
 
     fn memory_size(&self) -> usize {
-        pacman::SHARED_SIZE
+        self.board.shared_size()
     }
 
     fn memory(&mut self) -> Vec<(usize, &mut [u8])> {

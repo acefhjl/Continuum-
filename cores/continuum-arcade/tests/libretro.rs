@@ -297,7 +297,7 @@ fn the_controls_and_switches_reach_the_board_as_on_mame() {
                 Port::In0 => in0 = f(in0),
                 Port::In1 => in1 = f(in1),
                 Port::Dsw1 => dsw1 = f(dsw1),
-                Port::Dsw2 => unreachable!("the Pac-Man board's cases don't move DSW2"),
+                Port::Dsw2 | Port::P1 | Port::P2 => unreachable!("the Pac-Man board's cases move only these"),
             }
         }
         let low = |r: u8, b: u8| r & b == 0;
@@ -405,7 +405,7 @@ fn a_game_it_cant_play_is_one_plain_sentence() {
         assert!(!load(&p), "{name} loaded");
         last_log_line()
     };
-    let plays = "Our arcade emulator can\u{2019}t play this one yet. Right now it plays Pac-Man, Ms. Pac-Man, Galaga, Dig Dug, Xevious, Galaxian, Scramble, Frogger, Amidar, Jump Bug, Donkey Kong, Donkey Kong Jr., Radar Scope and games on the same boards.";
+    let plays = "Our arcade emulator can\u{2019}t play this one yet. Right now it plays Pac-Man, Ms. Pac-Man, Jr. Pac-Man, Pengo, Galaga, Dig Dug, Xevious, Galaxian, Scramble, Frogger, Amidar, Jump Bug, Donkey Kong, Donkey Kong Jr., Radar Scope and games on the same boards.";
     assert_eq!(refuse("sf2.zip", &[("sf2_30a.bin".into(), vec![1; 4096])]), plays);
     assert_eq!(refuse("my game.zip", &[]), plays);
     let mut short = files(&case("video"));
@@ -646,6 +646,29 @@ fn the_galaxian_family_plays_through_the_entry_points() {
             }
         }
         eprintln!("{name}: {} frames through the entry points", got.len());
+        retro_unload_game();
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// The Pac-Man board's relatives through the entry points, each zipped as its MAME set.
+#[test]
+fn the_pacman_boards_relatives_play_through_the_entry_points() {
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failures = Vec::new();
+    for c in family::cases().into_iter().filter(|c| c.events.is_empty()) {
+        frontend();
+        let zip = work_dir(&format!("family-{}", c.name)).join(format!("{}.zip", c.set));
+        write_zip(&zip, &family::files(&c));
+        assert!(load(&zip), "{}: {}", c.name, last_log_line());
+        let want = family::read_reference(&c).video;
+        for (i, (w, h, frame)) in run(120).iter().enumerate() {
+            assert_eq!((*w, *h), (224, if c.set == "vanvan" { 256 } else { 288 }), "{}: the picture is upright", c.name);
+            if video_hash(frame) != want[i] {
+                failures.push(format!("{}: frame {} isn't MAME's", c.name, i + 1));
+                break;
+            }
+        }
         retro_unload_game();
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));

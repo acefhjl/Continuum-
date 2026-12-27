@@ -1077,6 +1077,12 @@ const CARCADE_SETS: &[&str] = &[
     "galaga", "galagao", "galagamw", "galagamk", "galagamf", "xevious", "xeviousa", "xeviousb",
     "xeviousc", "xeviousd", "sxevious", "sxeviousj", "digdug", "digdug1", "digdugat", "digdugat1",
     "digsid", "gallag", "gatsbee", "nebulbee", "xevios", "battles2", "dzigzag",
+    "pengo", "pengoa", "pengob", "pengoc", "pengoj", "pengoja", "pengojb", "pengojbl", "penta",
+    "jrpacman", "jrpacmanf", "jrpacmbl", "alibaba", "alibabab", "mspactwin", "mspactwina",
+    "clubpacm", "clubpacma", "jumpshot", "jumpshotp", "shootbul", "crushs", "dremshpr", "vanvan",
+    "vanvank", "vanvanb", "bwcasino", "acitya", "theglobp", "theglobpa", "theglobme", "sprglobp",
+    "sprglbpg", "beastfp", "beastfpa", "eeekkp", "rocktrv2", "bigbucks", "numcrash", "superabc",
+    "superabco",
 ];
 
 /// Extensions that only ever name a playable ROM or disc entry inside an archive.

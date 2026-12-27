@@ -11,6 +11,7 @@
 
 #![allow(dead_code)]
 
+pub mod family;
 pub mod more;
 
 use std::fs;
@@ -35,6 +36,9 @@ pub enum Port {
     In1,
     Dsw1,
     Dsw2,
+    /// Pacman Club's two sticks, which our `dsw2` holds together.
+    P1,
+    P2,
 }
 
 impl Port {
@@ -44,6 +48,8 @@ impl Port {
             Port::In1 => ":IN1",
             Port::Dsw1 => ":DSW1",
             Port::Dsw2 => ":DSW2",
+            Port::P1 => ":P1",
+            Port::P2 => ":P2",
         }
     }
 }
@@ -207,7 +213,13 @@ pub fn apply(ports: &mut Ports, e: Event) {
         Port::In0 => &mut ports.in0,
         Port::In1 => &mut ports.in1,
         Port::Dsw1 => &mut ports.dsw1,
-        Port::Dsw2 => &mut ports.dsw2,
+        Port::Dsw2 | Port::P1 | Port::P2 => &mut ports.dsw2,
+    };
+    let up = if port == Port::P2 { 4 } else { 0 };
+    let e = match e {
+        Event::Press(p, b) => Event::Press(p, b << up),
+        Event::Release(p, b) => Event::Release(p, b << up),
+        dip => dip,
     };
     match e {
         Event::Press(_, b) => *r &= !b,
@@ -429,6 +441,7 @@ pub fn roms(case: &Case) -> Roms {
         palette: get(pal),
         lookup: get(look),
         wave: get("82s126.1m"),
+        extra: Vec::new(),
         mods: case.mods,
     }
 }
@@ -568,6 +581,25 @@ pub fn run_mame_files(
     events: &[(u32, Event)],
     files: Vec<(String, Vec<u8>)>,
 ) -> Vec<FrameOut> {
+    let mut out = run_mame_raw(mame, name, set, frames, events, files);
+    for f in &mut out {
+        for s in &mut f.audio {
+            // MAME's sample is the voice sum / 384 × 32768, cut toward zero: back to the sum.
+            *s = (f64::from(*s) * 384.0 / 32768.0).round() as i32;
+        }
+    }
+    out
+}
+
+/// The same, with the sound as MAME's 16-bit samples.
+pub fn run_mame_raw(
+    mame: &Path,
+    name: &str,
+    set: &str,
+    frames: u32,
+    events: &[(u32, Event)],
+    files: Vec<(String, Vec<u8>)>,
+) -> Vec<FrameOut> {
     struct C<'a> {
         set: &'a str,
         frames: u32,
@@ -657,11 +689,7 @@ pub fn run_mame_files(
         + 8;
     let samples: Vec<i32> = wav[data..]
         .chunks_exact(2)
-        .map(|c| {
-            let s = f64::from(i16::from_le_bytes([c[0], c[1]]));
-            // MAME's sample is the voice sum / 384 × 32768, cut toward zero: back to the sum.
-            (s * 384.0 / 32768.0).round() as i32
-        })
+        .map(|c| i32::from(i16::from_le_bytes([c[0], c[1]])))
         .collect();
     let per = pacman::RAW_SAMPLES_PER_FRAME;
     assert!(
@@ -684,8 +712,8 @@ fn read_png(p: &Path) -> Vec<u32> {
     let mut reader = png::Decoder::new(file).read_info().unwrap();
     let mut buf = vec![0; reader.output_buffer_size()];
     let info = reader.next_frame(&mut buf).unwrap();
-    // 224 x 288 from a monitor on its side, 288 x 224 from one standing upright.
-    assert_eq!(info.width * info.height, (pacman::WIDTH * pacman::HEIGHT) as u32, "{}", p.display());
+    // 224 x 288 from a monitor on its side, 288 x 224 from one standing upright, 224 x 256 on Van-Van Car.
+    assert!([224 * 288, 224 * 256].contains(&(info.width * info.height)), "{}", p.display());
     let bpp = info.color_type.samples();
     buf[..info.buffer_size()]
         .chunks_exact(bpp)

@@ -15,7 +15,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::ay8910;
 use crate::namco_wsg::{self, Wsg};
+use crate::pacman_family::{self, At, Fam, Family, Picture, Sega};
 use crate::z80::{Bus, Z80};
 
 /// The picture as the player sees it, upright.
@@ -58,6 +60,8 @@ pub enum Variant {
     /// switch at DSW2 bit 3 picking which one shows (0000h-3FFFh and 8000h-BFFFh) when the board
     /// is switched on or reset; its menu reads the switches through a latch on I/O port 0.
     Champion,
+    /// A relative of the board with a map of its own (`pacman_family`).
+    Other(Family),
 }
 
 /// What a set's board adds to the plain one: the Pac-Man driver's other machines and the ways
@@ -120,6 +124,12 @@ pub enum Scramble {
     PageReversed,
     /// Miss Packman Plus: data lines D3 and D4 swapped (0000h-9FFFh).
     Mspackpls,
+    /// Jump Shot and Shoot the Bull: a custom chip decodes every byte by its address.
+    JumpShot,
+    /// A Pacman Club set: data lines D6 and D7 swapped.
+    ClubPacman,
+    /// Pengo's encrypted sets: Sega's processors that decode their own program.
+    Sega(Sega),
 }
 
 /// The graphics ROMs' wiring.
@@ -174,6 +184,9 @@ pub struct Roms {
     pub lookup: Vec<u8>,
     /// 1M, the sound PROM: eight 32-step waveforms (low nibble used).
     pub wave: Vec<u8>,
+    /// What a relative of the board has more: the trivia games' question ROMs, or Super ABC's and
+    /// Ali Baba's own graphics chips. Empty on the rest.
+    pub extra: Vec<u8>,
     /// What the set's board adds to the plain one.
     pub mods: Mods,
 }
@@ -215,7 +228,11 @@ struct Rom {
     alt: Option<Vec<u8>>,
     /// Ms. Pac-Man's daughterboard view (decoded aux ROMs and the patched Pac-Man program).
     decoded: Option<Vec<u8>>,
-    /// Tile pixels, 256 tiles × 8 rows × 8 columns, in the raster's orientation.
+    /// On machines that decode opcodes differently from the rest: the program as opcodes.
+    opcodes: Option<Vec<u8>>,
+    /// Ali Baba's clock pictures.
+    clock: Vec<u8>,
+    /// Tile pixels, 256 tiles (or more, on some relatives) × 8 rows × 8 columns, in the raster's orientation.
     tiles: Vec<u8>,
     /// Sprite pixels, 64 sprites × 16 × 16.
     sprites: Vec<u8>,
@@ -264,6 +281,10 @@ struct Hw {
     powered_on: bool,
     /// Pengo bootlegs' extra RAM at F000h-FFFFh.
     high_ram: Vec<u8>,
+    /// What a relative of the board has more. Saved after the rest, so the plain boards' states
+    /// stay as they were.
+    #[serde(skip)]
+    fam: Option<Box<Fam>>,
     wsg: Wsg,
     ports: Ports,
     /// CPU cycles since power-on.
@@ -301,6 +322,8 @@ struct Hw {
 enum Timed {
     Sound(u8, u8),
     Enable(bool),
+    /// A write to a relative's own sound chip, at an I/O port.
+    Chip(u8, u8),
 }
 
 /// The board.
@@ -484,7 +507,7 @@ impl Rom {
 
         let mods = roms.mods;
         let mut unscrambled = roms.program.clone();
-        unscrambled.resize(0x10000, 0);
+        unscrambled.resize(roms.program.len().max(0x10000), 0);
         match mods.program {
             Scramble::None => {}
             Scramble::Eyes => {
@@ -509,11 +532,31 @@ impl Rom {
                     *b = pick_bits(u32::from(*b), &[7, 6, 5, 3, 4, 2, 1, 0]) as u8;
                 }
             }
+            Scramble::JumpShot => {
+                for (a, b) in unscrambled[..0x4000].iter_mut().enumerate() {
+                    *b = pacman_family::jump_shot_decode(a, *b);
+                }
+            }
+            Scramble::ClubPacman => {
+                for b in &mut unscrambled[..0xC000] {
+                    *b = pick_bits(u32::from(*b), &[6, 7, 5, 4, 3, 2, 1, 0]) as u8;
+                }
+            }
+            // Undone with the machine's own program, below.
+            Scramble::Sega(_) => {}
         }
         let p = &unscrambled;
         let mut image = vec![0u8; 0x10000];
         let mut alt = None;
+        let mut opcodes = None;
         match variant {
+            Variant::Other(family) => {
+                let sega = match mods.program {
+                    Scramble::Sega(s) => Some(s),
+                    _ => None,
+                };
+                (image, opcodes) = pacman_family::program(family, sega, p, &roms.extra);
+            }
             Variant::Pengo => {
                 image[..0x1000].copy_from_slice(&p[..0x1000]);
                 image[0x4000..0x8000].copy_from_slice(&p[0x4000..0x8000]);
@@ -574,9 +617,15 @@ impl Rom {
         // nibble: bit 1 of four pixels, low nibble: bit 0), each tile in two 8-byte halves and
         // each sprite in four. Pixels here are in the raster's orientation (x along the scan).
         let px = |byte: u8, p: usize| ((byte >> (7 - p)) & 1) << 1 | ((byte >> (3 - p)) & 1);
-        let g = &unwire_gfx(mods.gfx, mods.program == Scramble::Eyes, &roms.gfx);
-        let mut tiles = vec![0u8; 256 * 64];
-        for code in 0..256 {
+        let g = &match variant {
+            Variant::Other(Family::SuperAbc) => pacman_family::super_abc_graphics(&roms.extra),
+            // Tiles in the first half, sprites in the second, however many there are.
+            Variant::Other(_) => roms.gfx.clone(),
+            _ => unwire_gfx(mods.gfx, mods.program == Scramble::Eyes, &roms.gfx),
+        };
+        let half = g.len() / 2;
+        let mut tiles = vec![0u8; half * 4];
+        for code in 0..half / 16 {
             for y in 0..8 {
                 for x in 0..8 {
                     let byte = g[code * 16 + if x < 4 { 8 } else { 0 } + y];
@@ -584,13 +633,13 @@ impl Rom {
                 }
             }
         }
-        let mut sprites = vec![0u8; 64 * 256];
-        for code in 0..64 {
+        let mut sprites = vec![0u8; half * 4];
+        for code in 0..half / 64 {
             for y in 0..16 {
                 for x in 0..16 {
                     let quarter = [8, 16, 24, 0][x >> 2];
                     let byte =
-                        g[0x1000 + code * 64 + quarter + (y & 7) + if y >= 8 { 32 } else { 0 }];
+                        g[half + code * 64 + quarter + (y & 7) + if y >= 8 { 32 } else { 0 }];
                     sprites[code * 256 + y * 16 + x] = px(byte, x & 3);
                 }
             }
@@ -618,6 +667,11 @@ impl Rom {
             image,
             alt,
             decoded,
+            opcodes,
+            clock: match variant {
+                Variant::Other(Family::AliBaba) => pacman_family::clock_pictures(&roms.extra),
+                _ => Vec::new(),
+            },
             tiles,
             sprites,
             lookup,
@@ -720,6 +774,9 @@ fn mbrush_read(hw: &Hw, offset: u16) -> u8 {
 
 /// A read with no side effects: what the Z80 sees at `addr` (after any trap has switched).
 fn read_board(hw: &Hw, rom: &Rom, addr: u16) -> u8 {
+    if let (Variant::Other(family), Some(fam)) = (hw.variant, &hw.fam) {
+        return read_family(hw, fam, rom, pacman_family::at(family, fam, addr, false));
+    }
     let addr = if hw.variant == Variant::Pengo {
         match pengo_at(addr, false) {
             PengoAt::Rom => return rom.image[usize::from(addr)],
@@ -775,8 +832,42 @@ fn read_board(hw: &Hw, rom: &Rom, addr: u16) -> u8 {
     }
 }
 
+/// A read on a relative of the board, with no side effects.
+fn read_family(hw: &Hw, fam: &Fam, rom: &Rom, at: At) -> u8 {
+    match at {
+        At::Rom(i) => rom.image[i],
+        At::Video(i) => hw.vram[i],
+        At::Colour(i) => hw.cram[i],
+        At::Ram(i) => hw.ram[i],
+        At::Port(n) => {
+            let port = [hw.ports.in0, hw.ports.in1, hw.ports.dsw1, hw.ports.dsw2][usize::from(n)];
+            if n < 2 && hw.variant == Variant::Other(Family::ClubPacman { shared: true }) {
+                // Both players' sticks (which `dsw2` holds, player 2's in its upper half) on the same
+                // lines, each let through while its bit of the latch is off.
+                let one = if hw.latch & 0x20 == 0 { hw.ports.dsw2 & 0x0F } else { 0x0F };
+                let two = if hw.latch & 0x10 == 0 { hw.ports.dsw2 >> 4 } else { 0x0F };
+                return port & 0xF0 | one & two;
+            }
+            port
+        }
+        At::Sublatch => fam.sublatch,
+        At::Lit => u8::from(fam.clock >= 24),
+        At::Protection(n) => fam.protection[usize::from(n)] >> 4,
+        At::Open(v) => v,
+        _ => 0x00,
+    }
+}
+
 impl Bus for View<'_> {
     fn read(&mut self, addr: u16) -> u8 {
+        if self.hw.variant == Variant::Other(Family::AliBaba) {
+            // The mystery item's address gives a new random number each time.
+            if let Some(fam) = self.hw.fam.as_mut() {
+                if pacman_family::at(Family::AliBaba, fam, addr, false) == At::Mystery {
+                    return fam.next_random();
+                }
+            }
+        }
         if addr & 0x4000 == 0 {
             self.trap(addr);
         }
@@ -784,7 +875,12 @@ impl Bus for View<'_> {
     }
 
     fn fetch(&mut self, addr: u16) -> u8 {
-        let v = self.read(addr);
+        let v = match (&self.rom.opcodes, self.hw.variant) {
+            // Pengo runs from its RAM too; nothing else but the program is wired for opcodes.
+            (Some(_), Variant::Other(Family::Pengo)) if (0x8800..0x9000).contains(&addr) => self.read(addr),
+            (Some(opcodes), _) => opcodes[usize::from(addr)],
+            _ => self.read(addr),
+        };
         if self.hw.fetches < 2 {
             self.hw.opcode[usize::from(self.hw.fetches)] = v;
             self.hw.fetches += 1;
@@ -804,6 +900,22 @@ impl Bus for View<'_> {
     }
 
     fn input(&mut self, port: u16) -> u8 {
+        if let (Variant::Other(family), Some(fam)) = (self.hw.variant, self.hw.fam.as_mut()) {
+            match family {
+                Family::Epos(_) => fam.count(port as u8),
+                Family::BigBucks => {
+                    let at = usize::from(fam.question_bank) << 16 | usize::from(!port);
+                    return self.rom.image.get(0x10000 + at).copied().unwrap_or(0);
+                }
+                Family::CrushAy if port & 0xFF == 1 => {
+                    let mut pins = SwitchPort(self.hw.ports.dsw2);
+                    return fam.chips.ay.as_mut().map_or(0, |ay| ay.read_data(&mut pins));
+                }
+                Family::CrushAy if port & 0xFF == 2 => return self.hw.ports.dsw1,
+                _ => {}
+            }
+            return 0x00;
+        }
         // Champion Edition's port 0: its switch latch, or DSW2's three low bits.
         if self.hw.variant == Variant::Champion && port & 0xFF == 0 {
             return if self.hw.mux { self.hw.mux_data } else { self.hw.ports.dsw2 & 0x07 };
@@ -814,6 +926,19 @@ impl Bus for View<'_> {
 
     fn output(&mut self, port: u16, val: u8) {
         let port = port & 0xFF;
+        if let Variant::Other(family) = self.hw.variant {
+            // The chips' ports: the AYs' data and address, and the two SN76496s.
+            let chip = match (family, port) {
+                (Family::DreamShopper, 6 | 7) => Some(port - 6),
+                (Family::CrushAy, 0 | 1) => Some(port),
+                (Family::VanVan, 1 | 2) => Some(port - 1),
+                _ => None,
+            };
+            if let Some(chip) = chip {
+                self.hw.timed.push(Timed::Chip(chip as u8, val));
+                return;
+            }
+        }
         // Port 0 latches the interrupt vector (A0-A7 decoded, as MAME maps it), through the
         // board's own wiring; Ms. Pac-Man II's answers at every port.
         let vector_port = port == 0 || self.hw.mods.vector == VectorWiring::Mspacii;
@@ -833,13 +958,76 @@ impl Bus for View<'_> {
     }
 
     fn int_ack(&mut self) -> u8 {
-        self.hw.vector
+        match self.hw.variant {
+            // Nothing answers on these: the bus floats high, RST 38h.
+            Variant::Other(
+                Family::Pengo
+                | Family::JrPacmanPengo
+                | Family::DreamShopper
+                | Family::VanVan
+                | Family::BigBucks
+                | Family::CrushAy,
+            ) => 0xFF,
+            _ => self.hw.vector,
+        }
+    }
+}
+
+/// The AY-3-8912's port A on Sidam's Crush Roller: the second switch bank.
+struct SwitchPort(u8);
+
+impl ay8910::Ports for SwitchPort {
+    fn read(&mut self, port: ay8910::Port) -> Option<u8> {
+        (port == ay8910::Port::A).then_some(self.0)
     }
 }
 
 impl View<'_> {
+    /// A write's effect on a relative of the board.
+    fn store_family(&mut self, family: Family, addr: u16, val: u8) {
+        let hw = &mut *self.hw;
+        let Some(fam) = hw.fam.as_mut() else { return };
+        let on = val & 1 != 0;
+        match pacman_family::at(family, fam, addr, true) {
+            At::Video(i) => {
+                if family == Family::Twin {
+                    fam.drawn_writes.push((i, hw.vram[i], val));
+                }
+                hw.vram[i] = val;
+            }
+            At::Colour(i) => hw.cram[i] = val,
+            At::Ram(i) => hw.ram[i] = val,
+            At::SpriteXy(i) => hw.sprite_xy[i] = val,
+            At::Latch(bit) => {
+                hw.latch = (hw.latch & !(1 << bit)) | u8::from(on) << bit;
+                match bit {
+                    0 if !on => {
+                        hw.irq = false;
+                        fam.nmi = false;
+                    }
+                    1 => hw.timed.push(Timed::Enable(on)),
+                    _ => {}
+                }
+            }
+            At::Latch2(bit) => fam.latch2 = (fam.latch2 & !(1 << bit)) | u8::from(on) << bit,
+            At::Sound(reg) => hw.timed.push(Timed::Sound(reg, val)),
+            At::Watchdog => hw.watchdog = 16,
+            At::Scroll => fam.scroll = val,
+            At::Sublatch => fam.sublatch = val,
+            At::ClockControl => fam.control_clock(val),
+            At::QuestionBank => fam.question_bank = val,
+            At::Protection(n) => fam.protection[usize::from(n)] = val,
+            At::Game => fam.bank = val >> 4 & 7,
+            At::Rom(_) | At::Port(_) | At::Mystery | At::Lit | At::Open(_) => {}
+        }
+    }
+
     /// A write's effect on the board.
     fn store(&mut self, addr: u16, val: u8) {
+        if let Variant::Other(family) = self.hw.variant {
+            self.store_family(family, addr, val);
+            return;
+        }
         let addr = if self.hw.variant == Variant::Pengo {
             match pengo_at(addr, true) {
                 PengoAt::Moved(a) => a,
@@ -911,11 +1099,18 @@ impl View<'_> {
 
 impl Hw {
     fn new(variant: Variant, mods: Mods) -> Hw {
+        // A relative's work RAM is 4800h-4FFFh, whether or not its first half is there.
+        let (video, ram, fam) = match variant {
+            Variant::Other(f @ (Family::JrPacman | Family::JrPacmanPengo)) => (0x800, 0x800, Some(f)),
+            Variant::Other(f) => (0x400, 0x800, Some(f)),
+            _ => (0x400, 0x400, None),
+        };
         Hw {
             variant,
-            vram: vec![0; 0x400],
+            vram: vec![0; video],
             cram: vec![0; 0x400],
-            ram: vec![0; 0x400],
+            ram: vec![0; ram],
+            fam: fam.map(|f| Box::new(Fam::new(f))),
             sprite_xy: [0; 16],
             latch: 0,
             vector: 0,
@@ -951,6 +1146,19 @@ impl Hw {
     /// work RAM (the sprites' codes are at its end), the sprite positions, and the latch (for
     /// its flip bit).
     fn cell(&mut self, addr: u16) -> Option<&mut u8> {
+        if let (Variant::Other(family), Some(fam)) = (self.variant, self.fam.as_mut()) {
+            return match pacman_family::at(family, fam, addr, true) {
+                At::Video(i) => self.vram.get_mut(i),
+                At::Colour(i) => self.cram.get_mut(i),
+                At::Ram(i) => self.ram.get_mut(i),
+                At::SpriteXy(i) => self.sprite_xy.get_mut(i),
+                At::Latch(bit) if bit > 1 => Some(&mut self.latch),
+                At::Latch2(_) => Some(&mut fam.latch2),
+                At::Scroll => Some(&mut fam.scroll),
+                At::Game => Some(&mut fam.bank),
+                _ => None,
+            };
+        }
         let addr = if self.variant == Variant::Pengo {
             match pengo_at(addr, true) {
                 PengoAt::Moved(a) => a,
@@ -1008,17 +1216,34 @@ impl Pacman {
 
     /// The last frame as the player sees it (`size`), 0x00RRGGBB.
     pub fn video(&self) -> &[u32] {
-        &self.video
+        if self.hw.variant == Variant::Other(Family::VanVan) {
+            &self.video[16 * WIDTH..(HEIGHT - 16) * WIDTH]
+        } else {
+            &self.video
+        }
     }
 
     /// The picture's width and height as the player sees it: 224 × 288 on a monitor on its side,
     /// 288 × 224 on one standing upright.
     pub fn size(&self) -> (usize, usize) {
-        if self.hw.mods.turn == Turn::None {
+        if self.hw.variant == Variant::Other(Family::VanVan) {
+            // Its cabinet hides two tiles at the top and at the bottom.
+            (WIDTH, HEIGHT - 32)
+        } else if self.hw.mods.turn == Turn::None {
             (HEIGHT, WIDTH)
         } else {
             (WIDTH, HEIGHT)
         }
+    }
+
+    /// Super ABC's battery-backed RAM: its games' high scores and settings.
+    pub fn save_ram(&mut self) -> Option<&mut [u8]> {
+        (self.hw.variant == Variant::Other(Family::SuperAbc)).then(|| &mut self.hw.ram[..0x7F0])
+    }
+
+    /// How much memory the board shares with the app (see `shared`).
+    pub fn shared_size(&self) -> usize {
+        if self.hw.variant == Variant::Other(Family::JrPacman) { 0x1010 } else { SHARED_SIZE }
     }
 
     /// The last frame's sound, mono, 48 kHz (792 samples).
@@ -1048,6 +1273,12 @@ impl Pacman {
 
     /// The byte of the board's memory at `addr`, if memory is what's there (for cheat codes).
     pub fn memory_byte(&mut self, addr: u16) -> Option<&mut u8> {
+        if let (Variant::Other(family), Some(fam)) = (self.hw.variant, self.hw.fam.as_ref()) {
+            return match pacman_family::at(family, fam, addr, true) {
+                At::Video(_) | At::Colour(_) | At::Ram(_) => self.hw.cell(addr),
+                _ => None,
+            };
+        }
         let mut at = addr;
         if self.hw.variant == Variant::Pengo {
             match pengo_at(addr, true) {
@@ -1062,6 +1293,16 @@ impl Pacman {
 
     /// The program's byte at `addr` in each of the programs the board can show there.
     pub fn program_bytes(&mut self, addr: u16) -> Vec<&mut u8> {
+        if let (Variant::Other(family), Some(fam)) = (self.hw.variant, self.hw.fam.as_ref()) {
+            let At::Rom(i) = pacman_family::at(family, fam, addr, false) else { return Vec::new() };
+            // Epos' four decodings each have the address; elsewhere it's in the program showing now,
+            // and in the opcodes where those are apart.
+            let copies = if let Family::Epos(_) = family { 4 } else { 1 };
+            let first = if copies == 4 { i & 0x3FFF } else { i };
+            let image = self.rom.image.iter_mut().skip(first).step_by(0x4000).take(copies);
+            let opcodes = self.rom.opcodes.as_mut().and_then(|o| o.get_mut(usize::from(addr)));
+            return image.chain(opcodes).collect();
+        }
         let rom = match self.hw.variant {
             Variant::Pengo => matches!(pengo_at(addr, false), PengoAt::Rom),
             _ => addr & 0x4000 == 0,
@@ -1095,6 +1336,9 @@ impl Pacman {
         self.hw.prot_offset = 0;
         self.hw.prot_off = false;
         self.hw.bank = self.hw.ports.dsw2 >> 3 & 1;
+        if let (Variant::Other(family), Some(fam)) = (self.hw.variant, self.hw.fam.as_mut()) {
+            fam.reset(family);
+        }
     }
 
     /// Runs one frame, VBLANK to VBLANK: the interrupt and the watchdog at its start, the picture
@@ -1109,6 +1353,9 @@ impl Pacman {
             self.vblank();
         }
         self.hw.vblank_due = true;
+        if let Some(fam) = self.hw.fam.as_mut() {
+            fam.beam = (0, 0);
+        }
         let end = self.hw.frame_start + u64::from(CYCLES_PER_FRAME);
         // VBLANK comes during the frame's last CPU cycle: the pixel clock runs at twice the
         // Z80's, from the same crystal, and MAME puts it there too. An instruction ending on that
@@ -1138,6 +1385,12 @@ impl Pacman {
                 log.clear();
                 self.hw.log = log;
             }
+            if self.hw.variant == Variant::Other(Family::Twin) {
+                self.draw_writes(start, t);
+            }
+            if self.hw.variant == Variant::Other(Family::BigBucks) {
+                self.timer_interrupt();
+            }
             self.cpu.set_irq(self.hw.irq);
         }
         self.hw.at_vblank = false;
@@ -1146,8 +1399,9 @@ impl Pacman {
         // This frame's 3168 samples; any made past its end wait for the next one.
         let rest = self.hw.pending.split_off(RAW_SAMPLES_PER_FRAME);
         self.raw = std::mem::replace(&mut self.hw.pending, rest);
+        let chips = self.hw.fam.as_ref().is_some_and(|f| f.chips.any());
         for chunk in self.raw.chunks_exact(4) {
-            let sum: i32 = chunk.iter().map(|&s| i32::from(namco_wsg::to_i16(s))).sum();
+            let sum: i32 = if chips { chunk.iter().sum() } else { chunk.iter().map(|&s| i32::from(namco_wsg::to_i16(s))).sum() };
             self.audio.push((sum / 4) as i16);
         }
         // The picture is taken at VBLANK: without the writes the last instruction made after it.
@@ -1156,6 +1410,7 @@ impl Pacman {
                 *c = b;
             }
         }
+        // Before that VBLANK the beam has drawn the rest of the picture.
         self.render();
         for &(addr, _, after) in &late {
             if let (Some(c), Some(a)) = (self.hw.cell(addr), after) {
@@ -1175,21 +1430,48 @@ impl Pacman {
         vblank: u64,
         log: &[(u16, Option<u8>, Option<u8>)],
     ) -> Vec<(u16, Option<u8>, Option<u8>)> {
+        log.iter().enumerate().filter(|&(i, _)| self.write_time(start, t, i, log.len()) >= vblank).map(|(_, &w)| w).collect()
+    }
+
+    /// When the `i`-th of an instruction's `n` writes came.
+    fn write_time(&self, start: u64, t: u32, i: usize, n: usize) -> u64 {
         let block =
             self.hw.opcode[0] == 0xED && matches!(self.hw.opcode[1], 0xA0 | 0xA8 | 0xB0 | 0xB8);
-        let n = log.len() as u64;
-        log.iter()
-            .enumerate()
-            .filter(|&(i, _)| {
-                let at = if block {
-                    start + 11
-                } else {
-                    (start + u64::from(t)).saturating_sub(3 * (n - i as u64))
-                };
-                at >= vblank
-            })
-            .map(|(_, &w)| w)
-            .collect()
+        if block {
+            start + 11
+        } else {
+            (start + u64::from(t)).saturating_sub(3 * (n - i) as u64)
+        }
+    }
+
+    /// Ms Pac Man Twin changes its title's tiles while the beam draws them: the picture up to each
+    /// video RAM write is drawn with the memory as it stood then.
+    fn draw_writes(&mut self, start: u64, t: u32) {
+        let Some(fam) = self.hw.fam.as_mut() else { return };
+        let writes = std::mem::take(&mut fam.drawn_writes);
+        for &(at, before, _) in writes.iter().rev() {
+            self.hw.vram[at] = before;
+        }
+        for (i, &(at, _, after)) in writes.iter().enumerate() {
+            // The frame starts with line 224, the first after the picture.
+            let dots = 2 * (self.write_time(start, t, i, writes.len()) - self.hw.frame_start) as usize;
+            let line = 224 + dots / 384;
+            if (264..264 + NATIVE_H).contains(&line) {
+                self.draw_to((line - 264, dots % 384));
+            }
+            self.hw.vram[at] = after;
+        }
+    }
+
+    /// Big Bucks' own interrupt, between the VBLANKs.
+    fn timer_interrupt(&mut self) {
+        let Some(fam) = self.hw.fam.as_mut() else { return };
+        while self.hw.now >= fam.timer {
+            fam.timer += pacman_family::TIMER_CYCLES;
+            if self.hw.latch & 1 != 0 {
+                self.hw.irq = true;
+            }
+        }
     }
 
     /// VBLANK begins: the watchdog counts it, then the interrupt is raised if enabled.
@@ -1206,8 +1488,16 @@ impl Pacman {
             }
             self.reset();
         }
-        if self.hw.latch & 1 != 0 {
+        let nmi = matches!(self.hw.variant, Variant::Other(Family::DreamShopper | Family::VanVan));
+        if self.hw.latch & 1 != 0 && !nmi {
             self.hw.irq = true;
+        }
+        if let Some(fam) = self.hw.fam.as_mut() {
+            if nmi && self.hw.latch & 1 != 0 && !fam.nmi {
+                fam.nmi = true;
+                self.cpu.nmi();
+            }
+            fam.vblank();
         }
         self.cpu.set_irq(self.hw.irq);
     }
@@ -1225,6 +1515,19 @@ impl Pacman {
             match *w {
                 Timed::Sound(reg, val) => self.hw.wsg.write(reg, val),
                 Timed::Enable(on) => self.hw.wsg.enabled = on,
+                Timed::Chip(port, val) => {
+                    let Some(fam) = self.hw.fam.as_mut() else { continue };
+                    if let Some(ay) = fam.chips.ay.as_mut() {
+                        // Data at the even port, the register's number at the odd one.
+                        if port == 0 {
+                            ay.write_data(val, &mut ay8910::NoPorts);
+                        } else {
+                            ay.write_address(val);
+                        }
+                    } else if let Some(sn) = fam.chips.sn.get_mut(usize::from(port)) {
+                        sn.write(val);
+                    }
+                }
             }
         }
         self.hw.timed = timed;
@@ -1234,81 +1537,20 @@ impl Pacman {
     /// Makes the sound up to (not including) 192 kHz sample `upto`.
     fn sound_until(&mut self, upto: u64) {
         while self.hw.sound_pos < upto {
-            let s = self.hw.wsg.sample(&self.rom.wave);
+            let s = match self.hw.fam.as_mut().filter(|f| f.chips.any()) {
+                Some(fam) => fam.chips.sample(),
+                None => self.hw.wsg.sample(&self.rom.wave),
+            };
             self.hw.pending.push(s);
             self.hw.sound_pos += 1;
         }
     }
 
-    /// Draws the frame: the tile layer, then the sprites, in the raster's orientation, then turns
-    /// it upright for the player.
+    /// Draws the frame: whatever of it the beam hasn't yet, then turns it upright for the player.
     fn render(&mut self) {
-        let rom = &self.rom;
+        self.draw_to((NATIVE_H, 0));
         let hw = &self.hw;
-        let flip = hw.latch & 8 != 0;
-        // The tile layer: 36 columns across the raster (rows on the upright screen) by 28. The
-        // middle 32 columns are stored column by column; the two at each end (the score and
-        // status rows at the top and bottom of the upright screen) are stored row-wise at the
-        // end and start of video RAM.
-        for row in 0..28usize {
-            for col in 0..36usize {
-                let r = row + 2;
-                let c = col.wrapping_sub(2);
-                let offset = if c & 0x20 != 0 {
-                    r + ((c & 0x1F) << 5)
-                } else {
-                    c + (r << 5)
-                };
-                let code = usize::from(hw.vram[offset]);
-                let colour = usize::from(hw.cram[offset] & 0x1F) * 4;
-                let pix = &rom.tiles[code * 64..code * 64 + 64];
-                for y in 0..8 {
-                    for x in 0..8 {
-                        let (nx, ny) = (col * 8 + x, row * 8 + y);
-                        let (nx, ny) = if flip {
-                            (NATIVE_W - 1 - nx, NATIVE_H - 1 - ny)
-                        } else {
-                            (nx, ny)
-                        };
-                        self.native[ny * NATIVE_W + nx] =
-                            rom.lookup[colour + usize::from(pix[y * 8 + x])];
-                    }
-                }
-            }
-        }
-        // The sprites: eight, the last drawn first so sprite 0 is on top, kept off the two status
-        // columns at each end. A pen whose lookup colour is 0 is see-through. Sprites 0-2 sit one
-        // pixel further along than the rest, a quirk of the sprite hardware's line buffer. Each is
-        // drawn again 256 pixels back, so one leaving one edge comes in at the other.
-        for i in (0..8usize).rev() {
-            let attr = hw.ram[0x3F0 + 2 * i];
-            let code = usize::from(attr >> 2);
-            let (fx, fy) = (attr & 1 != 0, attr & 2 != 0);
-            let colour = usize::from(hw.ram[0x3F1 + 2 * i] & 0x1F) * 4;
-            let sx = 272 - i32::from(hw.sprite_xy[2 * i + 1]);
-            let sy = i32::from(hw.sprite_xy[2 * i]) - 31 + i32::from(i <= 2);
-            let pix = &rom.sprites[code * 256..code * 256 + 256];
-            for x0 in [sx, sx - 256] {
-                for dy in 0..16i32 {
-                    let y = sy + dy;
-                    if !(0..NATIVE_H as i32).contains(&y) {
-                        continue;
-                    }
-                    let syy = if fy { 15 - dy } else { dy } as usize;
-                    for dx in 0..16i32 {
-                        let x = x0 + dx;
-                        if !(16..272).contains(&x) {
-                            continue;
-                        }
-                        let sxx = if fx { 15 - dx } else { dx } as usize;
-                        let pen = rom.lookup[colour + usize::from(pix[syy * 16 + sxx])];
-                        if pen != 0 {
-                            self.native[y as usize * NATIVE_W + x as usize] = pen;
-                        }
-                    }
-                }
-            }
-        }
+        let rom = &self.rom;
         match hw.mods.turn {
             // Turned a quarter clockwise: the raster's left edge is the screen's top, its bottom
             // edge the screen's left.
@@ -1337,9 +1579,188 @@ impl Pacman {
         }
     }
 
+    /// Draws the raster from where the beam last stood to this line and dot, as the board's
+    /// memories stand now.
+    fn draw_to(&mut self, to: (usize, usize)) {
+        let look = match (self.hw.variant, self.hw.fam.as_ref()) {
+            (Variant::Other(family), Some(fam)) => pacman_family::picture(family, fam, self.hw.latch),
+            _ => Picture::PLAIN,
+        };
+        let from = match self.hw.fam.as_mut() {
+            Some(fam) if to > fam.beam => std::mem::replace(&mut fam.beam, to),
+            Some(_) => return,
+            None => (0, 0),
+        };
+        if from.0 == to.0 {
+            self.draw(&look, (from.1, to.1.min(NATIVE_W)), (from.0, from.0 + 1));
+            return;
+        }
+        let mut top = from.0;
+        if from.1 > 0 {
+            self.draw(&look, (from.1, NATIVE_W), (top, top + 1));
+            top += 1;
+        }
+        self.draw(&look, (0, NATIVE_W), (top, to.0));
+        if to.1 > 0 {
+            self.draw(&look, (0, to.1.min(NATIVE_W)), (to.0, to.0 + 1));
+        }
+    }
+
+    /// Draws part of the raster, these dots of these lines: the tile layer, then the sprites (or
+    /// the other way round), in the raster's orientation.
+    fn draw(&mut self, look: &Picture, xs: (usize, usize), ys: (usize, usize)) {
+        if xs.0 >= xs.1 || ys.0 >= ys.1 {
+            return;
+        }
+        if look.tiles_on_top {
+            let back = self.rom.lookup[0];
+            for y in ys.0..ys.1 {
+                self.native[y * NATIVE_W + xs.0..y * NATIVE_W + xs.1].fill(back);
+            }
+            self.draw_sprites(look, xs, ys);
+            self.draw_tiles(look, xs, ys);
+        } else {
+            self.draw_tiles(look, xs, ys);
+            self.draw_sprites(look, xs, ys);
+        }
+        if let Some(hand) = look.clock {
+            self.draw_clock(hand, ys);
+        }
+    }
+
+    fn draw_tiles(&mut self, look: &Picture, xs: (usize, usize), ys: (usize, usize)) {
+        let rom = &self.rom;
+        let hw = &self.hw;
+        let flip = hw.latch & 8 != 0;
+        // The tile layer: 36 columns across the raster (rows on the upright screen) by 28. The
+        // middle 32 columns are stored column by column; the two at each end (the score and
+        // status rows at the top and bottom of the upright screen) are stored row-wise at the
+        // end and start of video RAM. (Jr. Pac-Man's is `pacman_family::wide_tile`.)
+        let tiles = rom.tiles.len() / 64;
+        for y in ys.0..ys.1 {
+            let line = if flip { NATIVE_H - 1 - y } else { y };
+            let out = &mut self.native[y * NATIVE_W..(y + 1) * NATIVE_W];
+            for col in 0..36usize {
+                let first = if flip { NATIVE_W - 8 - col * 8 } else { col * 8 };
+                if first >= xs.1 || first + 8 <= xs.0 {
+                    continue;
+                }
+                let (code, attr, line) = match look.wide {
+                    Some(scroll) => {
+                        let scroll = if (2..34).contains(&col) { usize::from(scroll) } else { 0 };
+                        let line = (line + scroll) % (54 * 8);
+                        let (tile, colour) = pacman_family::wide_tile(col, line / 8);
+                        (hw.vram[tile], hw.vram[colour], line)
+                    }
+                    None => {
+                        let r = line / 8 + 2;
+                        let c = col.wrapping_sub(2);
+                        let offset = if c & 0x20 != 0 { r + ((c & 0x1F) << 5) } else { c + (r << 5) };
+                        (hw.vram[offset], hw.cram[offset], line)
+                    }
+                };
+                let code = (usize::from(code) | look.tile_bank) % tiles;
+                let colour = (usize::from(attr & 0x1F) | look.colour_bank) * 4;
+                let pix = &rom.tiles[code * 64 + line % 8 * 8..][..8];
+                for (x, &p) in pix.iter().enumerate() {
+                    let at = if flip { first + 7 - x } else { first + x };
+                    if (xs.0..xs.1).contains(&at) && !(look.tiles_on_top && p == 0) {
+                        out[at] = rom.lookup[colour + usize::from(p)] | look.palette_bank;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The sprites: eight, the last drawn first so sprite 0 is on top, kept off the two status
+    /// columns at each end. A pen whose lookup colour is 0 is see-through. Sprites 0-2 sit one
+    /// pixel further along than the rest, a quirk of the sprite hardware's line buffer. Each is
+    /// drawn again 256 pixels back, so one leaving one edge comes in at the other.
+    fn draw_sprites(&mut self, look: &Picture, xs: (usize, usize), ys: (usize, usize)) {
+        if !look.sprites {
+            return;
+        }
+        let rom = &self.rom;
+        let hw = &self.hw;
+        let left = look.sprite_clip.0.max(xs.0 as i32);
+        let right = look.sprite_clip.1.min(xs.1 as i32);
+        // Their codes and colours are the last of the work RAM, but on Ali Baba.
+        let table = if hw.variant == Variant::Other(Family::AliBaba) { 0x6F0 } else { hw.ram.len() - 0x10 };
+        let codes = rom.sprites.len() / 256;
+        for i in (0..8usize).rev() {
+            let attr = hw.ram[table + 2 * i];
+            let code = (usize::from(attr >> 2) | look.sprite_bank) % codes;
+            let (fx, fy) = (attr & 1 != 0, attr & 2 != 0);
+            let colour = (usize::from(hw.ram[table + 1 + 2 * i] & 0x1F) | look.colour_bank) * 4;
+            let sx = 272 - i32::from(hw.sprite_xy[2 * i + 1]);
+            let sy = i32::from(hw.sprite_xy[2 * i]) - 31 + i32::from(i <= 2 && look.sprite_quirk);
+            let pix = &rom.sprites[code * 256..code * 256 + 256];
+            for x0 in [sx, sx - 256] {
+                for dy in 0..16i32 {
+                    let y = sy + dy;
+                    if !(ys.0 as i32..ys.1 as i32).contains(&y) {
+                        continue;
+                    }
+                    let syy = if fy { 15 - dy } else { dy } as usize;
+                    for dx in 0..16i32 {
+                        let x = x0 + dx;
+                        if !(left..right).contains(&x) {
+                            continue;
+                        }
+                        let sxx = if fx { 15 - dx } else { dx } as usize;
+                        let pen = rom.lookup[colour + usize::from(pix[syy * 16 + sxx])];
+                        if pen != 0 {
+                            self.native[y as usize * NATIVE_W + x as usize] = pen | look.palette_bank;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ali Baba's clock, in the middle of the maze: a dial in two halves, the hand's half drawn from
+    /// its own picture for each of its places.
+    fn draw_clock(&mut self, hand: u8, ys: (usize, usize)) {
+        let flip = self.hw.latch & 8 != 0;
+        let half = usize::from(hand & 0x10);
+        let mut show = |code: usize, y: usize, turned: bool| {
+            let (x, y) = if flip { (264 - 120, 208 - y) } else { (120, y) };
+            for dy in 0..16 {
+                for dx in 0..24 {
+                    let from = if turned { (15 - dy) * 24 + 23 - dx } else { dy * 24 + dx };
+                    if self.rom.clock[code * 384 + from] != 0 && (ys.0..ys.1).contains(&(y + dy)) {
+                        // Colour 1's fourth pen.
+                        self.native[(y + dy) * NATIVE_W + x + dx] = self.rom.lookup[7];
+                    }
+                }
+            }
+        };
+        if hand <= 16 {
+            show(0x1F, 112, false);
+        }
+        show(usize::from(hand ^ 0x1F), 96 + half, flip);
+    }
+
     /// The board's memories where the app looks for them (see `shared`).
     pub fn memory(&mut self) -> Vec<(usize, &mut [u8])> {
         let hw = &mut self.hw;
+        if let Variant::Other(family) = hw.variant {
+            if family == Family::JrPacman {
+                return vec![
+                    (0x0000, hw.sprite_xy.as_mut_slice()),
+                    (0x0010, hw.vram.as_mut_slice()),
+                    (0x0810, hw.ram.as_mut_slice()),
+                ];
+            }
+            let mut pieces = vec![(0x0000, hw.ram.as_mut_slice()), (0x1000, hw.sprite_xy.as_mut_slice())];
+            if family == Family::JrPacmanPengo {
+                pieces.push((0x1010, hw.vram.as_mut_slice()));
+            } else {
+                pieces.push((0x1010, hw.cram.as_mut_slice()));
+                pieces.push((0x1410, hw.vram.as_mut_slice()));
+            }
+            return pieces;
+        }
         vec![
             (0x0400, hw.ram.as_mut_slice()),
             (0x1000, hw.sprite_xy.as_mut_slice()),
@@ -1350,15 +1771,23 @@ impl Pacman {
 
     /// A save state: the Z80 and the board, bincode.
     pub fn save_state(&self) -> Vec<u8> {
-        bincode::serialize(&(&self.cpu, &self.hw)).expect("a board state always serialises")
+        let mut state = bincode::serialize(&(&self.cpu, &self.hw)).expect("a board state always serialises");
+        if let Some(fam) = &self.hw.fam {
+            state.extend(bincode::serialize(fam).expect("a board state always serialises"));
+        }
+        state
     }
 
     /// Restores `save_state`'s bytes. On an error the board is unchanged.
     pub fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
-        let (cpu, hw): (Z80, Hw) =
-            bincode::deserialize(data).map_err(|e| format!("not a Pac-Man board state: {e}"))?;
+        let bad = |e| format!("not a Pac-Man board state: {e}");
+        let mut data = data;
+        let (cpu, mut hw): (Z80, Hw) = bincode::deserialize_from(&mut data).map_err(bad)?;
         if hw.variant != self.hw.variant {
             return Err("that state is from a different board".into());
+        }
+        if self.hw.fam.is_some() {
+            hw.fam = Some(bincode::deserialize_from(&mut data).map_err(bad)?);
         }
         self.cpu = cpu;
         self.hw = hw;
@@ -1379,6 +1808,7 @@ mod tests {
             palette: vec![0; 32],
             lookup: vec![0; 256],
             wave: vec![0; 256],
+            extra: Vec::new(),
             mods: Mods::NONE,
         }
     }

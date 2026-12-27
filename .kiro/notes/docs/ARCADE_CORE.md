@@ -24,7 +24,7 @@ to one line: "Arcade games aren't playable right now. We're building our own arc
 
 ## What it plays
 
-All 308 sets, generated from `cores/continuum-arcade/src/set_list.rs` (its `name` and `title`
+All 349 sets, generated from `cores/continuum-arcade/src/set_list.rs` (its `name` and `title`
 fields), grouped by board, the parents and best-known games first and each clone after its
 parent. A split clone's zip needs its parent's zip next to it ("How a game is recognised").
 
@@ -70,6 +70,36 @@ Added in the second round (`tasks/arcade-2.json`, item A1): the sets of MAME's `
 boards that are the Pac-Man board with something changed, each switched on once our own test
 programs matched MAME 0.289 on every frame ("How the second round's Pac-Man boards are proved").
 `piranha` Piranha; `piranhao` Piranha (older); `mspacmab3` Ms. Pac-Man (bootleg, set 3); `mspacmab5` Ms. Pac-Man (bootleg, set 5); `abscam` Abscam; `titanpac` Titan (hack of Pac-Man); `mspacmbe` Ms. Pac-Man (bootleg, encrypted); `mspacmbn` Ms. Pac-Man (Novatronic bootleg); `mspacii` Ms. Pac-Man II (Orca bootleg, set 1); `mspacii2` Ms. Pac-Man II (Orca bootleg, set 2); `mschamp` Ms. Pacman Champion Edition / Zola-Puc Gal; `mschamps` Ms. Pacman Champion Edition / Super Zola-Puc Gal; `mspackpls` Miss Packman Plus; `mspacmanbgf` Mr Pac-Turbo ('Made in Greece' Fermin bootleg); `mspacmanbco` Come-Cocos (Ms. Pac-Man) (Cocamatic bootleg); `crush` Crush Roller (set 1); `crush2` Crush Roller (set 2); `crush3` Crush Roller (set 3); `crush4` Crush Roller (set 4); `crush5` Crush Roller (set 5); `maketrax` Make Trax (US set 1); `maketrxb` Make Trax (US set 2); `korosuke` Korosuke Roller (Japan); `crushrlf` Crush Roller (Famare SA PCB); `crushbl` Crush Roller (bootleg, set 1); `crushbl2` Crush Roller (bootleg, set 2); `crushbl3` Crush Roller (bootleg, set 3); `mbrush` Magic Brush (bootleg of Crush Roller); `paintrlr` Paint Roller (bootleg of Crush Roller); `eyes` Eyes (US, set 1); `eyes2` Eyes (US, set 2); `eyesb` Eyes (bootleg, set 1); `eyeszac` Eyes (Italy); `eyeszacb` Eyes (bootleg, set 2, decrypted); `mrtnt` Mr. TNT; `gorkans` Gorkans; `lizwiz` Lizard Wizard; `woodpeck` Woodpecker (set 1); `woodpeca` Woodpecker (set 2); `nmouse` Naughty Mouse (set 1); `nmouseb` Naughty Mouse (set 2); `ponpoko` Ponpoko; `ponpokov` Ponpoko (Venture Line); `candory` Candory (Ponpoko bootleg with Mario); `pengojpm` Pengo (bootleg on Pac-Man hardware, set 1); `pengopac` Pengo (bootleg on Pac-Man hardware, set 2); `pengomc1` Pengo (Marti Colls bootleg on Pac-Man hardware, set 1); `pengomc2` Pengo (Marti Colls bootleg on Pac-Man hardware, set 2); `pinguinos` Pinguinos (Spanish bootleg on Pac-Man hardware).
+
+### The Pac-Man board's relatives (41 sets, 27 December 2026)
+
+Machines built on the Pac-Man board or close to it, each switched on once our own test program matched
+MAME 0.289 on every frame ("How the Pac-Man board's relatives are proved").
+
+- Jr. Pac-Man (3): `jrpacman` Jr. Pac-Man (11/9/83); `jrpacmanf` Jr. Pac-Man (speedup hack);
+  `jrpacmbl` Jr. Pac-Man (Pengo hardware, bootleg).
+- Pengo (9): `pengo` Pengo (World, not encrypted, rev A); `pengoa` Pengo (World, 315-5010 type, set
+  1); `pengob` Pengo (World, 315-5010 type, set 2); `pengoc` Pengo (World, 315-5010 type, set 3);
+  `pengoj` Pengo (Japan, not encrypted); `pengoja` Pengo (Japan, 315-5010 type, rev C); `pengojb`
+  Pengo (Japan, 315-5007 type, rev A); `pengojbl` Pengo (Japan, bootleg); `penta` Penta (bootleg).
+- Ali Baba (2): `alibaba` Ali Baba and 40 Thieves; `alibabab` Mustafa and 40 Thieves (bootleg).
+- The Epos games on converted Pac-Man boards (10): `theglobp` The Glob (Pac-Man hardware, set 1);
+  `theglobpa` The Glob (Pac-Man hardware, set 2); `theglobme` The Glob (Pac-Man hardware, Magic
+  Electronics); `sprglobp` Super Glob (Pac-Man hardware); `sprglbpg` Super Glob (Pac-Man hardware,
+  German bootleg); `beastfp` Beastie Feastie (Pac-Man conversion, set 1); `beastfpa` Beastie Feastie
+  (Pac-Man conversion, set 2); `eeekkp` Eeekk! (Pac-Man conversion); `acitya` Atlantic City Action;
+  `bwcasino` Boardwalk Casino.
+- Twin and club boards (4): `mspactwin` Ms Pac Man Twin (Argentina, set 1); `mspactwina` Ms Pac Man
+  Twin (Argentina, set 2); `clubpacm` Pacman Club / Club Lambada (Argentina); `clubpacma` Pacman
+  Club (Argentina).
+- Bally Midway's converted boards (3): `jumpshot` Jump Shot; `jumpshotp` Jump Shot Engineering
+  Sample; `shootbul` Shoot the Bull.
+- Boards with their own sound chips (5): `dremshpr` Dream Shopper; `vanvan` Van-Van Car; `vanvank`
+  Van-Van Car (Karateco, set 1); `vanvanb` Van-Van Car (Karateco, set 2); `crushs` Crush Roller
+  (bootleg, set 4).
+- Trivia games (2): `rocktrv2` MTV Rock-N-Roll Trivia (Part 2); `bigbucks` Big Bucks.
+- The rest (3): `numcrash` Number Crash; `superabc` Super ABC (Pac-Man multigame kit, Sep. 03 1999);
+  `superabco` Super ABC (Pac-Man multigame kit, Mar. 08 1999).
 
 ### Galaxian and Moon Cresta (77 sets)
 
@@ -268,6 +298,44 @@ voice already playing when the sound is switched on can start a sample or two ea
 can't be heard; the `pengo` program switches the sound on before setting its voice so the
 comparison doesn't depend on it.
 
+## How the Pac-Man board's relatives are proved
+
+`src/pacman_family.rs` says what each machine does its own way, and `src/pacman.rs` runs them all: the
+address decoding (`at`), the picture's banks, scroll and order (`picture`), and the program's decoding.
+
+- **Jr. Pac-Man:** a scrolling picture 54 tiles tall, tiles over sprites, a program whose lines are crossed
+  by turns; the bootleg runs on a Pengo board.
+- **Pengo:** its own map, two graphics banks, Sega's encrypting processors (315-5010 and 315-5007).
+- **Ali Baba:** the clock (a counter and a picture ROM), the mystery item's random number, its latch in
+  another order.
+- **Epos** (The Glob, Atlantic City, Eeekk): four decodings of one program, stepped by a counter on the ports.
+- **Ms Pac Man Twin:** opcodes and data decoded differently, writes that show mid-frame.
+- **Dream Shopper and Van-Van Car:** an NMI, an AY-3-8910 or two SN76496s (`src/sn76496.rs`); Van-Van Car's
+  screen is 224 x 256. `crushs` has an AY-3-8912.
+- **The trivia games:** their question ROMs; Big Bucks has an interrupt 1,200 times a second.
+- **Super ABC:** eight games' worth of banks; what its battery keeps is saved.
+
+One program (`test-programs/pacman/family.inc`, assembled for each map) sweeps every address with reads and
+writes, moves the sprites, turns every bank on and off and plays the sound. `tests/common/family.rs` lays it
+out in each set's chips and encrypts it by turning our decoding round: MAME decodes it with its own, so a
+mistake in ours can't pass. All 20 cases match MAME on every frame's picture, and sample for sample where
+the sound is Namco's chip. The three with other sound chips match by level (10%) and spectrum (0.98 alike),
+because MAME filters those chips' sound down to 192 kHz. Halfway, each is saved and carried on by a new
+machine. `tests/pacman_family_mame.rs` made the references; `tests/pacman_family_board.rs` checks them
+everywhere.
+
+The program begins with 64 empty frames: early in a run MAME rounds the moment of VBLANK to one Z80 cycle or
+the next, so an interrupt on the edge of a HALT's NOP sometimes comes a NOP late there. It's MAME's
+arithmetic, not the board's.
+
+**Not proved:** no real copy of any of them has run. Shoot the Bull's trackball is rolled with the direction
+pad at a speed we chose, Pengo's coin is one short press however long the button is held, and nothing
+shows that Big Bucks starts by itself after a coin, as its missing start button suggests.
+
+**Left out:** what MAME itself flags as wrong or unfinished (`birdiy`, `eggor`, `cannonbp`, `painter`,
+`sprglobp2`), the conversions to another processor, the S2650 (`drivfrcp`, `8bpm`, `porky`), and on the
+Galaxian side Moon Shuttle, Ozon I and the other one-off bootleg boards.
+
 ## How a .7z set is read
 
 `src/sevenz.rs` is our own 7z reader, written from Igor Pavlov's 7z format notes and LZMA
@@ -347,10 +415,8 @@ states round-trip mid-run. See "The 8035" and "The Donkey Kong boards in the app
 
 ## What's next, in order
 
-1. **More games on the boards we have.** Small jobs on chips that are already proven: the sets
-   left out for now (the Pac-Man driver's encrypted games like Eyes and Mr. TNT, Crush Roller and
-   Ponpoko; the Galaxian driver's Jump Bug, King & Balloon and Pisces; Donkey Kong's Radar Scope
-   and Braze's kits; each board's section lists them), and 7z files as well as zips.
+1. **More games on the boards we have.** Done for the Pac-Man driver, 27 December 2026 (what's still out and
+   why is under "How the Pac-Man board's relatives are proved"), and 7z files.
 2. **Namco's Galaga, Dig Dug and Xevious.** Done, 27 December 2026 ("What it plays").
 3. **More Z80 boards with the AY-3-8910 we already have:** Capcom's 1942, Konami's Time Pilot and
    Pooyan (nearly the same sound board as Scramble's), and Tehkan's Bomb Jack. Mostly new picture
@@ -886,11 +952,14 @@ and the driver's other machines (Crush Roller, Ms. Pac-Man Champion Edition, Pon
   frame, which is how the engine's own memory cheats reach the game.
 - The bytes are numbered as FinalBurn Neo's libretro core numbers them, because RetroAchievements'
   arcade sets are written against that core. The layouts were measured by running our own Z80
-  program on it and looking for the bytes; its source was not read. Unlisted places read 0.
+  program on it and looking for the bytes; its source was not read. The Pac-Man board's relatives' are the
+  exception: they come from the order its source lists the memories in. Unlisted places read 0.
 
 | Board | Size | Offset = board address |
 |---|---|---|
 | Pac-Man's | 1815h | 0400 = 4C00-4FFF, 1000 = 5060-506F, 1010 = 4400-47FF, 1410 = 4000-43FF |
+| Its relatives, Pengo | 1815h | the same, with 0000 = 4800-4FFF (Ali Baba 9000-93FF, then 4C00-4FFF; Pengo 8800-8FFF, and its picture at 8000) |
+| Jr. Pac-Man's | 1010h | 0000 = 5060-506F, 0010 = 4000-47FF, 0810 = 4800-4FFF |
 | Galaxian's | 1840h | 0000 = work RAM, 1000 = video RAM, 1400 = object RAM, 1800 = its even bytes again (Frogger's with the halves swapped) |
 | Konami's, King & Balloon | 1C40h | as Galaxian's, then the sound Z80's 1 KB at 1840 |
 | Galaga's, Dig Dug's | 1400h | 0000 = 8000-8BFF, 0C00 = 9000-93FF, 1000 = 9800-9BFF |

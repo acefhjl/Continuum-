@@ -1,7 +1,10 @@
 # What is finished, and what is not
 
-**27 December 2026: cArcade plays Galaga, Dig Dug and Xevious. On master, in no install yet.**
-- 23 more sets, with their clones and bootlegs; 308 in all. Picture and sound match MAME on our own test
+**27 December 2026: cArcade plays Galaga, Dig Dug, Xevious, Pengo and Jr. Pac-Man. On master, in no install yet.**
+- 41 more on boards like Pac-Man's: Pengo, Jr. Pac-Man, Ali Baba, The Glob, Jump Shot, Van-Van Car and
+  others; 349 in all. **No real copy of any of them has been run.** `docs/ARCADE_CORE.md`, "The Pac-Man
+  board's relatives".
+- 23 Namco sets, with their clones and bootlegs. Picture and sound match MAME on our own test
   programs. **No real copy of any of them has been run**, and on a copy without Namco's helper chips'
   files (most copies) the explosions' shape is our own. `docs/ARCADE_CORE.md`, "Namco's Galaga".
 - Typed cheat codes work in every arcade game, like `4E14:05`. **No code has been tried on a real game.**
