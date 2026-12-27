@@ -128,6 +128,16 @@ impl Ports {
         self.shock = shaking;
     }
 
+    /// Light reaches the infrared receiver, or stops: it raises its interrupt as it arrives. With
+    /// the infrared switched off the receiver sees nothing.
+    pub fn see_light(&mut self, io: &mut [u8], irq: &mut Irq, light: bool) {
+        let seen = light && io[0x60] & io[0x61] & IR_OFF == 0;
+        if seen && !self.infrared.rx {
+            irq.raise(io, 0x0F);
+        }
+        self.infrared.rx = seen;
+    }
+
     pub fn read(&mut self, io: &[u8], reg: usize) -> u8 {
         match reg {
             0x61 => {
@@ -168,8 +178,7 @@ impl Ports {
         let lines = (PULL_UP & !io[0x60]) | (io[0x61] & io[0x60]);
         self.rumbling = lines & RUMBLE != 0;
         self.rumbled |= self.rumbling;
-        let ir_on = io[0x60] & IR_OFF != 0 && lines & IR_OFF == 0;
-        self.infrared.transmit(ir_on, lines & IR_TX != 0);
+        self.infrared.transmit(lines & IR_OFF == 0, lines & IR_TX != 0);
         self.eeprom_lines(lines);
     }
 
@@ -279,6 +288,37 @@ mod tests {
         lines(&mut p, &mut io, true, true); // stop
         assert_eq!(p.eeprom[0x1234], 0x5A);
         assert!(p.eeprom_written);
+    }
+
+    #[test]
+    fn light_raises_the_infrared_interrupt_as_it_arrives_unless_the_port_is_off() {
+        let mut io = [0u8; 256];
+        let mut irq = Irq::default();
+        let mut p = Ports::default();
+        p.infrared.connected = true;
+        io[0x22] = 0x03;
+        io[0x26] = 0x80;
+        // Off, as the start-up program leaves it: nothing seen, nothing sent.
+        p.write(&mut io, 0x61, IR_OFF | IR_TX);
+        p.write(&mut io, 0x60, IR_OFF | IR_TX | RUMBLE);
+        p.see_light(&mut io, &mut irq, true);
+        assert_eq!((p.read(&io, 0x61) & IR_RX, irq.accepted, p.infrared.tx), (0, None, false));
+        // Switched on under a light that is already there: it arrives now.
+        p.write(&mut io, 0x61, 0);
+        p.see_light(&mut io, &mut irq, true);
+        assert_eq!((p.read(&io, 0x61) & IR_RX, irq.accepted), (IR_RX, Some(0x0F * 2)));
+        // It stays: no more interrupts. It goes: dark again.
+        irq.accepted = None;
+        io[0x2A] = 0;
+        p.see_light(&mut io, &mut irq, true);
+        assert_eq!((irq.accepted, io[0x2A]), (None, 0));
+        p.see_light(&mut io, &mut irq, false);
+        assert_eq!(p.read(&io, 0x61) & IR_RX, 0);
+        // This console's own lamp.
+        p.write(&mut io, 0x61, IR_TX);
+        assert!(p.infrared.tx);
+        p.write(&mut io, 0x61, 0);
+        assert!(!p.infrared.tx);
     }
 
     #[test]

@@ -6,6 +6,7 @@
 
 pub mod audio;
 pub mod bios;
+pub mod cheats;
 pub mod irq;
 pub mod lcd;
 pub mod libretro;

@@ -26,6 +26,9 @@
 // words, hides the input delay, and keeps this phone's own saves on, because each phone plays its
 // own game and nothing of the other phone's ever replaces it. Same connection, same Host, Join and
 // Nearby; the two games may differ (Red trades with Blue).
+//
+// INFRARED. A Pokémon Mini game on cMini gets the same thing, called infrared
+// (`NetplayStatus.infrared`). Only the words differ here, and both phones need the same game.
 
 import Darwin
 import Foundation
@@ -463,6 +466,9 @@ final class NetplayController: ObservableObject {
     /// Online play for the running game is a link cable (each phone plays its own game) rather
     /// than one shared game. From the engine, which reads it off the running core.
     @Published private(set) var linkCable = false
+    /// That link is a Pokémon Mini's infrared (cMini) rather than a cable.
+    @Published private(set) var infrared = false
+    private var linkName: String { infrared ? "Infrared" : "Link cable" }
     @Published var inputDelay: Int {
         didSet { UserDefaults.standard.set(inputDelay, forKey: Self.delayKey) }
     }
@@ -505,13 +511,16 @@ final class NetplayController: ObservableObject {
 
     /// A game has just started: which kind of online play it gets. Called from `launch`.
     func gameStarted() {
-        linkCable = engine.netplayStatus().linkCable
+        let status = engine.netplayStatus()
+        linkCable = status.linkCable
+        infrared = status.infrared
     }
 
     func refresh() {
         let status = engine.netplayStatus()
         let snap = link.snapshot()
         linkCable = status.linkCable
+        infrared = status.infrared
         // The engine calls this "disconnected", which reads as the end of online play. It is not:
         // this phone is listening again (see `NetplayLink.lost`) and lets player 2 back in as soon
         // as they reconnect, so it is shown as a wait, with the reason it ended in the detail.
@@ -522,7 +531,7 @@ final class NetplayController: ObservableObject {
         var text: String
         if awaitingRejoin {
             text = status.linkCable
-                ? "Link cable: the other phone left. Waiting for it to come back (your game carries on)"
+                ? "\(linkName): the other phone left. Waiting for it to come back (your game carries on)"
                 : "online: the other phone left; waiting for it to rejoin (your game carries on)"
         } else {
             text = status.line
@@ -551,7 +560,7 @@ final class NetplayController: ObservableObject {
         } else if status.linkCable {
             let ping = status.pingMs >= 0 ? String(format: "%.0f ms", status.pingMs) : "--"
             detailLine = "Ping \(ping). \(status.linkSent) sent and \(status.linkReceived) "
-                + "received over the cable"
+                + (status.infrared ? "received over infrared" : "received over the cable")
         } else {
             let ping = status.pingMs >= 0 ? String(format: "%.0f ms", status.pingMs) : "--"
             detailLine = "frame \(status.frame), delay \(status.inputDelay), ping \(ping), "
@@ -577,10 +586,10 @@ final class NetplayController: ObservableObject {
             try openHostSession(for: entry)
             link.listen(serviceName: "Continuum \(UIDevice.current.name): \(entry.name)")
             host?.status = linkCable
-                ? "Link cable: waiting for the other phone"
+                ? "\(linkName): waiting for the other phone"
                 : "online: hosting \(entry.name), waiting for player 2"
         } catch {
-            line = linkCable ? "Link cable: couldn't start it: \(error)"
+            line = linkCable ? "\(linkName): couldn't start it: \(error)"
                 : "online: could not host: \(error)"
         }
         refresh()
@@ -612,7 +621,7 @@ final class NetplayController: ObservableObject {
             try openHostSession(for: entry)
             link.admitReturningGuest()
             host?.status = linkCable
-                ? "Link cable: the other phone is back"
+                ? "\(linkName): the other phone is back"
                 : "online: the other phone is back; sending it this game as it is now"
         } catch {
             link.close(sendingLast: Data())
@@ -625,7 +634,7 @@ final class NetplayController: ObservableObject {
     func join(address text: String) {
         guard let parsed = NetplayLink.parse(text),
               let nwPort = NWEndpoint.Port(rawValue: parsed.port) else {
-            line = (linkCable ? "Link cable: " : "online: ")
+            line = (linkCable ? "\(linkName): " : "online: ")
                 + "\"\(text)\" is not an address; type it like 192.168.1.20:\(netplayDefaultPort())"
             return
         }
@@ -657,9 +666,9 @@ final class NetplayController: ObservableObject {
             host?.emulation.releaseHeldControls()
             if host?.paused == true { host?.togglePause() }
             link.connect(to: endpoint)
-            host?.status = cable ? "Link cable: reaching \(label)" : "online: joining \(label) as player 2"
+            host?.status = cable ? "\(linkName): reaching \(label)" : "online: joining \(label) as player 2"
         } catch {
-            line = cable ? "Link cable: couldn't join: \(error)" : "online: could not join: \(error)"
+            line = cable ? "\(linkName): couldn't join: \(error)" : "online: could not join: \(error)"
         }
         refresh()
     }
@@ -669,13 +678,16 @@ final class NetplayController: ObservableObject {
     func leave(reason: String? = nil) {
         guard isActive || engine.netplayIsLive() else { return }
         let cable = linkCable
+        let light = infrared
         engine.netplayLeave(reason: reason
-            ?? (cable ? "the other player unplugged the cable" : "the other player ended online play"))
+            ?? (light ? "the other player turned infrared off"
+                : cable ? "the other player unplugged the cable" : "the other player ended online play"))
         let last = engine.netplayStop()
         link.close(sendingLast: last)
         refresh()
-        line = cable ? "Link cable: off (you unplugged it)" : "online: off (you ended online play)"
-        host?.status = cable ? "link cable unplugged" : "online play ended"
+        line = light ? "Infrared: off (you turned it off)"
+            : cable ? "Link cable: off (you unplugged it)" : "online: off (you ended online play)"
+        host?.status = light ? "infrared off" : cable ? "link cable unplugged" : "online play ended"
     }
 
     /// Called before the session stops, so the other phone hears why rather than timing out.
@@ -683,6 +695,7 @@ final class NetplayController: ObservableObject {
         leave(reason: "the other player went back to the library")
         // The next game says for itself whether it has a cable (`gameStarted`).
         linkCable = false
+        infrared = false
     }
 
     func startBrowsing() { link.startBrowsing() }
@@ -721,11 +734,14 @@ struct NetplaySheet: View {
     let gameName: String
     /// A Game Boy game on another emulator, which could have the link cable on cBoy.
     var offerCBoy = false
+    /// A Pokémon Mini game on PokeMini, which could have infrared on cMini.
+    var offerCMini = false
     let onClose: () -> Void
 
     private var leaveTitle: String {
         if netplay.linkCable {
-            return netplay.kind == .disconnected ? "Close" : "Unplug the link cable"
+            return netplay.kind == .disconnected ? "Close"
+                : netplay.infrared ? "Turn infrared off" : "Unplug the link cable"
         }
         return netplay.kind == .disconnected ? "Close online play" : "Leave online play"
     }
@@ -740,6 +756,11 @@ struct NetplaySheet: View {
     }
 
     private var aboutText: String {
+        if netplay.infrared {
+            return "Each phone plays its own game and save, like two consoles facing each other. "
+                + "Both need cMini and the same game file, and rewind, fast forward, pause, reset "
+                + "and loading a state are off while it's on."
+        }
         if netplay.linkCable {
             return "Each phone plays its own game and save, so you can trade or battle, even Red "
                 + "with Blue. Both need cBoy (Settings, Cores), and rewind, fast forward, pause, "
@@ -790,7 +811,8 @@ struct NetplaySheet: View {
                             netplay.hostGame()
                         }
                     } header: {
-                        Text(netplay.linkCable ? "Plug in on this phone" : "Host")
+                        Text(netplay.infrared ? "Start on this phone"
+                             : netplay.linkCable ? "Plug in on this phone" : "Host")
                     } footer: {
                         Text(hostFooter)
                     }
@@ -833,10 +855,17 @@ struct NetplaySheet: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
+                    if offerCMini {
+                        Text("Want infrared instead? Switch Pokémon Mini games to cMini in "
+                             + "Settings, Cores, on both phones.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             .newLookList()
-            .navigationTitle(netplay.linkCable ? "Link cable" : "Online play")
+            .navigationTitle(netplay.infrared ? "Infrared"
+                             : netplay.linkCable ? "Link cable" : "Online play")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {

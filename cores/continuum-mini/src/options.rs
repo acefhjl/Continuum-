@@ -241,9 +241,26 @@ const SPECS: &[Spec] = &[
         c"system",
         c"cmini_infrared",
         c"Infrared link",
-        c"Carries the console's infrared bits over Continuum's two-phone link.",
+        c"Two phones with the same game play together, from the game menu. Next start.",
         OFFON,
-        c"off",
+        c"on",
+    ),
+    (
+        c"system",
+        c"cmini_infrared_delay",
+        c"Infrared button delay",
+        c"How many frames your buttons wait for the other phone. More hides a slow connection.",
+        &[
+            (c"auto", c"Automatic"),
+            (c"1", c"1"),
+            (c"2", c"2"),
+            (c"3", c"3"),
+            (c"4", c"4"),
+            (c"6", c"6"),
+            (c"8", c"8"),
+            (c"12", c"12"),
+        ],
+        c"auto",
     ),
 ];
 #[derive(Clone, Debug)]
@@ -262,6 +279,8 @@ pub struct Settings {
     pub turbo: u8,
     pub real_bios: bool,
     pub infrared: bool,
+    /// Frames the buttons are sent ahead (`None`: as many as it takes).
+    pub infrared_ahead: Option<u32>,
     pub sample_rate: u32,
     pub volume: u8,
 }
@@ -281,7 +300,8 @@ impl Default for Settings {
             rumble: 10,
             turbo: 18,
             real_bios: false,
-            infrared: false,
+            infrared: true,
+            infrared_ahead: None,
             sample_rate: 44_100,
             volume: 100,
         }
@@ -393,7 +413,8 @@ pub unsafe fn read(env: Env) -> Settings {
     s.rumble = n(c"cmini_rumble", 10) as u8;
     s.turbo = n(c"cmini_turbo", 18) as u8;
     s.real_bios = on(c"cmini_bios", false);
-    s.infrared = on(c"cmini_infrared", false);
+    s.infrared = on(c"cmini_infrared", true);
+    s.infrared_ahead = get(env, c"cmini_infrared_delay").and_then(|v| v.parse().ok());
     s
 }
 pub unsafe fn changed(env: Env) -> bool {

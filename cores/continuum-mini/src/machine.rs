@@ -14,6 +14,7 @@
 
 use crate::{
     audio::Audio,
+    cheats::Cheats,
     irq::Irq,
     lcd::Lcd,
     minx::{Bus, Minx},
@@ -163,6 +164,9 @@ pub struct Machine {
     pub bios: Vec<u8>,
     #[serde(skip)]
     pub cart: Vec<u8>,
+    /// Nor are the cheat codes switched on.
+    #[serde(skip)]
+    pub cheats: Cheats,
     pub irq: Irq,
     pub timers: Timers,
     pub prc: Prc,
@@ -279,6 +283,7 @@ impl Machine {
             mem,
             bios,
             cart,
+            cheats: Cheats::default(),
             irq: Irq::default(),
             timers: Timers::default(),
             prc: Prc::default(),
@@ -416,12 +421,34 @@ impl Machine {
         self.audio.samples.clear();
         self.frame_over = false;
         while !self.frame_over {
-            let mut spent = 0;
-            while spent < SYNC {
-                spent += if self.prc.stall { STALL } else { self.step_cpu() };
-            }
-            self.catch_up(spent, true);
+            self.slice();
         }
+    }
+
+    /// The console's smallest step: at least `SYNC` cycles of the processor (or `STALL` while it
+    /// waits for the PRC), and everything caught up. Gives back the cycles it took.
+    pub fn slice(&mut self) -> u32 {
+        let mut spent = 0;
+        while spent < SYNC {
+            spent += if self.prc.stall { STALL } else { self.step_cpu() };
+        }
+        self.catch_up(spent, true);
+        spent
+    }
+
+    /// Switches these cheat codes on, and no others.
+    pub fn set_cheats<'a>(&mut self, codes: impl IntoIterator<Item = &'a str>) {
+        self.cheats.install(&mut self.cart, codes);
+    }
+
+    /// The cheat codes in memory written, as they are after every frame.
+    pub fn write_cheats(&mut self) {
+        self.cheats.write(&mut self.mem[..IO]);
+    }
+
+    /// Whether another console's infrared light reaches this one now.
+    pub fn see_light(&mut self, light: bool) {
+        self.ports.see_light(&mut self.mem[IO..IO + 256], &mut self.irq, light);
     }
 
     /// One instruction with everything but the sound caught up straight after it, waiting or
@@ -474,6 +501,7 @@ impl Machine {
     pub fn take_state(&mut self, mut other: Machine) {
         other.bios = std::mem::take(&mut self.bios);
         other.cart = std::mem::take(&mut self.cart);
+        other.cheats = std::mem::take(&mut self.cheats);
         *self = other;
     }
 }

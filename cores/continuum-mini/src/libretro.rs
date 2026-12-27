@@ -8,12 +8,13 @@
 use crate::{
     audio::{LowPass, RATE},
     lcd::{self, HEIGHT, WIDTH},
+    link::{Pad, Phones},
     machine::{Machine, BIOS_SIZE, MEMORY},
     options::Settings,
     ports::EEPROM_SIZE,
 };
 use serde::{Deserialize, Serialize};
-use std::ffi::{c_char, c_void, CStr};
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::Mutex;
 #[repr(C)]
 pub struct RetroSystemInfo {
@@ -70,6 +71,7 @@ const GET_SYSTEM: u32 = 9;
 const SET_PIXEL: u32 = 10;
 const SET_INPUT: u32 = 11;
 const GET_RUMBLE: u32 = 23;
+const SET_NETPACKET: u32 = 78;
 const PIXEL_XRGB: u32 = 1;
 const JOY: u32 = 1;
 const MEMORY_SAVE: u32 = 0;
@@ -98,6 +100,96 @@ static CB: Mutex<Cb> = Mutex::new(Cb {
     rumble: None,
 });
 static CORE: Mutex<Option<Core>> = Mutex::new(None);
+/// The cheat codes the app has set, by its index (empty: switched off).
+static CHEATS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// The other phone. Apart from `CORE`, so a block coming in never waits for a frame.
+static PHONES: Mutex<Phones> = Mutex::new(Phones::new());
+static SEND: Mutex<Option<NetSend>> = Mutex::new(None);
+/// What the two phones must agree on, kept for the app to read: how cMini's infrared talks, the
+/// game, and the start-up program.
+static PROTOCOL: Mutex<Option<CString>> = Mutex::new(None);
+/// Goes up whenever what crosses changes, the console's saved form (`State`) included.
+const PROTOCOL_NAME: &str = "cmini-infrared-1";
+
+type NetSend = unsafe extern "C" fn(i32, *const c_void, usize, u16);
+type NetPollReceive = unsafe extern "C" fn();
+/// libretro.h's `retro_netpacket_callback`, field for field and in order.
+#[repr(C)]
+struct Netpacket {
+    start: unsafe extern "C" fn(u16, Option<NetSend>, Option<NetPollReceive>),
+    receive: unsafe extern "C" fn(*const c_void, usize, u16),
+    stop: Option<unsafe extern "C" fn()>,
+    poll: Option<unsafe extern "C" fn()>,
+    connected: Option<unsafe extern "C" fn(u16) -> bool>,
+    disconnected: Option<unsafe extern "C" fn(u16)>,
+    protocol_version: *const c_char,
+}
+/// Reliable, and sent straight away; to everyone else there is.
+const NET_FLAGS: i32 = 1 | 1 << 2;
+const NET_EVERYONE: u16 = 0xFFFF;
+
+unsafe extern "C" fn net_start(client: u16, send: Option<NetSend>, _: Option<NetPollReceive>) {
+    if let Ok(mut s) = SEND.lock() {
+        *s = send;
+    }
+    if let Ok(mut p) = PHONES.lock() {
+        // The phone that hosts is client 0.
+        p.start(client == 0);
+    }
+}
+unsafe extern "C" fn net_receive(data: *const c_void, size: usize, _: u16) {
+    if data.is_null() || size == 0 {
+        return;
+    }
+    if let Ok(mut p) = PHONES.lock() {
+        p.deliver(std::slice::from_raw_parts(data as *const u8, size));
+    }
+}
+unsafe extern "C" fn net_stop() {
+    if let Ok(mut s) = SEND.lock() {
+        *s = None;
+    }
+    if let Ok(mut p) = PHONES.lock() {
+        p.leave();
+    }
+}
+/// After each frame: what this phone has for the other one goes over.
+unsafe extern "C" fn net_poll() {
+    let Some(send) = SEND.lock().ok().and_then(|s| *s) else { return };
+    let blocks: Vec<Vec<u8>> = match PHONES.lock() {
+        Ok(mut p) => std::iter::from_fn(|| p.take_out()).collect(),
+        Err(_) => return,
+    };
+    for b in blocks {
+        send(NET_FLAGS, b.as_ptr() as *const c_void, b.len(), NET_EVERYONE);
+    }
+}
+/// Offers the app this game's infrared, for a second phone.
+unsafe fn offer_infrared(env: Env, rom: &[u8], bios: &[u8]) {
+    let name = CString::new(format!("{PROTOCOL_NAME}:{:016x}:{:016x}", tag(rom), tag(bios))).unwrap_or_default();
+    let Ok(mut kept) = PROTOCOL.lock() else { return };
+    let name = kept.insert(name);
+    let mut table = Netpacket {
+        start: net_start,
+        receive: net_receive,
+        stop: Some(net_stop),
+        poll: Some(net_poll),
+        connected: None,
+        disconnected: None,
+        protocol_version: name.as_ptr(),
+    };
+    env(SET_NETPACKET, &mut table as *mut _ as *mut c_void);
+}
+fn meet_again() {
+    if let Ok(mut p) = PHONES.lock() {
+        p.meet_again();
+    }
+}
+fn install_cheats(m: &mut Machine) {
+    if let Ok(codes) = CHEATS.lock() {
+        m.set_cheats(codes.iter().map(String::as_str));
+    }
+}
 struct Core {
     m: Machine,
     power_off_save: Vec<u8>,
@@ -349,6 +441,11 @@ pub unsafe extern "C" fn retro_load_game(g: *const RetroGameInfo) -> bool {
         return false;
     };
     apply(&mut m, &s);
+    install_cheats(&mut m);
+    net_stop();
+    if s.infrared {
+        offer_infrared(env, &rom, &m.bios);
+    }
     let k = s.scale as usize;
     *CORE.lock().unwrap() = Some(Core {
         m,
@@ -370,6 +467,7 @@ pub unsafe extern "C" fn retro_load_game(g: *const RetroGameInfo) -> bool {
 }
 #[no_mangle]
 pub extern "C" fn retro_unload_game() {
+    unsafe { net_stop() };
     if let Ok(mut c) = CORE.lock() {
         *c = None
     }
@@ -382,7 +480,9 @@ fn apply(m: &mut Machine, s: &Settings) {
         _ => lcd::ANALOG,
     };
     m.audio.piezo = s.piezo;
-    m.ports.infrared.connected = false;
+    if let Ok(mut p) = PHONES.lock() {
+        p.set_ahead(s.infrared_ahead);
+    }
 }
 /// The panel's colours: unlit and lit.
 fn palette(p: u8) -> ([i32; 3], [i32; 3]) {
@@ -463,13 +563,25 @@ pub extern "C" fn retro_run() {
     } else {
         c.turbo = 0;
     }
-    c.m.set_buttons(held, pressed(10));
+    let pad = Pad { held, shake: pressed(10) };
+    let Ok(mut phones) = PHONES.lock() else { return };
+    if !phones.connected() {
+        c.m.ports.infrared.alone();
+        c.m.set_buttons(pad.held, pad.shake);
+    }
     // The frames: one, or at 60 Hz an extra one every fifth call.
     let runs = if c.s.hz60 && c.hz60_count == 0 { 2 } else { 1 };
     for _ in 0..runs {
-        c.m.run_frame();
+        if !phones.connected() {
+            c.m.run_frame();
+        } else if !phones.advance(&mut c.m, pad) {
+            // The other phone's half isn't here yet: the picture stands still meanwhile.
+            break;
+        }
+        c.m.write_cheats();
         c.pending.extend_from_slice(&c.m.audio.samples);
     }
+    drop(phones);
     let out = if c.s.hz60 {
         c.hz60_count += 1;
         if c.hz60_count >= 5 {
@@ -551,6 +663,7 @@ pub extern "C" fn retro_reset() {
     if let Ok(mut c) = CORE.lock() {
         if let Some(c) = c.as_mut() {
             c.m.reset();
+            meet_again();
             c.low_pass.reset();
             c.clock_due = true;
         }
@@ -618,6 +731,8 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
         return false;
     }
     c.m.take_state(s.machine);
+    c.m.ports.infrared.alone();
+    meet_again();
     apply(&mut c.m, &c.s);
     c.frame_no = s.frame_no;
     c.turbo = s.turbo;
@@ -656,10 +771,39 @@ pub extern "C" fn retro_get_memory_size(id: u32) -> usize {
         _ => 0,
     }
 }
+/// The codes as they are now go to the running game.
+fn cheats_changed() {
+    if let Ok(mut c) = CORE.lock() {
+        if let Some(c) = c.as_mut() {
+            install_cheats(&mut c.m);
+            meet_again();
+        }
+    }
+}
 #[no_mangle]
-pub extern "C" fn retro_cheat_reset() {}
+pub extern "C" fn retro_cheat_reset() {
+    if let Ok(mut codes) = CHEATS.lock() {
+        codes.clear();
+    }
+    cheats_changed();
+}
+/// A code switched on or off (`cheats.rs` has the kinds); anything else does nothing.
 #[no_mangle]
-pub unsafe extern "C" fn retro_cheat_set(_: u32, _: bool, _: *const c_char) {}
+pub unsafe extern "C" fn retro_cheat_set(index: u32, enabled: bool, code: *const c_char) {
+    /// More codes than anyone types: an index past it is not one of the app's.
+    const MOST: usize = 4096;
+    let index = index as usize;
+    if index >= MOST {
+        return;
+    }
+    if let Ok(mut codes) = CHEATS.lock() {
+        if codes.len() <= index {
+            codes.resize(index + 1, String::new());
+        }
+        codes[index] = if enabled && !code.is_null() { CStr::from_ptr(code).to_string_lossy().into_owned() } else { String::new() };
+    }
+    cheats_changed();
+}
 #[no_mangle]
 pub extern "C" fn retro_set_controller_port_device(_: u32, _: u32) {}
 #[no_mangle]

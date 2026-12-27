@@ -5,7 +5,10 @@
 //! interrupt controller again, with F and the pending-U count as they stood). PokeMini is the Pokémon Mini emulator cMini replaces, the one whose
 //! timings came from measuring the real console; its processor is built on its own by
 //! `.kiro/notes/wip/tools/pokemini/build.sh` (`POKEMINI_CPU_HARNESS`; nothing of it is committed).
-//! Without the variable this test does nothing.
+//! Without PokeMini this test fails.
+
+#[path = "common/pokemini.rs"]
+mod pokemini;
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -156,10 +159,7 @@ fn cases() -> Vec<Case> {
 
 #[test]
 fn every_instruction_does_what_pokemini_s_does() {
-    let Ok(harness) = std::env::var("POKEMINI_CPU_HARNESS") else {
-        eprintln!("POKEMINI_CPU_HARNESS not set: skipped");
-        return;
-    };
+    let harness = pokemini::cpu_harness();
     let cases = cases();
     let mut child = Command::new(harness).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().expect("harness runs");
     let mut input = child.stdin.take().unwrap();

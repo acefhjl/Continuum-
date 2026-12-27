@@ -67,6 +67,23 @@ pub const LINK_NEEDS_A_CABLE_GAME: &str =
 pub const LINK_DIFFERENT_CABLES: &str =
     "the two phones have different versions of cBoy, so put the same Continuum build on both";
 
+/// How the name of cMini's infrared starts (`PROTOCOL_NAME` in cores/continuum-mini). It is a
+/// link like a cable, with the game and the start-up program in its name after two colons,
+/// because each phone runs both consoles and needs the same of each.
+const INFRARED: &str = "cmini-infrared-";
+pub const INFRARED_NEEDS_CMINI: &str =
+    "infrared needs the same Pok\u{e9}mon Mini game running on cMini on both phones";
+pub const INFRARED_DIFFERENT_VERSIONS: &str =
+    "the two phones have different versions of cMini, so put the same Continuum build on both";
+pub const INFRARED_DIFFERENT_GAMES: &str =
+    "both phones need the same game file, and these two are different";
+pub const INFRARED_DIFFERENT_START_UP: &str =
+    "cMini's Real console start-up has to be set the same on both phones";
+
+pub(crate) fn is_infrared(protocol: &str) -> bool {
+    protocol.starts_with(INFRARED)
+}
+
 /// One shared game or two games and a cable. See the module header.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -330,6 +347,10 @@ impl NetplaySession {
             Mode::Lockstep
         }
     }
+    /// The link is cMini's infrared rather than a cable, which only changes the words.
+    pub fn is_infrared(&self) -> bool {
+        self.link_protocol.as_deref().is_some_and(is_infrared)
+    }
     pub fn is_link(&self) -> bool {
         self.mode() == Mode::Link
     }
@@ -437,24 +458,29 @@ impl NetplaySession {
     /// The same, for a link cable. A link has no starting state, no frames in step and no
     /// desyncs, so it only ever has four things to say.
     fn link_status_line(&self) -> String {
+        let (link, on, off) = if self.is_infrared() {
+            ("Infrared", "Infrared on", "Infrared off")
+        } else {
+            ("Link cable", "Link cable plugged in", "Link cable unplugged")
+        };
         match (self.status_kind(), self.role) {
             (StatusKind::Disconnected, _) => format!(
-                "Link cable unplugged: {}",
+                "{off}: {}",
                 self.disconnect_reason.as_deref().unwrap_or("the link ended")
             ),
             (StatusKind::Waiting, Role::Host) => {
-                "Link cable: waiting for the other phone to join".to_string()
+                format!("{link}: waiting for the other phone to join")
             }
-            (StatusKind::Waiting, Role::Guest) => "Link cable: reaching the other phone".to_string(),
+            (StatusKind::Waiting, Role::Guest) => format!("{link}: reaching the other phone"),
             (StatusKind::Connected, Role::Host) => {
-                "Link cable: the other phone is here, checking its game".to_string()
+                format!("{link}: the other phone is here, checking its game")
             }
             (StatusKind::Connected, Role::Guest) => {
-                "Link cable: connected, waiting for the other phone to say yes".to_string()
+                format!("{link}: connected, waiting for the other phone to say yes")
             }
             _ => match self.rtt_ms {
-                Some(rtt) => format!("Link cable plugged in (ping {rtt:.0} ms)"),
-                None => "Link cable plugged in".to_string(),
+                Some(rtt) => format!("{on} (ping {rtt:.0} ms)"),
+                None => on.to_string(),
             },
         }
     }
@@ -744,6 +770,9 @@ impl NetplaySession {
         match ours {
             None if theirs.is_empty() => None,
             Some(ours) if ours == theirs => None,
+            _ if ours.is_some_and(is_infrared) || is_infrared(theirs) => {
+                Some(infrared_mismatch(ours.unwrap_or(""), theirs))
+            }
             // Both have a cable, and they are not the same one.
             Some(_) if !theirs.is_empty() => Some(LINK_DIFFERENT_CABLES),
             // One phone has a cable and the other does not.
@@ -1085,6 +1114,21 @@ impl NetplaySession {
         }
         self.remote_inputs.insert(frame, input);
         self.remote_next += 1;
+    }
+}
+
+/// Why two phones' infrared can't face each other, one of the two at least being cMini's.
+fn infrared_mismatch(ours: &str, theirs: &str) -> &'static str {
+    if !is_infrared(ours) || !is_infrared(theirs) {
+        return INFRARED_NEEDS_CMINI;
+    }
+    let (mut ours, mut theirs) = (ours.split(':'), theirs.split(':'));
+    if ours.next() != theirs.next() {
+        INFRARED_DIFFERENT_VERSIONS
+    } else if ours.next() != theirs.next() {
+        INFRARED_DIFFERENT_GAMES
+    } else {
+        INFRARED_DIFFERENT_START_UP
     }
 }
 
@@ -1589,6 +1633,39 @@ mod tests {
             format!("Link cable unplugged: {LINK_DIFFERENT_CABLES}")
         );
         assert_eq!(host.phase(), Phase::Disconnected);
+    }
+
+    /// cMini's infrared is a link too, in its own words, and it says what is wrong when the two
+    /// phones can't face each other: another game, another start-up program, another version, or
+    /// no infrared at all.
+    #[test]
+    fn infrared_is_a_link_that_needs_the_same_game_and_says_so() {
+        const IR: &str = "cmini-infrared-1:00000000000000aa:0000000000000001";
+        let mut host = link_host("Zany Cards.min", Some(IR));
+        let mut guest = link_guest("Zany Cards.min", Some(IR));
+        assert!(host.is_infrared());
+        assert_eq!(host.status_line(), "Infrared: waiting for the other phone to join");
+        assert_eq!(guest.status_line(), "Infrared: reaching the other phone");
+        connect(&mut host, &mut guest);
+        assert_eq!(host.status_line(), "Infrared on");
+        assert_eq!(requests(&mut host), vec![Request::StartLink { local: 0, peer: 1 }]);
+        assert!(!link_host("a.gb", Some(CABLE)).is_infrared());
+
+        for (theirs, reason) in [
+            (Some("cmini-infrared-1:00000000000000bb:0000000000000001"), INFRARED_DIFFERENT_GAMES),
+            (Some("cmini-infrared-1:00000000000000aa:0000000000000002"), INFRARED_DIFFERENT_START_UP),
+            (Some("cmini-infrared-2:00000000000000aa:0000000000000001"), INFRARED_DIFFERENT_VERSIONS),
+            (Some(CABLE), INFRARED_NEEDS_CMINI),
+            (None, INFRARED_NEEDS_CMINI),
+        ] {
+            let mut host = link_host("Zany Cards.min", Some(IR));
+            let mut guest = link_guest("other", theirs);
+            connect(&mut host, &mut guest);
+            assert_eq!(host.status_line(), format!("Infrared off: {reason}"));
+            assert!(guest.status_line().contains(reason), "{}", guest.status_line());
+            // And with the phones the other way round.
+            assert_eq!(theirs.and_then(|t| NetplaySession::cable_mismatch(Some(t), IR)).unwrap_or(reason), reason);
+        }
     }
 
     /// An app from before the cable sends a version-1 Hello and no offer after it. It is refused on

@@ -53,6 +53,34 @@ machine runs 72 frames with the power button pressed, and its save memory is wha
 played carries on untouched. Proved with a program of our own that saves only then
 (`tests/libretro.rs`) and in the engine (`a_pokemon_mini_save_is_kept_as_switching_off_would_leave_it`).
 
+## Infrared between two phones (27 December 2026)
+
+A console's game expects its light answered within a few dozen processor cycles, which no connection
+between phones can do. So the light never crosses: each phone runs BOTH consoles side by side
+(`link.rs`, `run_together`, within an instruction or so of each other), and what crosses is the
+buttons, a few frames ahead. `Phones` is one phone's half; its header explains the rest.
+
+- It goes over the app's link session (the one cBoy's cable uses, libretro's packet interface), named
+  `cmini-infrared-1:<game>:<start-up program>`. The engine refuses two phones whose names differ and
+  says why (`netplay/session.rs`), and calls it "Infrared" instead of "Link cable". **Raise the 1
+  whenever `Machine`'s saved form or the blocks change.**
+- Both phones need the same game file: nothing of the game itself is ever sent. So a European and a
+  Japanese copy can't face each other, though the real consoles could. Two phones, not the six
+  players a few games allow in turns.
+- `cmini_infrared` (on by default, read as a game starts; off gives the shared-game online play
+  instead) and `cmini_infrared_delay` (Automatic starts at 3 frames and grows to 12 if it has to).
+- Pins: bit 0 of $2061 receives, bit 1 sends (1 = lit), bit 5 high switches the port off; light
+  arriving raises interrupt $0F. From pokemon-mini.net's I/O port and interrupt pages and from
+  PokeRemote, which works televisions. PokeMini's own document has bits 0 and 1 the wrong way round.
+- Whether a console sees its own light isn't known; here it doesn't.
+- **Tried only with a program of our own** (`tests/common/flash.rs`), never with a real game or two
+  real phones.
+
+## Cheat codes (27 December 2026)
+
+Nobody made a cheat device for this console, so codes are plain addresses (`cheats.rs`): `14E0:63`
+in memory or in the cartridge, `14E0?05:63` only while the byte is 05, several joined with `+`.
+
 ## How it is proved
 
 `tests/console_pokemini.rs` runs PokeMini itself (`pmharness`, built by
@@ -70,13 +98,14 @@ PokeMini's libretro core starts:
 On 29 October all agree: 300,000 instructions and 1,200 frames per program. `tests/cpu_pokemini.rs`
 checks every opcode on 42,768 random states, interrupt check points included.
 `tests/libretro.rs` drives the core as the app does (frames, sound counts, memory sizes, a state
-played back exactly, reset, 60 Hz). Run:
+played back exactly, reset, 60 Hz). `tests/infrared.rs` joins two consoles over a slow connection.
+Run them all, PokeMini set up first (without it the comparisons fail, they never pass unrun):
 
-    bash .kiro/notes/wip/tools/pokemini/build.sh
-    P=/projects/sandbox/.scratch/pokemini; S=$P/PokeMini-f8eb158f7082d80739075baa3653afc14fdf3d70
-    POKEMINI_CPU_HARNESS=$P/cpuharness POKEMINI_HARNESS=$P/pmharness \
-      POKEMINI_BIOS=$S/freebios/freebios.min POKEMINI_PROGRAMS=$S/dev-misc/examples \
-      cargo test --release --manifest-path cores/continuum-mini/Cargo.toml
+    cores/continuum-mini/scripts/test-all.sh
+
+In the app's engine, `crates/emulator-bridge/tests/cmini_frontend.rs` builds cMini and runs it through
+the real loader: picture, state, memory, cheats, and two phones on infrared. It runs with every build's
+Linux checks and never skips.
 
 ## Where cMini does what PokeMini meant, not what it does
 
@@ -94,7 +123,6 @@ played back exactly, reset, 60 Hz). Run:
 
 ## Known gaps
 
-- The infrared setting connects the console's infrared lines, but no two-phone transport carries
-  them yet; with nothing connected the receiver reads dark, as on PokeMini (which has no infrared).
+- Infrared has not been tried with a real game or on two real phones.
 - No colour games (neither has PokeMini's libretro core).
 - Not yet played on a phone: Built, untested.

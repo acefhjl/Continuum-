@@ -47,6 +47,8 @@ pub struct NetplayStatus {
     /// like two Game Boys with a cable between them) rather than one shared game. Answered with no
     /// session too, from what the running core offers, so the menu and the sheet can say which.
     pub link_cable: bool,
+    /// True when that link is a Pokémon Mini's infrared (cMini) rather than a cable.
+    pub infrared: bool,
     /// Link cable only: blocks sent to the other phone and received from it.
     pub link_sent: u64,
     pub link_received: u64,
@@ -126,12 +128,18 @@ impl ContinuumEngine {
     pub fn netplay_status(&self) -> NetplayStatus {
         let guard = self.lock();
         let link_cable = guard.netplay_link_cable();
+        let infrared = guard.netplay_infrared();
         let Some(np) = guard.netplay() else {
             return NetplayStatus {
                 kind: NetplayStatusKind::Idle,
                 role: None,
                 live: false,
-                line: if link_cable { "Link cable: off" } else { "online: off" }.to_string(),
+                line: match (infrared, link_cable) {
+                    (true, _) => "Infrared: off",
+                    (false, true) => "Link cable: off",
+                    (false, false) => "online: off",
+                }
+                .to_string(),
                 frame: 0,
                 input_delay: 0,
                 ping_ms: -1.0,
@@ -139,6 +147,7 @@ impl ContinuumEngine {
                 desync_frame: None,
                 checks_compared: 0,
                 link_cable,
+                infrared,
                 link_sent: 0,
                 link_received: 0,
             };
@@ -167,6 +176,7 @@ impl ContinuumEngine {
             desync_frame: np.desync_frame(),
             checks_compared: np.checks_compared(),
             link_cable,
+            infrared,
             link_sent,
             link_received,
         }

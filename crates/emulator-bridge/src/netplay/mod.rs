@@ -29,6 +29,7 @@ pub use session::{
     MAX_INPUT_DELAY,
 };
 pub use wire::{PeerInfo, WireInput, MAX_LINK_BLOCK_BYTES, PROTOCOL_VERSION};
+pub(crate) use session::is_infrared;
 
 /// TCP port a host listens on. Fixed so it can be typed; the host falls back to any free port
 /// (and shows it) if this one is taken.

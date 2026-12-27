@@ -8,10 +8,12 @@
 //!   pixel must agree at every frame.
 //!
 //! PokeMini's side is `pmharness`, built by `.kiro/notes/wip/tools/pokemini/build.sh` (nothing of
-//! PokeMini is committed). Set `POKEMINI_HARNESS` to it, `POKEMINI_BIOS` to a start-up program
-//! (PokeMini's free one, `freebios/freebios.min` in its source) and `POKEMINI_PROGRAMS` to a
-//! folder of `.min` programs (its `dev-misc/examples`, searched one level down). Without them
-//! this test does nothing.
+//! PokeMini is committed), and found where that script puts it. `POKEMINI_HARNESS`,
+//! `POKEMINI_BIOS` (a start-up program) and `POKEMINI_PROGRAMS` (a folder of `.min` programs,
+//! searched one level down) point somewhere else. Without PokeMini these tests fail.
+
+#[path = "common/pokemini.rs"]
+mod pokemini;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -32,22 +34,21 @@ struct Setup {
     programs: Vec<PathBuf>,
 }
 
-fn setup() -> Option<Setup> {
-    let harness = PathBuf::from(std::env::var("POKEMINI_HARNESS").ok()?);
-    let bios = PathBuf::from(std::env::var("POKEMINI_BIOS").ok()?);
-    let dir = PathBuf::from(std::env::var("POKEMINI_PROGRAMS").ok()?);
+fn setup() -> Setup {
+    let (harness, bios, dir) = (pokemini::harness(), pokemini::bios(), pokemini::programs());
     let mut programs = Vec::new();
-    for entry in std::fs::read_dir(&dir).ok()?.flatten() {
+    for entry in std::fs::read_dir(&dir).unwrap().flatten() {
         let p = entry.path();
         let inner: Vec<PathBuf> = if p.is_dir() {
-            std::fs::read_dir(&p).ok()?.flatten().map(|e| e.path()).collect()
+            std::fs::read_dir(&p).unwrap().flatten().map(|e| e.path()).collect()
         } else {
             vec![p]
         };
         programs.extend(inner.into_iter().filter(|p| p.extension().is_some_and(|e| e == "min")));
     }
     programs.sort();
-    Some(Setup { harness, bios, programs })
+    assert!(!programs.is_empty(), "no .min programs in {}", dir.display());
+    Setup { harness, bios, programs }
 }
 
 fn pokemini(s: &Setup, program: &Path, mode: &str, n: usize, keys: Option<&Path>) -> Vec<String> {
@@ -288,10 +289,7 @@ fn random_cartridge(seed: u64) -> Vec<u8> {
 
 #[test]
 fn random_programs_as_pokemini() {
-    let Some(s) = setup() else {
-        eprintln!("POKEMINI_HARNESS, POKEMINI_BIOS, POKEMINI_PROGRAMS not set: skipped");
-        return;
-    };
+    let s = setup();
     let seeds: u64 = std::env::var("RANDOM_PROGRAMS").ok().and_then(|v| v.parse().ok()).unwrap_or(12);
     let steps: usize = std::env::var("TRACE_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(300_000);
     let frames: usize = std::env::var("FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(1200);
@@ -335,10 +333,7 @@ fn random_programs_as_pokemini() {
 /// frames the start took), RAM and the LCD's memory, at the moment the game's entry is reached.
 #[test]
 fn cmini_s_start_up_hands_over_what_pokemini_s_does() {
-    let Some(s) = setup() else {
-        eprintln!("POKEMINI_HARNESS, POKEMINI_BIOS, POKEMINI_PROGRAMS not set: skipped");
-        return;
-    };
+    let s = setup();
     let mut failures = Vec::new();
     for p in &s.programs {
         let out = Command::new(&s.harness).arg(&s.bios).arg(p).arg("start").arg("1000000").output().expect("pmharness runs");
@@ -508,10 +503,7 @@ fn services_cartridge(structure: bool) -> Vec<u8> {
 /// program and the game starts over; `the_structure_test_does_what_it_says` checks cMini's.
 #[test]
 fn cmini_s_start_up_services_do_what_pokemini_s_do() {
-    let Some(s) = setup() else {
-        eprintln!("POKEMINI_HARNESS, POKEMINI_BIOS, POKEMINI_PROGRAMS not set: skipped");
-        return;
-    };
+    let s = setup();
     let dir = std::env::temp_dir().join(format!("cmini-services-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join("services.min");
@@ -570,10 +562,7 @@ fn the_structure_test_does_what_it_says() {
 
 #[test]
 fn instruction_by_instruction_as_pokemini() {
-    let Some(s) = setup() else {
-        eprintln!("POKEMINI_HARNESS, POKEMINI_BIOS, POKEMINI_PROGRAMS not set: skipped");
-        return;
-    };
+    let s = setup();
     let n: usize = std::env::var("TRACE_STEPS").ok().and_then(|v| v.parse().ok()).unwrap_or(300_000);
     let mut failures = Vec::new();
     for p in &s.programs {
@@ -593,10 +582,7 @@ fn instruction_by_instruction_as_pokemini() {
 
 #[test]
 fn frame_by_frame_as_pokemini() {
-    let Some(s) = setup() else {
-        eprintln!("POKEMINI_HARNESS, POKEMINI_BIOS, POKEMINI_PROGRAMS not set: skipped");
-        return;
-    };
+    let s = setup();
     let frames: usize = std::env::var("FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(1200);
     // Every button in turn, two at once, held and let go, and the shake.
     let mut script: Vec<(usize, u32)> = Vec::new();

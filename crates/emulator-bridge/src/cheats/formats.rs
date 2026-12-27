@@ -57,6 +57,10 @@ pub fn code_support(core_id: &str) -> CodeSupport {
         "gearsystem" | "continuum_sms" => {
             reads("Game Genie, Pro Action Replay, or a raw address:value like C000:FF")
         }
+        // cores/continuum-mini/src/cheats.rs.
+        "continuum_mini" => {
+            reads("a raw address:value like 14E0:63, or 14E0?05:63 to wait for a byte")
+        }
         // The Continuum patch (scripts/patches/blastem-continuum-memory.patch) reads these;
         // BlastEm's own retro_cheat_set does nothing.
         "blastem" => {
@@ -73,7 +77,7 @@ pub fn code_support(core_id: &str) -> CodeSupport {
         "virtualjaguar" => reads(""),
         "azahar" | "flycast" | "stella2023" | "mednafen_pce" | "mednafen_vb" | "puae"
         | "vice_x64sc" | "handy" | "a5200" | "pokemini" | "yabause" | "continuum_arcade"
-        | "continuum_atari" | "continuum_mini" | "continuum_gc" | "continuum_symbian" => IGNORES,
+        | "continuum_atari" | "continuum_gc" | "continuum_symbian" => IGNORES,
         _ => reads(""),
     }
 }
@@ -299,7 +303,6 @@ mod tests {
             "yabause",
             "continuum_arcade",
             "continuum_atari",
-            "continuum_mini",
             "continuum_gc",
             "continuum_symbian",
         ] {
@@ -317,6 +320,7 @@ mod tests {
         assert!(code_support("gearsystem").kinds.contains("C000:FF"));
         assert_eq!(code_support("continuum_sms"), code_support("gearsystem"), "cGear reads Gearsystem's codes");
         assert_eq!(code_support("continuum_gb"), code_support("mgba"), "cBoy reads mGBA's codes");
+        assert!(code_support("continuum_mini").kinds.contains("14E0:63"));
         assert!(code_support("pcsx_rearmed").kinds.contains("GameShark"));
         assert!(code_support("melonds").kinds.contains("Action Replay"));
         assert!(code_support("ppsspp").kinds.contains("CWCheat"));

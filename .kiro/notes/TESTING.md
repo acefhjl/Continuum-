@@ -18,6 +18,19 @@ Pick cGear first (Settings, Cores).
    console. If you would rather have it faster: ⋯, Core settings, "Refresh rate", 60 Hz.
 4. Load a cGear save state from before this install. It carries on.
 
+## Next install, not built yet: cMini (27 December 2026)
+
+Pick cMini first (Settings, Cores, Core for Pokémon Mini games).
+
+1. Open a Pokémon Mini game, play a few minutes, save, close it, open it again. It plays as before and
+   the save is there.
+2. ⋯, Cheats. The cheat screen says cMini reads codes like 14E0:63, where it used to say this emulator
+   ignores them.
+3. Optional, only with a second phone: the same game on cMini on both. ⋯, "Infrared to a second phone",
+   "Wait for the other phone" on one and Join on the other. Both say "Infrared on". Then pick the
+   game's own two-player choice (Pokémon Zany Cards, Shock Tetris or Race mini have one). The two
+   games find each other.
+
 ## Build 263 (27 December 2026): cBoy's four phases
 
 https://github.com/acefhjl/Continuum-/releases/download/build-263-3d1270c/Continuum-263.ipa

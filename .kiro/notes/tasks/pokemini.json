@@ -13,5 +13,5 @@
     {"id":"P8","done":true,"title":"Libretro behaviour as PokeMini's core","result":"8 KiB system RAM in PokeMini's layout, the game's LCD contrast in the picture, 60 Hz as six frames to five, PokeMini's turbo, shake and rumble, the clock from local time at start, reset and state load, states without the cartridge (format 2)."},
     {"id":"P6","done":false,"title":"Phone proof","result":"Needs the later single batch iPhone build with cAtari; PokeMini stays default meanwhile."}
   ],
-  "limitations": ["No iOS SDK is available locally; phone behaviour is not marked Done.", "Commercial games and a commercial bios.min were not obtained or used.", "Power-off save on close and a two-phone infrared transport are not there (see POKEMON_MINI_CORE.md, Known gaps)."]
+  "limitations": ["No iOS SDK is available locally; phone behaviour is not marked Done.", "Commercial games and a commercial bios.min were not obtained or used.", "Two-phone infrared (27 December 2026) was tried only with a program of our own, not a real game or two real phones (see POKEMON_MINI_CORE.md)."]
 }

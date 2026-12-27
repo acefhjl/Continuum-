@@ -5,6 +5,12 @@ Paste this to start a new chat:
 > Continue Continuum (repo 2c2bhdhw9z-cell/Continuum-). Read `.kiro/steering/owner-rules.md`,
 > then `.kiro/notes/HANDOFF.md`, then carry on.
 
+## cMini (27 December 2026, on master, in no install yet)
+
+Infrared between two phones, cheat codes, a test in the engine, and comparisons that fail without
+PokeMini (`cores/continuum-mini/scripts/test-all.sh`). `docs/POKEMON_MINI_CORE.md` has how and what is
+unproved. The unofficial colour games are not done: the owner hasn't said whether he wants them.
+
 ## START HERE (27 December 2026, the build after 262): cBoy's four phases
 
 BUILD 263 (3d1270c) PASSED and was handed over; the owner tests it next (TESTING.md, first section).
@@ -310,7 +316,7 @@ batch starts the one build).
   Its own start-up program (`src/bios.rs`) replaces the stand-in that crashed games. Write-up and
   the deliberate differences: `.kiro/notes/docs/POKEMON_MINI_CORE.md`. Phone steps 13-21 in
   TESTING.md. Open question for the owner: the infrared setting has no two-phone transport behind
-  it (PokeMini has no infrared at all); build one, or take the setting out?
+  it (PokeMini has no infrared at all); build one, or take the setting out? (Built, 27 December.)
 - cBoy's Game Boy Advance timing: started, stopped for the build (owner, 29 October 4:30 AM:
   "Finish what you're doing make sure everything's pushed and a new build with everything I'm
   done for now"). Nothing of it is in the app. cBoy passes 65 of Alyosha's 133, mGBA (the

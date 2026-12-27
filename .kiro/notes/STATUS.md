@@ -4,6 +4,11 @@
 - Achievements and memory search can read arcade games now. **Built, untested on a phone.**
   Details in `docs/ARCADE_CORE.md`, "Shared memory".
 
+**27 December 2026: cMini's infrared, cheat codes and tests. On master, in no install yet.**
+- Two phones with the same Pokémon Mini game on cMini can face each other over infrared (game menu,
+  "Infrared to a second phone"). Cheat codes like `14E0:63` work. A test inside the app's engine.
+- **Built, untested**: no phone, no real game with infrared. `docs/POKEMON_MINI_CORE.md`.
+
 **27 December 2026, the build after 262: cBoy's four phases. In build 263, handed over.**
 - The Advance picture is drawn dot by dot (Exact, the default) or a line at a time (Standard).
 - Gambatte 5,204 of 5,225 (5,126 before), AGE 66 of 67, SameSuite's sound 69 of 70.

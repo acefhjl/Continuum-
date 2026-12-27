@@ -262,7 +262,9 @@ struct PlayerScreen: View {
             NetplaySheet(netplay: host.netplay,
                          gameName: host.activeEntry?.name ?? "no game",
                          offerCBoy: (system == .gb || system == .gbc)
-                             && host.activeCoreId != CoreCatalog.continuumGb.coreId) {
+                             && host.activeCoreId != CoreCatalog.continuumGb.coreId,
+                         offerCMini: system == .pokemini
+                             && host.activeCoreId != CoreCatalog.continuumMini.coreId) {
                 showNetplay = false
             }
         }
@@ -571,6 +573,7 @@ struct PlayerScreen: View {
                           entryID: host.activeEntry?.id,
                           netplayLive: host.netplayLive,
                           linkCable: host.netplay.linkCable,
+                          infrared: host.netplay.infrared,
                           paused: host.paused,
                           status: host.status,
                           showingSlots: $showingSlots,
@@ -711,6 +714,8 @@ struct PlayerActionsMenu: View, Equatable {
     let netplayLive: Bool
     /// Online play for this game is a link cable (cBoy, a Game Boy game) rather than one shared game.
     let linkCable: Bool
+    /// That link is a Pokémon Mini's infrared (cMini), which only changes the words.
+    let infrared: Bool
     let paused: Bool
     let status: String
     let showingSlots: Binding<Bool>
@@ -727,6 +732,7 @@ struct PlayerActionsMenu: View, Equatable {
             && lhs.entryID == rhs.entryID
             && lhs.netplayLive == rhs.netplayLive
             && lhs.linkCable == rhs.linkCable
+            && lhs.infrared == rhs.infrared
             && lhs.paused == rhs.paused
             && lhs.status == rhs.status
     }
@@ -771,7 +777,8 @@ struct PlayerActionsMenu: View, Equatable {
 
             let states = host.activeEntry.map { saveStates.states(for: $0) } ?? []
             if netplayLive {
-                Button(linkCable ? "Loading a state is off while the link cable is on"
+                Button(infrared ? "Loading a state is off while infrared is on"
+                                 : linkCable ? "Loading a state is off while the link cable is on"
                                  : "Loading a state is off during online play") {}
                     .disabled(true)
             } else if states.isEmpty {
@@ -852,11 +859,15 @@ struct PlayerActionsMenu: View, Equatable {
             }
             // One way in for both: a Game Boy game on cBoy gets the link cable, everything else one
             // shared game. The engine says which (`NetplayController.linkCable`).
-            Section(linkCable ? "Link cable" : "Online play") {
+            Section(infrared ? "Infrared" : linkCable ? "Link cable" : "Online play") {
                 Button {
                     showNetplay.wrappedValue = true
                 } label: {
-                    if linkCable {
+                    if infrared {
+                        Label(netplayLive ? "Infrared: status and turn off"
+                                          : "Infrared to a second phone",
+                              systemImage: "dot.radiowaves.left.and.right")
+                    } else if linkCable {
                         Label(netplayLive ? "Link cable: status and unplug"
                                           : "Link cable to a second phone",
                               systemImage: "cable.connector")

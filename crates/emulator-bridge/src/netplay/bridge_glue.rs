@@ -46,6 +46,18 @@ impl EmulatorBridge {
         }
     }
 
+    /// True when that link is cMini's infrared, which only changes what it is called.
+    pub fn netplay_infrared(&self) -> bool {
+        match self.netplay.as_ref() {
+            Some(netplay) => netplay.is_infrared(),
+            None => self
+                .session
+                .as_ref()
+                .and_then(|session| session.core.link_protocol())
+                .is_some_and(|protocol| crate::netplay::is_infrared(&protocol)),
+        }
+    }
+
     /// Only a shared game takes the tick over. A link cable runs in the ordinary tick.
     pub(super) fn netplay_owns_tick(&self) -> bool {
         self.session.is_some()
@@ -70,7 +82,9 @@ impl EmulatorBridge {
     /// every refusal reads alike and says why.
     pub(super) fn netplay_refusal(&self, what: &str) -> Option<String> {
         self.netplay_is_live().then(|| {
-            if self.netplay.as_ref().is_some_and(NetplaySession::is_link) {
+            if self.netplay_infrared() {
+                format!("{what} is off while infrared is on")
+            } else if self.netplay.as_ref().is_some_and(NetplaySession::is_link) {
                 // libretro.h:2512 asks a frontend to keep time still while a cable is in, and one
                 // phone's game jumping about mid-conversation is what would break it.
                 format!("{what} is off while the link cable is on")
