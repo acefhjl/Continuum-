@@ -28,13 +28,17 @@ impl Rng {
 }
 
 fn instruction(rng: &mut Rng) -> u32 {
-    let ops = [14u32, 15, 24, 25, 26, 27, 28, 29, 10, 11, 20, 21, 32, 33, 34, 35, 40, 41, 42, 43, 36, 37, 38, 39, 44, 45, 31, 31, 31, 31, 31, 31, 7, 8, 12, 13, 23, 59, 59, 63, 63, 63, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 60, 61, 4, 4, 4];
+    let ops = [14u32, 15, 24, 25, 26, 27, 28, 29, 10, 11, 20, 21, 32, 33, 34, 35, 40, 41, 42, 43, 36, 37, 38, 39, 44, 45, 31, 31, 31, 31, 31, 31, 7, 8, 12, 13, 23, 59, 59, 63, 63, 63, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 60, 61, 4, 4, 4, 56, 57, 60, 61, 4, 59, 63, 19, 46, 47];
     let op = ops[(rng.next() as usize) % ops.len()];
     let f = rng.next() & 0x03FF_FFFF;
     if op == 4 {
         let regs = f & 0x03FF_F7C0 | (rng.next() & 1);
+        if rng.next() % 4 == 0 {
+            // The indexed quantised loads and stores.
+            return (4 << 26) | (f & 0x03FF_FF81) | ([6u32, 7, 38, 39][(rng.next() % 4) as usize] << 1);
+        }
         if rng.next() % 3 == 0 {
-            let xo = [72u32, 40, 264, 136, 528, 560, 592, 624, 0, 32][(rng.next() % 10) as usize];
+            let xo = [72u32, 40, 264, 136, 528, 560, 592, 624, 0, 32, 64, 96][(rng.next() % 12) as usize];
             return (4 << 26) | (regs & 0x03FF_F801) | (xo << 1);
         }
         let xo5 = [10u32, 11, 12, 13, 14, 15, 18, 20, 21, 25, 28, 29, 30, 31, 23, 24, 26][(rng.next() % 17) as usize];
@@ -44,21 +48,31 @@ fn instruction(rng: &mut Rng) -> u32 {
         // Arithmetic (A-form), and for op 63 also moves, compares, rounding, conversion.
         let regs = f & 0x03FF_F7C0 | (rng.next() & 1);
         if op == 63 && rng.next() % 3 == 0 {
-            let xo = [72u32, 40, 264, 136, 0, 12, 14, 15, 32][(rng.next() % 9) as usize];
+            let xo = [72u32, 40, 264, 136, 0, 12, 14, 15, 32, 583, 0, 12, 14, 15][(rng.next() % 14) as usize];
             return (63 << 26) | (regs & 0x03FF_F801) | (xo << 1);
         }
-        let xo5 = [18u32, 20, 21, 25, 28, 29, 30, 31, 18, 25, 29, 24, 26][(rng.next() % 13) as usize];
+        let xo5 = [18u32, 20, 21, 25, 28, 29, 30, 31, 18, 25, 29, 24, 26, 23][(rng.next() % 14) as usize];
         return (op << 26) | regs | (xo5 << 1);
     }
     if op == 31 {
-        let xos = [266u32, 40, 28, 60, 444, 412, 316, 124, 476, 284, 0, 32, 26, 922, 954, 339, 467, 10, 104, 235, 23, 151, 824];
+        let xos = [266u32, 40, 28, 60, 444, 412, 316, 124, 476, 284, 0, 32, 26, 922, 954, 339, 467, 10, 104, 235, 23, 151, 824, 8, 138, 136, 202, 234, 200, 232, 75, 11, 491, 459, 24, 536, 792, 19, 144, 83, 86, 55, 87, 119, 279, 311, 343, 375, 183, 215, 247, 407, 439, 535, 567, 599, 631, 663, 695, 727, 759, 983, 1014];
         let xo = xos[(rng.next() as usize) % xos.len()];
         let mut i = (31 << 26) | (f & 0x03FF_F801) | (xo << 1);
         if xo == 339 || xo == 467 {
-            let n = [8u32, 9][(rng.next() % 2) as usize];
+            let n = [8u32, 9, 1][(rng.next() % 3) as usize];
             i = (i & !0x001F_F800) | ((n & 31) << 16) | ((n >> 5) << 11);
         }
         return i;
+    }
+    if op == 19 {
+        // The condition bits: mcrf and the eight logical ones.
+        let xo = [0u32, 33, 129, 193, 225, 257, 289, 417, 449][(rng.next() % 9) as usize];
+        return (19 << 26) | (f & 0x03FF_F800) | (xo << 1);
+    }
+    if op == 46 || op == 47 {
+        // Few registers mostly, so that the others are still there to address memory with.
+        let first = if rng.next() % 4 == 0 { rng.next() % 32 } else { 26 + rng.next() % 6 };
+        return (op << 26) | (f & 0x001F_FFFF) | (first << 21);
     }
     (op << 26) | f
 }
@@ -128,7 +142,8 @@ fn setup(cpu: &mut Cpu, rng: &mut Rng) {
 #[test]
 fn jit_blocks_match_the_interpreter() {
     let mut backend: Box<dyn Backend> = super::backend(1 << 20).expect("code memory");
-    let mut rng = Rng(0x0BAD_C0DE_1234_5678);
+    // CGC_JIT_BLOCKS and CGC_JIT_SEED: longer runs on other blocks.
+    let mut rng = Rng(std::env::var("CGC_JIT_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0x0BAD_C0DE_1234_5678));
     let mut hw_ref = Hw::new(false);
     let mut hw_jit = Hw::new(false);
     for k in (0..WINDOW_LEN).step_by(4) {
@@ -148,7 +163,7 @@ fn jit_blocks_match_the_interpreter() {
         table: table.as_mut_ptr() as u64,
     };
 
-    let blocks = 20_000;
+    let blocks: usize = std::env::var("CGC_JIT_BLOCKS").ok().and_then(|v| v.parse().ok()).unwrap_or(20_000);
     let mut native_hits = 0usize;
     let mut chained = 0usize;
     let mut via_table = 0usize;
@@ -181,15 +196,21 @@ fn jit_blocks_match_the_interpreter() {
         let b_ops: Vec<Op> = b_words.iter().map(|&w| decode(w)).collect();
         let insts: Vec<Inst> = ops.iter().enumerate().map(|(k, op)| Inst { ea: base + 4 * k as u32, op }).collect();
         let b_insts: Vec<Inst> = b_ops.iter().enumerate().map(|(k, op)| Inst { ea: b_base + 4 * k as u32, op }).collect();
-        let compiled = compile(&insts, true);
+        let mut cpu_ref = Cpu::default();
+        setup(&mut cpu_ref, &mut rng);
+        // Compiled for the number types in the quantisation registers now; sometimes they
+        // have changed by the time the code runs.
+        let mut gqr = cpu_ref.gqr;
+        if rng.next() % 8 == 0 {
+            gqr[(rng.next() % 8) as usize] = rng.next() & 0x3F07_3F07;
+        }
+        let compiled = compile(&insts, true, &gqr);
         native_hits += compiled.native;
-        let b_compiled = with_b.then(|| compile(&b_insts, true));
+        let b_compiled = with_b.then(|| compile(&b_insts, true, &gqr));
         // Usually enough budget for everything; sometimes not, to check the budget tests.
         let total = ops.len() + b_ops.len();
         let budget = if rng.next() % 4 == 0 { (rng.next() as usize % (total + 2)) as u64 } else { 1000 };
 
-        let mut cpu_ref = Cpu::default();
-        setup(&mut cpu_ref, &mut rng);
         cpu_ref.pc = base;
         if indirect {
             // B's address in the register the branch uses (block A may still change it).
@@ -320,4 +341,117 @@ fn jit_blocks_match_the_interpreter() {
         }
     }
     assert!(native_hits > 0 && chained > 0 && via_table > 0, "native {native_hits} chained {chained} via the table {via_table}");
+}
+
+/// One instruction at a time on ordinary values: the same results as the handler, and the
+/// native code really does the work (the handler's helper leaves its mark in `jit_left`).
+#[test]
+fn ordinary_values_stay_native() {
+    let mut backend: Box<dyn Backend> = super::backend(1 << 16).expect("code memory");
+    let mut rng = Rng(0x5EED_0F_6EC0);
+    let mut hw_ref = Hw::new(false);
+    let mut hw_jit = Hw::new(false);
+    for k in 0..WINDOW_LEN / 4 {
+        // Memory full of ordinary singles.
+        let w = ((rng.next() as i32 as f32) / 65536.0).to_bits();
+        hw_ref.mem1[WINDOW + 4 * k..WINDOW + 4 * k + 4].copy_from_slice(&w.to_be_bytes());
+    }
+    hw_jit.mem1.copy_from_slice(&hw_ref.mem1);
+    let mut table = vec![[TABLE_EMPTY, 0u64]; TABLE_SIZE];
+    let ctx = JitCtx {
+        mem1: hw_jit.mem1.as_mut_ptr() as u64,
+        code_pages: hw_jit.code_lines.as_ptr() as u64,
+        fallback: backend.fallback(),
+        mem_limit: (crate::hw::MEM1_SIZE - 7) as u64,
+        table: table.as_mut_ptr() as u64,
+    };
+    // Registers: r3 = an address in the window, r4 = a small offset, r5 to r8 numbers; f1 to
+    // f3 ordinary numbers; the result goes to r9 or f4.
+    let x = |op: u32, d: u32, a: u32, b: u32, xo: u32| (op << 26) | (d << 21) | (a << 16) | (b << 11) | (xo << 1);
+    let fp = |op: u32, xo5: u32| x(op, 4, 1, 2, xo5) | (3 << 6);
+    let mut list: Vec<(String, u32)> = Vec::new();
+    for xo in [18u32, 20, 21, 23, 24, 25, 26, 28, 29, 30, 31] {
+        if xo != 23 && xo != 26 {
+            list.push((format!("op 59 {xo}"), fp(59, xo)));
+        }
+        if xo != 24 {
+            list.push((format!("op 63 {xo}"), fp(63, xo)));
+        }
+        list.push((format!("op 4 {xo}"), fp(4, xo)));
+    }
+    for xo in [10u32, 11, 12, 13, 14, 15] {
+        list.push((format!("op 4 {xo}"), fp(4, xo)));
+    }
+    for xo in [0u32, 32, 12, 14, 15, 40, 72, 136, 264, 583] {
+        list.push((format!("op 63 {xo}"), x(63, 4, 1, 2, xo)));
+    }
+    for xo in [0u32, 32, 64, 96, 40, 72, 136, 264, 528, 560, 592, 624] {
+        list.push((format!("op 4 {xo}"), x(4, 4, 1, 2, xo)));
+    }
+    for xo in [535u32, 599, 663, 727, 983] {
+        list.push((format!("op 31 {xo}"), x(31, 4, 3, 4, xo)));
+    }
+    for q in 0..5u32 {
+        for w in 0..2u32 {
+            for op in [56u32, 57, 60, 61] {
+                list.push((format!("op {op} type {q} one {w}"), (op << 26) | (4 << 21) | (3 << 16) | (w << 15) | (q << 12) | 8));
+            }
+            for xo in [6u32, 7, 38, 39] {
+                list.push((format!("op 4 {xo} type {q} one {w}"), x(4, 4, 3, 4, xo) | (w << 10) | (q << 7)));
+            }
+        }
+    }
+    for xo in [8u32, 10, 11, 40, 75, 104, 136, 138, 200, 202, 232, 234, 235, 266, 459, 491] {
+        list.push((format!("op 31 {xo}"), x(31, 9, 5, 6, xo) | 1));
+    }
+    for xo in [23u32, 87, 279, 343, 151, 215, 407, 55, 119, 311, 375, 183, 247, 439, 1014] {
+        list.push((format!("op 31 {xo}"), x(31, 9, 3, 4, xo)));
+    }
+    for xo in [24u32, 536, 792, 824, 26, 28, 19, 83, 86] {
+        list.push((format!("op 31 {xo}"), x(31, 5, 9, 6, xo)));
+    }
+    for op in [7u32, 8, 12, 13, 23, 46, 47] {
+        list.push((format!("op {op}"), (op << 26) | (if op >= 46 { 26 } else { 5 } << 21) | (3 << 16) | 0x20));
+    }
+    let mut poor: Vec<String> = Vec::new();
+    for (name, word) in &list {
+        let op = decode(*word);
+        let mut slow = 0;
+        let runs = 200;
+        for _ in 0..runs {
+            let mut cpu = Cpu::default();
+            setup(&mut cpu, &mut rng);
+            cpu.msr |= MSR_FP;
+            cpu.hid2 |= HID2_PSE;
+            cpu.fpscr &= !3;
+            cpu.gpr[3] = 0x8010_0100 + (rng.next() & 0x7F00);
+            cpu.gpr[4] = 8 * (rng.next() % 16);
+            for r in 1..4 {
+                cpu.ps0[r] = ((1 + rng.next() % 1_000_000) as f64 / 512.0).to_bits();
+                cpu.ps1[r] = ((1 + rng.next() % 1_000_000) as f64 / 512.0).to_bits();
+            }
+            // One quantisation register of each type.
+            for (g, ty) in [0u32, 4, 5, 6, 7].into_iter().enumerate() {
+                let (s, t) = (rng.next() % 16, rng.next() % 16);
+                cpu.gqr[g] = ty | (s << 8) | (ty << 16) | (t << 24);
+            }
+            let gqr = cpu.gqr;
+            let c = compile(&[Inst { ea: 0x8000_3100, op: &op }], true, &gqr);
+            assert!(c.native == 1, "{name} ({word:08X}) is not compiled");
+            backend.write(0, &c.code);
+            let mut cpu_ref = cpu.clone();
+            cpu_ref.cur_pc = 0x8000_3100;
+            (op.f)(&mut cpu_ref, &mut hw_ref, &op);
+            cpu.jit_left = 12345;
+            // SAFETY: freshly compiled code; the CPU, hardware and context are live locals.
+            unsafe { backend.call(0, &mut cpu, &mut hw_jit, &ctx, 100) };
+            slow += (cpu.jit_left != 12345) as u32;
+            assert!(cpu.gpr == cpu_ref.gpr && cpu.ps0 == cpu_ref.ps0 && cpu.ps1 == cpu_ref.ps1 && cpu.fpscr == cpu_ref.fpscr && cpu.cr == cpu_ref.cr && cpu.xer == cpu_ref.xer, "{name} ({word:08X}) differs");
+        }
+        if slow > runs / 5 {
+            poor.push(format!("{name}: {slow} of {runs}"));
+        }
+    }
+    assert!(hw_ref.mem1 == hw_jit.mem1);
+    assert!(poor.is_empty(), "handled by the slow path: {poor:?}");
 }

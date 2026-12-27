@@ -359,6 +359,10 @@ impl Asm {
     pub fn ubfx(&mut self, x: bool, rd: R, rn: R, lsb: u32, width: u32) {
         self.bfm(x, 0b10, rd, rn, lsb, lsb + width - 1);
     }
+    /// SBFX rd, rn, #lsb, #width.
+    pub fn sbfx(&mut self, x: bool, rd: R, rn: R, lsb: u32, width: u32) {
+        self.bfm(x, 0b00, rd, rn, lsb, lsb + width - 1);
+    }
     /// BFI rd, rn, #lsb, #width.
     pub fn bfi(&mut self, x: bool, rd: R, rn: R, lsb: u32, width: u32) {
         let w = if x { 64 } else { 32 };
@@ -439,6 +443,39 @@ impl Asm {
     }
     pub fn fcvt_d_s(&mut self, dd: R, sn: R) {
         self.emit(0x1E22_C000 | (sn << 5) | dd);
+    }
+    /// FSQRT Dd, Dn.
+    pub fn fsqrt_d(&mut self, dd: R, dn: R) {
+        self.emit(0x1E61_C000 | (dn << 5) | dd);
+    }
+    /// FRINTN Dd, Dn (to a whole number, ties to even) and FRINTZ Dd, Dn (toward zero).
+    pub fn frintn_d(&mut self, dd: R, dn: R) {
+        self.emit(0x1E64_4000 | (dn << 5) | dd);
+    }
+    pub fn frintz_d(&mut self, dd: R, dn: R) {
+        self.emit(0x1E65_C000 | (dn << 5) | dd);
+    }
+    /// FCMP Dn, Dm and FCMP Dn, #0.0.
+    pub fn fcmp_d(&mut self, dn: R, dm: R) {
+        self.emit(0x1E60_2000 | (dm << 16) | (dn << 5));
+    }
+    pub fn fcmp_d_zero(&mut self, dn: R) {
+        self.emit(0x1E60_2008 | (dn << 5));
+    }
+    /// FCVTZS Xd, Dn and FCVTZS Wd, Sn (toward zero, held at the ends of the range, NaN to 0).
+    pub fn fcvtzs_x_d(&mut self, xd: R, dn: R) {
+        self.emit(0x9E78_0000 | (dn << 5) | xd);
+    }
+    pub fn fcvtzs_w_s(&mut self, wd: R, sn: R) {
+        self.emit(0x1E38_0000 | (sn << 5) | wd);
+    }
+    /// SCVTF Sd, Wn.
+    pub fn scvtf_s_w(&mut self, sd: R, wn: R) {
+        self.emit(0x1E22_0000 | (wn << 5) | sd);
+    }
+    /// FMUL Sd, Sn, Sm.
+    pub fn fmul_s(&mut self, sd: R, sn: R, sm: R) {
+        self.emit(0x1E20_0800 | (sm << 16) | (sn << 5) | sd);
     }
     /// LDR/STR Xt, [Xn, #off] for 64-bit fields with offsets beyond the scaled range: via a
     /// register offset.
@@ -614,6 +651,17 @@ mod tests {
         put(&mut a, &|a| a.fcvt_s_d(0, 1), "fcvt s0, d1");
         put(&mut a, &|a| a.fmov_s_w(2, 7), "fmov s2, w7");
         put(&mut a, &|a| a.fcvt_d_s(0, 1), "fcvt d0, s1");
+        put(&mut a, &|a| a.fsqrt_d(0, 1), "fsqrt d0, d1");
+        put(&mut a, &|a| a.frintn_d(0, 1), "frintn d0, d1");
+        put(&mut a, &|a| a.frintz_d(0, 1), "frintz d0, d1");
+        put(&mut a, &|a| a.fcmp_d(1, 2), "fcmp d1, d2");
+        put(&mut a, &|a| a.fcmp_d_zero(1), "fcmp d1, #0.0");
+        put(&mut a, &|a| a.fcvtzs_x_d(3, 1), "fcvtzs x3, d1");
+        put(&mut a, &|a| a.fcvtzs_w_s(3, 1), "fcvtzs w3, s1");
+        put(&mut a, &|a| a.scvtf_s_w(1, 3), "scvtf s1, w3");
+        put(&mut a, &|a| a.fmul_s(0, 1, 2), "fmul s0, s1, s2");
+        put(&mut a, &|a| a.sbfx(false, 1, 2, 24, 6), "sbfx w1, w2, #24, #6");
+        put(&mut a, &|a| a.adc(false, true, true, 1, 2, 3), "sbcs w1, w2, w3");
         put(&mut a, &|a| a.blr(16), "blr x16");
         put(&mut a, &|a| a.br(16), "br x16");
         put(&mut a, &|a| a.ret(), "ret");

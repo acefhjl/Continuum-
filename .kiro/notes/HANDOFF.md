@@ -224,6 +224,23 @@ first board (`radarscp1`) is out: speech chip and a bad chip dump. The set list 
 wasn't re-run (it needs MAME 0.289's `-listxml`). When it ships, add Radar
 Scope to the README's arcade line. Next in `tasks/arcade-2.json`: B1.
 
+**GameCube** (27 December). Pushed with `[skip ci]`, in no install yet.
+- Memory shared with the app (achievements console 16, memory search; big-endian), compressed discs too.
+- Drawing: bounding box, pixel counters, anti-aliasing and copy filter, 16-bit depth, line and point
+  texture reach, fog range, dot pattern (`src/gx/efb.rs`, `draw.rs`, `gpu/draw.wgsl`, both drawers).
+- Picture settings: `cgc_sharpness`, `cgc_screen_shape`, `cgc_wide_menus`, `cgc_smooth_edges`,
+  `cgc_soft_picture`, `cgc_colors`. The sharper TV pictures and textures sit beside main memory's
+  copies (`src/gx/sharp.rs`); states stay at console size and load at any sharpness.
+- JIT: `src/jit/compile.rs` compiles almost everything games use. Quantised loads and stores are
+  compiled for the number type in the GQR at that moment and checked each time. Tests:
+  `jit_blocks_match_the_interpreter` (`CGC_JIT_BLOCKS`, `CGC_JIT_SEED` for longer runs; 2 million blocks
+  passed) and `ordinary_values_stay_native`. Also run them as real ARM code:
+  `cargo test --target aarch64-unknown-linux-gnu --lib -- jit` with qemu-aarch64 as the runner. That
+  found LLVM joining fnmadd's sign change into one instruction (wrong zero sign, `negate_sum`).
+- Left: `fres`/`frsqrte` give the exact value, not the chip's table; rounding modes other than nearest
+  only in fctiw; register allocation in the JIT (every instruction still loads and stores its
+  registers). Nothing here has run on a phone or with a shop game.
+
 GameCube memory cards: cGC now has both GameCube memory-card slots and all
 three Nintendo card capacities: 59 blocks (512 KiB), 251 (2 MiB) and 1019 (8 MiB). Slots A and B
 have separate EXI traffic, completion interrupts, save-state command state and SRAM flash IDs.

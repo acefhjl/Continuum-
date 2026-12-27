@@ -383,7 +383,7 @@ impl FastCpu {
                 stats.not_compiled[4] += 1;
                 return None;
             }
-            match jit.compile(pc, &block.ops) {
+            match jit.compile(pc, &block.ops, &cpu.gqr) {
                 Some(n) => block.native = Some(n),
                 None => {
                     self.reset_jit();

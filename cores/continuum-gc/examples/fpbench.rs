@@ -3,6 +3,9 @@
 //! fast interpreter, in millions of instructions a second. Our own program, hand-assembled.
 //!
 //! cargo run --release --example fpbench
+//!
+//! CGC_LOOP=game runs another loop instead: what game code does around the maths (whole-number
+//! vertices, compares, selects, reciprocals, conversions, tables, carries).
 use continuum_gc::bus::Bus;
 use continuum_gc::disc::Console;
 use continuum_gc::dol::{Executable, Section};
@@ -31,21 +34,50 @@ fn main() {
         ori(6, 6, 1000),
         (31 << 26) | (6 << 21) | (9 << 16) | (467 << 1), // mtctr r6
     ];
+    let game = std::env::var("CGC_LOOP").is_ok_and(|v| v == "game");
+    if game {
+        // GQR1: s16 with 8 bits of fraction, both ways.
+        let q = 0x0807_0807u32;
+        code.extend([lis(7, q >> 16), ori(7, 7, q & 0xFFFF), (31 << 26) | (7 << 21) | (17 << 16) | (28 << 11) | (467 << 1)]);
+    }
     let top = code.len();
-    code.extend([
-        psq(56, 1, 3, 0),           // psq_l f1, 0(r3)
-        psq(56, 2, 3, 8),           // psq_l f2, 8(r3)
-        psq(56, 3, 3, 40),          // psq_l f3, 40(r3)
-        ps(29, 6, 1, 3, 4),         // ps_madd f6, f1, f4, f3
-        ps(14, 8, 2, 6, 5),         // ps_madds0 f8, f2, f5, f6
-        ps(10, 9, 8, 6, 8),         // ps_sum0 f9, f8, f8, f6
-        ps(25, 10, 9, 0, 7),        // ps_mul f10, f9, f7
-        fp59(29, 11, 1, 3, 2),      // fmadds f11, f1, f2, f3
-        fp59(25, 12, 11, 0, 4),     // fmuls f12, f11, f4
-        fp59(21, 13, 12, 1, 0),     // fadds f13, f12, f1
-        psq(60, 10, 4, 0),          // psq_st f10, 0(r4)
-        psq(60, 9, 4, 8),           // psq_st f9, 8(r4)
-    ]);
+    let x = |op: u32, d: u32, a: u32, b: u32, xo: u32| (op << 26) | (d << 21) | (a << 16) | (b << 11) | (xo << 1);
+    if game {
+        code.extend([
+            psq(56, 1, 3, 0x1000),      // psq_l f1, 0(r3), 0, qr1
+            psq(56, 2, 3, 0x1004),
+            ps(29, 3, 1, 4, 2),         // ps_madd f3, f1, f2, f4
+            (14 << 26) | (8 << 21) | 8, // li r8, 8
+            x(31, 9, 3, 8, 535),        // lfsx f9, r3, r8
+            x(63, 0, 9, 3, 0),          // fcmpu cr0, f9, f3
+            x(63, 10, 9, 3, 23) | (9 << 6), // fsel f10, f9, f9, f3
+            x(59, 11, 0, 9, 24),        // fres f11, f9
+            x(63, 12, 0, 11, 12),       // frsp f12, f11
+            x(63, 13, 0, 10, 15),       // fctiwz f13, f10
+            x(31, 13, 4, 8, 983),       // stfiwx f13, r4, r8
+            x(31, 10, 4, 8, 23),        // lwzx r10, r4, r8
+            x(31, 11, 10, 8, 10),       // addc r11, r10, r8
+            x(31, 12, 10, 8, 138),      // adde r12, r10, r8
+            x(31, 12, 11, 2, 824),      // srawi r11, r12, 2
+            x(31, 12, 11, 10, 235),     // mullw r12, r11, r10
+            psq(60, 3, 4, 0x1000),      // psq_st f3, 0(r4), 0, qr1
+        ]);
+    } else {
+        code.extend([
+            psq(56, 1, 3, 0),           // psq_l f1, 0(r3)
+            psq(56, 2, 3, 8),           // psq_l f2, 8(r3)
+            psq(56, 3, 3, 40),          // psq_l f3, 40(r3)
+            ps(29, 6, 1, 3, 4),         // ps_madd f6, f1, f4, f3
+            ps(14, 8, 2, 6, 5),         // ps_madds0 f8, f2, f5, f6
+            ps(10, 9, 8, 6, 8),         // ps_sum0 f9, f8, f8, f6
+            ps(25, 10, 9, 0, 7),        // ps_mul f10, f9, f7
+            fp59(29, 11, 1, 3, 2),      // fmadds f11, f1, f2, f3
+            fp59(25, 12, 11, 0, 4),     // fmuls f12, f11, f4
+            fp59(21, 13, 12, 1, 0),     // fadds f13, f12, f1
+            psq(60, 10, 4, 0),          // psq_st f10, 0(r4)
+            psq(60, 9, 4, 8),           // psq_st f9, 8(r4)
+        ]);
+    }
     let back = -4 * (code.len() - top) as i32;
     code.push((16 << 26) | (16 << 21) | (back as u32 & 0xFFFC)); // bdnz top
     code.push((18 << 26) | ((-4 * code.len() as i32) as u32 & 0x03FF_FFFC)); // b start

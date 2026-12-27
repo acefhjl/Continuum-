@@ -180,10 +180,11 @@ impl Jit {
     }
 
     /// Compiles the block at effective address `ea`. None when the code area is full: then
-    /// `reset` and forget every `Native`.
-    pub fn compile(&mut self, ea: u32, ops: &[Op]) -> Option<Native> {
+    /// `reset` and forget every `Native`. `gqr` is the quantisation registers now (see
+    /// `compile`).
+    pub fn compile(&mut self, ea: u32, ops: &[Op], gqr: &[u32; 8]) -> Option<Native> {
         let insts: Vec<Inst> = ops.iter().enumerate().map(|(k, op)| Inst { ea: ea.wrapping_add(4 * k as u32), op }).collect();
-        let c = compile(&insts, true);
+        let c = compile(&insts, true, gqr);
         if self.used + c.code.len() > self.backend.capacity() {
             return None;
         }

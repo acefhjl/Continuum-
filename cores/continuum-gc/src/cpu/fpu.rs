@@ -135,6 +135,14 @@ pub fn round_c25(b: u64) -> u64 {
     (b & 0xFFFF_FFFF_F800_0000).wrapping_add(b & 0x0800_0000)
 }
 
+/// The sign change at the end of fnmadd and fnmsub, kept apart from the multiply-add: on ARM the
+/// compiler otherwise joins the two into one instruction that negates the product and the
+/// addend instead of the sum, and a sum of exactly zero then comes out with the wrong sign.
+#[inline(always)]
+fn negate_sum(bits: u64) -> u64 {
+    std::hint::black_box(bits) ^ (1 << 63)
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Op {
     Add,
@@ -229,7 +237,7 @@ impl Cpu {
         };
         let mut bits = r.to_bits();
         if let Op::Madd { neg: true, .. } = op {
-            bits ^= 1 << 63;
+            bits = negate_sum(bits);
         }
         if single {
             bits = round_single(bits);
@@ -321,7 +329,7 @@ impl Cpu {
         let mut bits = r.to_bits();
         if let Op::Madd { neg: true, .. } = op {
             if !r.is_nan() {
-                bits ^= 1 << 63;
+                bits = negate_sum(bits);
             }
         }
         if single {
@@ -559,7 +567,7 @@ impl Cpu {
         if let Some((r0, r1)) = result {
             self.ps0[d] = r0;
             self.ps1[d] = r1;
-            if !matches!(xo10, 40 | 72 | 136 | 264 | 528 | 560 | 592 | 624) || (i >> 1) & 0x1F == 23 {
+            if !matches!(xo10, 40 | 72 | 136 | 264 | 528 | 560 | 592 | 624) && (i >> 1) & 0x1F != 23 {
                 self.set_fprf(r0);
             }
         }

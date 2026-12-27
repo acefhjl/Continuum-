@@ -15,6 +15,10 @@
   pattern. Both drawers; 400 random scenes that use none of them come out as before.
 - New Core settings, Picture: Sharpness (up to 4x), Screen shape (16:9, or a wider view), menus in it,
   Smooth edges, Soft picture, Colors. The defaults look like the console.
+- The native engine (JIT) does the rest of the decimal-number instructions itself: compares, rounding,
+  conversions, reciprocals, whole-number vertices, indexed loads and stores, and the whole-number
+  instructions around them. A loop of that kind runs about 6 times faster under qemu, the paired-maths
+  loop about 1.1 times. **Never timed on a phone.** Also fixed: a zero with the wrong sign, only on ARM.
 - Achievements and memory search work with GameCube games, compressed discs (CISO, RVZ) included. Tested
   through the app's own calls with a small disc of our own. **Built, untested**: no real game, no phone.
 

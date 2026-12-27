@@ -7,6 +7,22 @@ Every older section is history. Do not ask the 192 passes again.
 No discs, no swapping discs, no second phone, no online, until they say otherwise. The TV check
 is still open.
 
+## Next install, not built yet: GameCube (27 December 2026)
+
+GameCube has to be showing (Settings, About, tap Version 7 times).
+
+1. Open a GameCube game you know and play a few minutes. It looks and plays as before, or faster. If
+   something looks wrong, tell me the game and the spot.
+2. With JIT on: the same busy spot as before, with the speed read-out showing. Tell me the number.
+3. ⋯, Core settings, Picture, "Sharpness" on 2x, then close the game and open it again. Edges and 3D are
+   sharper. If it slows down, go back to Original.
+4. "Screen shape": 16:9 if the game has its own widescreen choice (turn that on too), or the wider view
+   if it hasn't. Close and open the game. The wider view can show things popping in at the sides.
+5. "Smooth edges", "Soft picture" and "Colors" change the picture right away. Keep what you like.
+6. ⋯, memory search: look for a number you can see, like your lives, lose one, search again. It narrows down.
+7. If you use achievements: a GameCube game signs in and shows its list.
+8. Load a GameCube save state from before this install. It carries on.
+
 ## Next install, not built yet: arcade (27 December 2026)
 
 Only with arcade games you have. The zip keeps its own name, like galaga.zip.

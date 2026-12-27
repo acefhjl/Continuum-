@@ -5,18 +5,19 @@
 //! x22 = main memory, x23 = the code-page bitmap and x25 = the budget left.
 //!
 //! Every instruction is either compiled natively (integer arithmetic and logic, rotates,
-//! compares, LR/CTR moves, loads and stores with an inline main-memory path, branches) or
-//! runs the fast interpreter's own handler for it through one helper call. The native code
-//! does exactly what that handler does; whenever its quick path does not apply (an address
-//! outside the standard block mapping, a page holding cached code), it calls the handler too.
-//! So the results are the fast interpreter's, which are the plain interpreter's.
+//! compares, condition bits, LR/CTR/XER moves, floating point and paired singles, loads and
+//! stores of every kind games use with an inline main-memory path, branches) or runs the fast
+//! interpreter's own handler for it through one helper call. The native code does exactly what
+//! that handler does; whenever its quick path does not apply (an address outside the standard
+//! block mapping, a page holding cached code, a NaN), it calls the handler too. So the results
+//! are the fast interpreter's, which are the plain interpreter's.
 //!
 //! Blocks chain: an exit whose target is known can be patched (by the runtime) to jump
 //! straight into the target block's second entry, which skips the register set-up and first
 //! checks that the budget left covers the whole block (else it returns, with the PC at its
 //! start, for the runtime to finish exactly as the interpreter would).
 
-use super::a64::{Asm, Cond, Shift, R};
+use super::a64::{Asm, Cond, Shift, R, ZR};
 use crate::cpu::fast_ops::{ends_block, Op};
 use crate::cpu::Cpu;
 use std::mem::offset_of;
@@ -124,6 +125,8 @@ struct Ctx {
     to_epilogue: Vec<(usize, Cond)>,
     links: Vec<(usize, u32)>,
     fast_mem: bool,
+    /// The quantisation registers when the block was compiled.
+    gqr: [u32; 8],
 }
 
 #[derive(Clone, Copy)]
@@ -219,6 +222,43 @@ impl Ctx {
         self.a.bfi(false, 5, 1, 28 - 4 * field, 4);
         self.str(5, off_cr());
     }
+    /// XER[CA] = the carry flag (of an ADDS or SUBS: PowerPC's carry is the same one).
+    fn set_ca(&mut self) {
+        self.a.cset(false, 2, Cond::Hs);
+        self.set_ca_from(2);
+    }
+    /// XER[CA] = bit 0 of `r`.
+    fn set_ca_from(&mut self, r: R) {
+        self.ldr(4, off_xer());
+        self.a.bfi(false, 4, r, 29, 1);
+        self.str(4, off_xer());
+    }
+    /// The carry flag = XER[CA].
+    fn get_ca(&mut self) {
+        self.ldr(4, off_xer());
+        self.a.ubfx(false, 4, 4, 29, 1);
+        self.a.cmp_imm(false, 4, 1);
+    }
+    /// w0 = w0 op w1: and, andc, or, orc, xor, nor, nand, eqv, by their extended opcode (31's,
+    /// or 19's for the same operation on condition bits).
+    fn logic_op(&mut self, xo: u32) {
+        match xo {
+            28 | 257 => self.a.and(false, 0, 0, 1),
+            60 | 129 => self.a.bic(false, 0, 0, 1),
+            444 | 449 => self.a.orr(false, 0, 0, 1),
+            412 | 417 => self.a.orn(false, 0, 0, 1),
+            316 | 193 => self.a.eor(false, 0, 0, 1),
+            124 | 33 => {
+                self.a.orr(false, 0, 0, 1);
+                self.a.mvn(false, 0, 0);
+            }
+            476 | 225 => {
+                self.a.and(false, 0, 0, 1);
+                self.a.mvn(false, 0, 0);
+            }
+            _ => self.a.eon(false, 0, 0, 1),
+        }
+    }
     /// CR0 from the 32-bit result in `r`.
     fn cr0(&mut self, r: R) {
         self.a.cmp_imm(false, r, 0);
@@ -251,8 +291,11 @@ fn eor_top_bit(rd: R, rn: R) -> u32 {
     0x5201_0000 | (rn << 5) | rd
 }
 
-pub fn compile(insts: &[Inst], fast_mem: bool) -> Compiled {
-    let mut c = Ctx { a: Asm::new(), exits: Vec::new(), to_epilogue: Vec::new(), links: Vec::new(), fast_mem };
+/// Compiles a block. `gqr` is what the quantisation registers hold now: the quantised loads and
+/// stores are compiled for the number type they name (the code checks it is still that one, and
+/// reads the scale each time), since games set them up long before the code that uses them.
+pub fn compile(insts: &[Inst], fast_mem: bool, gqr: &[u32; 8]) -> Compiled {
+    let mut c = Ctx { a: Asm::new(), exits: Vec::new(), to_epilogue: Vec::new(), links: Vec::new(), fast_mem, gqr: *gqr };
     // Prologue (the entry the runtime calls).
     c.a.stp_pre(29, 30, 31, -16);
     c.a.stp_pre(19, 20, 31, -16);
@@ -367,7 +410,7 @@ fn native(c: &mut Ctx, ins: &Inst, count: u32) -> bool {
             c.add_imm32(0, 0, op.imm, 1);
             c.store_gpr(0, d);
         }
-        24 | 25 | 26 | 27 => {
+        24..=27 => {
             // ori, oris, xori, xoris
             c.load_gpr(0, d);
             c.a.mov_imm(false, 1, op.imm as u64);
@@ -425,8 +468,46 @@ fn native(c: &mut Ctx, ins: &Inst, count: u32) -> bool {
         }
         31 => return native31(c, ins, count),
         59 | 63 if fp_kind(i).is_some() => fp_native(c, ins, count),
+        59 | 63 | 4 if fp_other(i).is_some() => fp_other_native(c, ins, count),
         48..=55 | 56 | 57 | 60 | 61 if c.fast_mem => fp_mem(c, ins, count),
+        4 if c.fast_mem && matches!((i >> 1) & 0x3F, 6 | 7 | 38 | 39) && (i >> 1) & 0x3FF != 1014 => fp_mem(c, ins, count),
         4 if ps_kind(i).is_some() => ps_native(c, ins, count),
+        46 | 47 if c.fast_mem => multiple(c, ins, count),
+        7 => {
+            // mulli
+            c.load_gpr(0, a);
+            c.a.mov_imm(false, 1, op.imm as u64);
+            c.a.mul(false, 0, 0, 1);
+            c.store_gpr(0, d);
+        }
+        8 | 12 | 13 => {
+            // subfic, addic, addic.
+            c.load_gpr(0, a);
+            c.a.mov_imm(false, 1, op.imm as u64);
+            if i >> 26 == 8 {
+                c.a.subs(false, 0, 1, 0);
+            } else {
+                c.a.adds(false, 0, 0, 1);
+            }
+            c.set_ca();
+            c.store_gpr(0, d);
+            if i >> 26 == 13 {
+                c.cr0(0);
+            }
+        }
+        23 => {
+            // rlwnm: left by n is right by -n (the processor takes the amount modulo 32)
+            c.load_gpr(0, d);
+            c.load_gpr(1, b);
+            c.a.sub(false, 1, ZR, 1);
+            c.a.rorv(false, 0, 0, 1);
+            c.a.mov_imm(false, 1, op.imm as u64);
+            c.a.and(false, 0, 0, 1);
+            c.store_gpr(0, a);
+            if rec {
+                c.cr0(0);
+            }
+        }
         32 | 34 | 40 | 42 | 33 | 35 | 41 | 43 if c.fast_mem && !update_invalid(op) => {
             let n = match i >> 26 {
                 32 | 33 => 4,
@@ -473,6 +554,22 @@ fn native(c: &mut Ctx, ins: &Inst, count: u32) -> bool {
         19 => match (i >> 1) & 0x3FF {
             16 => branch_cond(c, ins, count, d as u32, a as u32, true, None, i & 1 != 0),
             528 => branch_cond(c, ins, count, d as u32, a as u32, false, None, i & 1 != 0),
+            0 => {
+                // mcrf
+                c.ldr(5, off_cr());
+                c.a.ubfx(false, 1, 5, 28 - 4 * (a as u32 >> 2), 4);
+                c.a.bfi(false, 5, 1, 28 - 4 * (d as u32 >> 2), 4);
+                c.str(5, off_cr());
+            }
+            xo @ (33 | 129 | 193 | 225 | 257 | 289 | 417 | 449) => {
+                // crnor, crandc, crxor, crnand, crand, creqv, crorc, cror
+                c.ldr(5, off_cr());
+                c.a.ubfx(false, 0, 5, 31 - a as u32, 1);
+                c.a.ubfx(false, 1, 5, 31 - b as u32, 1);
+                c.logic_op(xo);
+                c.a.bfi(false, 5, 0, 31 - d as u32, 1);
+                c.str(5, off_cr());
+            }
             _ => return false,
         },
         _ => return false,
@@ -775,110 +872,169 @@ fn double_to_single(c: &mut Ctx, dst: R, src: R, slow: &mut SlowSites) {
     c.a.patch(to_end, w);
 }
 
-/// lfs, lfd, stfs, stfd and their update forms; psq_l and psq_st (and update forms) when the
-/// GQR says plain floats. Inline inside the data window, the handler otherwise, exactly as
-/// the handlers do them.
+/// What a floating-point load or store moves.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FpMem {
+    /// lfs, stfs: a single (a load fills both halves).
+    Single,
+    /// lfd, stfd.
+    Double,
+    /// stfiwx: the low word as it is.
+    Word,
+    /// psq_l, psq_st: one or two numbers (`one`) in the form GQR `q` names.
+    Quant { one: bool, q: u32 },
+}
+
+/// The floating-point loads and stores: lfs, lfd, stfs, stfd, stfiwx, psq_l and psq_st, with a
+/// displacement or an index, and their update forms. Inline inside the data window, the handler
+/// otherwise, exactly as the handlers do them.
 fn fp_mem(c: &mut Ctx, ins: &Inst, count: u32) {
     let op = ins.op;
     let i = op.inst;
-    let opc = i >> 26;
-    let (d, a) = (op.d, op.a);
-    let psq = matches!(opc, 56 | 57 | 60 | 61);
-    let update = matches!(opc, 49 | 51 | 53 | 55 | 57 | 61);
-    let store = matches!(opc, 52..=55 | 60 | 61);
+    let (d, a, b) = (op.d, op.a, op.b);
+    let quant_d = FpMem::Quant { one: (i >> 15) & 1 != 0, q: (i >> 12) & 7 };
+    let disp = ((i as i16) as i32) as u32;
+    let disp_q = (((i & 0xFFF) << 20) as i32 >> 20) as u32;
+    // What, whether it stores, whether it updates rA, and the displacement (None: rB).
+    let (what, store, update, disp) = match i >> 26 {
+        48 | 49 => (FpMem::Single, false, i >> 26 == 49, Some(disp)),
+        50 | 51 => (FpMem::Double, false, i >> 26 == 51, Some(disp)),
+        52 | 53 => (FpMem::Single, true, i >> 26 == 53, Some(disp)),
+        54 | 55 => (FpMem::Double, true, i >> 26 == 55, Some(disp)),
+        56 | 57 => (quant_d, false, i >> 26 == 57, Some(disp_q)),
+        60 | 61 => (quant_d, true, i >> 26 == 61, Some(disp_q)),
+        4 => {
+            let xo = (i >> 1) & 0x3F;
+            (FpMem::Quant { one: (i >> 10) & 1 != 0, q: (i >> 7) & 7 }, xo & 1 != 0, xo >= 38, None)
+        }
+        _ => {
+            let xo = (i >> 1) & 0x3FF;
+            let what = match xo {
+                983 => FpMem::Word,
+                535 | 567 | 663 | 695 => FpMem::Single,
+                _ => FpMem::Double,
+            };
+            (what, xo >= 663, matches!(xo, 567 | 631 | 695 | 759), None)
+        }
+    };
     let mut slow = SlowSites(Vec::new());
     // Floating point on (and paired singles, for psq).
     c.ldr(0, off_msr());
     slow.add(c, Slow::Bit(false, 0, 13));
-    let w_one = (i >> 15) & 1 != 0;
-    if psq {
+    // The number type a quantised access is compiled for: 0 for plain floats.
+    let mut ty = 0;
+    if let FpMem::Quant { q, .. } = what {
         c.ldr(0, off_hid2());
         slow.add(c, Slow::Bit(false, 0, 29));
-        // Plain floats only: the load type is GQR bits 16-18, the store type bits 0-2.
-        c.ldr(2, gqr((i >> 12) & 7));
-        c.a.ubfx(false, 2, 2, if store { 0 } else { 16 }, 3);
-        c.a.cmp_imm(false, 2, 4);
-        slow.add(c, Slow::Cond(Cond::Hs));
+        // The load type is GQR bits 16-18, the store type bits 0-2. w10 keeps the GQR.
+        let at = if store { 0 } else { 16 };
+        ty = (c.gqr[q as usize] >> at) & 7;
+        c.ldr(10, gqr(q));
+        c.a.ubfx(false, 2, 10, at, 3);
+        if ty < 4 {
+            ty = 0;
+            c.a.cmp_imm(false, 2, 4);
+            slow.add(c, Slow::Cond(Cond::Hs));
+        } else {
+            c.a.cmp_imm(false, 2, ty);
+            slow.add(c, Slow::Cond(Cond::Ne));
+        }
     }
     // The address.
-    let disp = if psq { (((i & 0xFFF) << 20) as i32 >> 20) as u32 } else { op.imm };
     if update || a != 0 {
         c.load_gpr(0, a);
     } else {
         c.a.mov_imm(false, 0, 0);
     }
-    c.add_imm32(0, 0, disp, 1);
-    let n = match opc {
-        48 | 49 | 52 | 53 => 4,
-        50 | 51 | 54 | 55 => 8,
-        _ => {
-            if w_one {
-                4
+    match disp {
+        Some(v) => c.add_imm32(0, 0, v, 1),
+        None => {
+            c.load_gpr(1, b);
+            c.a.add(false, 0, 0, 1);
+        }
+    }
+    // Bytes per number of a quantised type.
+    let size = match ty {
+        4 | 6 => 1,
+        5 | 7 => 2,
+        _ => 4,
+    };
+    let n = match what {
+        FpMem::Single | FpMem::Word => 4,
+        FpMem::Double => 8,
+        FpMem::Quant { one, .. } => {
+            if one {
+                size
             } else {
-                8
+                2 * size
             }
         }
     };
     window(c, n, &mut slow);
-    if !store {
-        if n == 4 {
-            c.a.ldr_w_reg(3, MEM, 1);
-            c.a.rev_w(3, 3);
-        } else {
-            c.a.ldr_x_reg(3, MEM, 1);
-            c.a.rev_x(3, 3);
-        }
-        match opc {
-            48 | 49 => {
-                single_to_double(c, 7, 3, &mut slow);
-                c.a.str_x_any(7, CPU, ps0(d), 16);
-                c.a.str_x_any(7, CPU, ps1(d), 16);
+    if store {
+        not_code_page(c, n, &mut slow);
+    }
+    match what {
+        FpMem::Quant { one, .. } if ty != 0 => {
+            if store {
+                quant_store(c, d, one, ty);
+            } else {
+                quant_load(c, d, one, ty);
             }
-            50 | 51 => c.a.str_x_any(3, CPU, ps0(d), 16),
-            _ => {
-                if w_one {
-                    single_to_double(c, 7, 3, &mut slow);
-                    c.a.mov_imm(true, 8, 1.0f64.to_bits());
-                } else {
+        }
+        _ if !store => {
+            if n == 4 {
+                c.a.ldr_w_reg(3, MEM, 1);
+                c.a.rev_w(3, 3);
+            } else {
+                c.a.ldr_x_reg(3, MEM, 1);
+                c.a.rev_x(3, 3);
+            }
+            match what {
+                FpMem::Double => c.a.str_x_any(3, CPU, ps0(d), 16),
+                FpMem::Quant { one: false, .. } => {
                     // Two singles: the first is the high word.
                     c.a.lsr_imm(true, 6, 3, 32);
                     single_to_double(c, 7, 6, &mut slow);
                     c.a.mov(false, 6, 3);
                     single_to_double(c, 8, 6, &mut slow);
+                    c.a.str_x_any(7, CPU, ps0(d), 16);
+                    c.a.str_x_any(8, CPU, ps1(d), 16);
                 }
-                c.a.str_x_any(7, CPU, ps0(d), 16);
-                c.a.str_x_any(8, CPU, ps1(d), 16);
+                _ => {
+                    single_to_double(c, 7, 3, &mut slow);
+                    c.a.str_x_any(7, CPU, ps0(d), 16);
+                    if what != FpMem::Single {
+                        c.a.mov_imm(true, 7, 1.0f64.to_bits());
+                    }
+                    c.a.str_x_any(7, CPU, ps1(d), 16);
+                }
             }
         }
-    } else {
-        not_code_page(c, n, &mut slow);
-        match opc {
-            52 | 53 => {
-                c.a.ldr_x_any(2, CPU, ps0(d), 16);
-                double_to_single(c, 3, 2, &mut slow);
+        FpMem::Double => {
+            c.a.ldr_x_any(3, CPU, ps0(d), 16);
+            c.a.rev_x(3, 3);
+            c.a.str_x_reg(3, MEM, 1);
+        }
+        FpMem::Word => {
+            c.a.ldr_x_any(3, CPU, ps0(d), 16);
+            c.a.rev_w(3, 3);
+            c.a.str_w_reg(3, MEM, 1);
+        }
+        _ => {
+            c.a.ldr_x_any(2, CPU, ps0(d), 16);
+            double_to_single(c, 3, 2, &mut slow);
+            if n == 4 {
                 c.a.rev_w(3, 3);
                 c.a.str_w_reg(3, MEM, 1);
-            }
-            54 | 55 => {
-                c.a.ldr_x_any(3, CPU, ps0(d), 16);
+            } else {
+                c.a.ldr_x_any(2, CPU, ps1(d), 16);
+                double_to_single(c, 7, 2, &mut slow);
+                // First value in the high word.
+                c.a.lsl_imm(true, 3, 3, 32);
+                c.a.orr(true, 3, 3, 7);
                 c.a.rev_x(3, 3);
                 c.a.str_x_reg(3, MEM, 1);
-            }
-            _ => {
-                c.a.ldr_x_any(2, CPU, ps0(d), 16);
-                double_to_single(c, 3, 2, &mut slow);
-                if w_one {
-                    c.a.rev_w(3, 3);
-                    c.a.str_w_reg(3, MEM, 1);
-                } else {
-                    c.a.ldr_x_any(2, CPU, ps1(d), 16);
-                    double_to_single(c, 7, 2, &mut slow);
-                    // First value in the high word.
-                    c.a.lsl_imm(true, 3, 3, 32);
-                    c.a.orr(true, 3, 3, 7);
-                    c.a.rev_x(3, 3);
-                    c.a.str_x_reg(3, MEM, 1);
-                }
             }
         }
     }
@@ -886,6 +1042,342 @@ fn fp_mem(c: &mut Ctx, ins: &Inst, count: u32) {
         c.store_gpr(0, a);
     }
     slow.finish(c, ins, count);
+}
+
+/// The scale of GQR w10 as a single in s3: 2 to the power of the six-bit signed number at bit
+/// `at`, or of its negative.
+fn quant_scale(c: &mut Ctx, at: u32, negative: bool) {
+    c.a.sbfx(false, 2, 10, at, 6);
+    c.a.mov_imm(false, 4, 127);
+    if negative {
+        c.a.sub(false, 2, 4, 2);
+    } else {
+        c.a.add(false, 2, 4, 2);
+    }
+    c.a.lsl_imm(false, 2, 2, 23);
+    c.a.fmov_s_w(3, 2);
+}
+
+/// A quantised load of type `ty` (4 to 7: u8, u16, s8, s16) from offset w1: whole numbers times
+/// two to minus the scale, or 1.0 for the second half when there is only one.
+fn quant_load(c: &mut Ctx, d: u8, one: bool, ty: u32) {
+    let (wide, signed) = (ty & 1 != 0, ty >= 6);
+    quant_scale(c, 24, true);
+    // The first number goes to the high end of w3's low half or word, as in memory.
+    match (wide, one) {
+        (false, true) => c.a.ldrb_reg(3, MEM, 1),
+        (false, false) => c.a.ldrh_reg(3, MEM, 1),
+        (true, true) => {
+            c.a.ldrh_reg(3, MEM, 1);
+            c.a.rev16_w(3, 3);
+        }
+        (true, false) => {
+            c.a.ldr_w_reg(3, MEM, 1);
+            c.a.rev_w(3, 3);
+        }
+    }
+    let width = if wide { 16 } else { 8 };
+    for half in 0..2 {
+        if half == 1 && one {
+            c.a.mov_imm(true, 7, 1.0f64.to_bits());
+        } else {
+            // Bytes were loaded without swapping: the first is the low one.
+            let at = if one || (half == 0) != wide { 0 } else { width };
+            if signed {
+                c.a.sbfx(false, 7, 3, at, width);
+            } else {
+                c.a.ubfx(false, 7, 3, at, width);
+            }
+            c.a.scvtf_s_w(0, 7);
+            c.a.fmul_s(0, 0, 3);
+            c.a.fcvt_d_s(0, 0);
+            c.a.fmov_x_d(7, 0);
+        }
+        c.a.str_x_any(7, CPU, if half == 0 { ps0(d) } else { ps1(d) }, 16);
+    }
+}
+
+/// A quantised store of type `ty` to offset w1: each half as a single times two to the scale,
+/// toward zero, held to the type's range (a NaN gives 0).
+fn quant_store(c: &mut Ctx, s: u8, one: bool, ty: u32) {
+    let (wide, signed) = (ty & 1 != 0, ty >= 6);
+    quant_scale(c, 8, false);
+    let (lo, hi) = match (wide, signed) {
+        (false, false) => (0i32, 0xFF),
+        (true, false) => (0, 0xFFFF),
+        (false, true) => (-0x80, 0x7F),
+        (true, true) => (-0x8000, 0x7FFF),
+    };
+    c.a.mov_imm(false, 11, lo as u32 as u64);
+    c.a.mov_imm(false, 12, hi as u64);
+    let mut put = |src: u32, r: R| {
+        c.a.ldr_x_any(2, CPU, src, 16);
+        c.a.fmov_d_x(0, 2);
+        c.a.fcvt_s_d(0, 0);
+        c.a.fmul_s(0, 0, 3);
+        c.a.fcvtzs_w_s(r, 0);
+        c.a.cmp(false, r, 11);
+        c.a.csel(false, r, 11, r, Cond::Lt);
+        c.a.cmp(false, r, 12);
+        c.a.csel(false, r, 12, r, Cond::Gt);
+    };
+    put(ps0(s), 3);
+    if !one {
+        put(ps1(s), 7);
+    }
+    match (wide, one) {
+        (false, true) => c.a.strb_reg(3, MEM, 1),
+        (false, false) => {
+            c.a.bfi(false, 3, 7, 8, 8);
+            c.a.strh_reg(3, MEM, 1);
+        }
+        (true, true) => {
+            c.a.rev16_w(3, 3);
+            c.a.strh_reg(3, MEM, 1);
+        }
+        (true, false) => {
+            c.a.bfi(false, 7, 3, 16, 16);
+            c.a.rev_w(7, 7);
+            c.a.str_w_reg(7, MEM, 1);
+        }
+    }
+}
+
+/// lmw and stmw: rD (rS) to r31, words in a row, when they all lie in one page of the data
+/// window (and, for a store, in one 2 KB stretch with no cached code in the lines it covers).
+fn multiple(c: &mut Ctx, ins: &Inst, count: u32) {
+    let op = ins.op;
+    let i = op.inst;
+    let n = 4 * (32 - op.d as u32);
+    let mut slow = SlowSites(Vec::new());
+    c.load_ra0(0, op.a);
+    c.add_imm32(0, 0, ((i as i16) as i32) as u32, 1);
+    window(c, n, &mut slow);
+    // The window's limit leaves room for 8 bytes only; a page that starts inside it is whole.
+    if i >> 26 == 47 {
+        c.a.ubfx(false, 4, 1, 0, 11);
+        c.a.cmp_imm(false, 4, 0x800 - n);
+        slow.add(c, Slow::Cond(Cond::Hi));
+        c.a.lsr_imm(false, 4, 1, 11);
+        c.a.ldr_x_reg_lsl3(5, PAGES, 4);
+        c.a.lsr_imm(false, 6, 1, 5);
+        c.a.lsrv(true, 5, 5, 6);
+        // Up to 124 bytes from anywhere in a line reach at most five lines.
+        c.a.ubfx(true, 9, 5, 0, 5);
+        c.a.cmp_imm(false, 9, 0);
+        slow.add(c, Slow::Cond(Cond::Ne));
+    }
+    c.a.add(true, 1, MEM, 1);
+    for (k, r) in (op.d..32).enumerate() {
+        if i >> 26 == 46 {
+            c.a.ldr_w(3, 1, 0);
+            c.a.rev_w(3, 3);
+            c.store_gpr(3, r);
+        } else {
+            c.load_gpr(3, r);
+            c.a.rev_w(3, 3);
+            c.a.str_w(3, 1, 0);
+        }
+        if k as u32 * 4 + 4 < n {
+            c.a.add_imm(true, 1, 1, 4);
+        }
+    }
+    slow.finish(c, ins, count);
+}
+
+/// The floating-point instructions that are not plain arithmetic, when the JIT does them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FpOther {
+    /// fcmpu, fcmpo, ps_cmpu0/o0 (half 0) and ps_cmpu1/o1 (half 1).
+    Compare(u8),
+    /// frsp.
+    Round,
+    /// fctiw, and fctiwz (toward zero).
+    ToInt(bool),
+    /// fsel, ps_sel.
+    Select,
+    /// fres, ps_res.
+    Reciprocal,
+    /// frsqrte, ps_rsqrte.
+    RootReciprocal,
+    /// mffs.
+    Status,
+}
+
+fn fp_other(i: u32) -> Option<FpOther> {
+    let (op, xo5, xo10) = (i >> 26, (i >> 1) & 0x1F, (i >> 1) & 0x3FF);
+    Some(match (op, xo5) {
+        (59, 24) | (4, 24) => FpOther::Reciprocal,
+        (63, 26) | (4, 26) => FpOther::RootReciprocal,
+        (63, 23) | (4, 23) => FpOther::Select,
+        (63, _) => match xo10 {
+            0 | 32 => FpOther::Compare(0),
+            12 => FpOther::Round,
+            14 => FpOther::ToInt(false),
+            15 => FpOther::ToInt(true),
+            583 => FpOther::Status,
+            _ => return None,
+        },
+        (4, _) => match xo10 {
+            0 | 32 => FpOther::Compare(0),
+            64 | 96 => FpOther::Compare(1),
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+/// Compares, rounding to single, conversion to a whole number, select and the two reciprocals
+/// natively. A NaN, a zero divisor, the root of a number that is not positive, a conversion that
+/// does not fit and an infinite result (they set flags, or their class is not one the native
+/// classifier does) run the handler.
+fn fp_other_native(c: &mut Ctx, ins: &Inst, count: u32) {
+    let op = ins.op;
+    let i = op.inst;
+    let what = fp_other(i).expect("checked");
+    let paired = i >> 26 == 4;
+    let (d, a, b, cc) = (op.d, op.a, op.b, ((i >> 6) & 31) as u8);
+    let mut slow = SlowSites(Vec::new());
+    c.ldr(0, off_msr());
+    slow.add(c, Slow::Bit(false, 0, 13));
+    if paired {
+        c.ldr(0, off_hid2());
+        slow.add(c, Slow::Bit(false, 0, 29));
+    }
+    // Loads half `h` of register `r` into both x`x` and d`x`.
+    fn half(c: &mut Ctx, x: R, r: u8, h: u8) {
+        c.a.ldr_x_any(x, CPU, if h == 0 { ps0(r) } else { ps1(r) }, 16);
+        c.a.fmov_d_x(x, x);
+    }
+    let halves = if paired { 2 } else { 1 };
+    // Whether the result's class goes into FPSCR.
+    let mut class = false;
+    match what {
+        FpOther::Compare(h) => {
+            half(c, 1, a, h);
+            half(c, 2, b, h);
+            c.a.fcmp_d(1, 2);
+            slow.add(c, Slow::Cond(Cond::Vs));
+            c.a.cset(false, 1, Cond::Mi);
+            c.a.cset(false, 2, Cond::Gt);
+            c.a.cset(false, 3, Cond::Eq);
+            c.a.addsub_reg(false, false, false, 1, 2, 1, Shift::Lsl, 1);
+            c.a.addsub_reg(false, false, false, 1, 3, 1, Shift::Lsl, 1);
+            c.a.lsl_imm(false, 1, 1, 1);
+            // The field in CR and the low four bits of FPRF.
+            c.set_cr_field(d as u32 >> 2);
+            c.ldr(4, off_fpscr());
+            c.a.bfi(false, 4, 1, 12, 4);
+            c.str(4, off_fpscr());
+            // Compares have no record form.
+            return slow.finish(c, ins, count);
+        }
+        FpOther::Round => {
+            round_single(c, ps0(b), &mut slow);
+            fin_check(c, 0, &mut slow);
+            c.ldr(4, off_fpscr());
+            flush(c);
+            c.a.mov(true, 7, 0);
+            class = true;
+        }
+        FpOther::ToInt(zero) => {
+            half(c, 1, b, 0);
+            c.a.fcmp_d(1, 1);
+            slow.add(c, Slow::Cond(Cond::Vs));
+            c.ldr(4, off_fpscr());
+            if zero {
+                c.a.frintz_d(0, 1);
+            } else {
+                // Rounding to nearest is all but universal; the other ways, the handler.
+                c.a.ubfx(false, 9, 4, 0, 2);
+                c.a.cmp_imm(false, 9, 0);
+                slow.add(c, Slow::Cond(Cond::Ne));
+                c.a.frintn_d(0, 1);
+            }
+            c.a.fcvtzs_x_d(7, 0);
+            c.a.sxtw(9, 7);
+            c.a.cmp(true, 9, 7);
+            slow.add(c, Slow::Cond(Cond::Ne));
+            // Not exact: XX and FI.
+            c.a.mov_imm(false, 11, (1 << 25) | (1 << 17));
+            c.a.orr(false, 11, 4, 11);
+            c.a.fcmp_d(0, 1);
+            c.a.csel(false, 4, 11, 4, Cond::Ne);
+            c.str(4, off_fpscr());
+            c.a.mov_imm(true, 11, 0xFFF8_0000_0000_0000);
+            c.a.mov(false, 7, 7);
+            c.a.orr(true, 7, 7, 11);
+        }
+        FpOther::Select => {
+            for h in 0..halves {
+                let r = if h == 0 { 7 } else { 8 };
+                half(c, 1, a, h);
+                half(c, 2, b, h);
+                half(c, 3, cc, h);
+                // Zero of either sign or more; not a NaN.
+                c.a.fcmp_d_zero(1);
+                c.a.csel(true, r, 3, 2, Cond::Ge);
+            }
+        }
+        FpOther::Reciprocal | FpOther::RootReciprocal => {
+            for h in 0..halves {
+                half(c, 1, b, h);
+                fin_check(c, 1, &mut slow);
+                if what == FpOther::Reciprocal {
+                    c.a.lsl_imm(true, 9, 1, 1);
+                    slow.add(c, Slow::Zero9);
+                } else {
+                    c.a.cmp_imm(true, 1, 0);
+                    slow.add(c, Slow::Cond(Cond::Le));
+                    c.a.fsqrt_d(1, 1);
+                }
+                c.a.mov_imm(true, 11, 1.0f64.to_bits());
+                c.a.fmov_d_x(0, 11);
+                c.a.fdiv_d(0, 0, 1);
+                if i >> 26 != 63 {
+                    c.a.fcvt_s_d(0, 0);
+                    c.a.fcvt_d_s(0, 0);
+                }
+                let r = if h == 0 { 7 } else { 8 };
+                c.a.fmov_x_d(r, 0);
+                fin_check(c, r, &mut slow);
+            }
+            c.ldr(4, off_fpscr());
+            class = true;
+        }
+        FpOther::Status => {
+            c.ldr(7, off_fpscr());
+            c.a.mov_imm(true, 11, 0xFFF8_0000_0000_0000);
+            c.a.orr(true, 7, 7, 11);
+        }
+    }
+    c.a.str_x_any(7, CPU, ps0(d), 16);
+    if paired {
+        c.a.str_x_any(8, CPU, ps1(d), 16);
+    } else if i >> 26 == 59 {
+        c.a.str_x_any(7, CPU, ps1(d), 16);
+    }
+    if class {
+        fprf_of(c, 7);
+        c.str(4, off_fpscr());
+    }
+    if i & 1 != 0 {
+        fp_cr1(c);
+    }
+    slow.finish(c, ins, count);
+}
+
+/// FPSCR[NI] (in w4): a denormal in x0, whose exponent is in x9, becomes a signed zero.
+fn flush(c: &mut Ctx) {
+    let ni_at = c.a.here();
+    c.a.emit(0);
+    let exp_at = c.a.here();
+    c.a.emit(0);
+    c.a.mov_imm(true, 11, 1 << 63);
+    c.a.and(true, 0, 0, 11);
+    let after = c.a.here();
+    c.a.patch(ni_at, Asm::tbz_to(false, 4, 2, ni_at, after));
+    c.a.patch(exp_at, Asm::cbz_to(false, true, 9, exp_at, after));
 }
 
 /// What one lane of a paired-single instruction computes, and from which halves (0 = ps0,
@@ -989,16 +1481,7 @@ fn fp_lane(c: &mut Ctx, kind: Fp, a: u32, b: u32, cc: u32, slow: &mut SlowSites)
     c.a.fcvt_d_s(0, 0);
     c.a.fmov_x_d(0, 0);
     fin_check(c, 0, slow);
-    // NI: a denormal result becomes a signed zero (x9 holds the exponent).
-    let ni_at = c.a.here();
-    c.a.emit(0);
-    let exp_at = c.a.here();
-    c.a.emit(0);
-    c.a.mov_imm(true, 11, 1 << 63);
-    c.a.and(true, 0, 0, 11);
-    let after = c.a.here();
-    c.a.patch(ni_at, Asm::tbz_to(false, 4, 2, ni_at, after));
-    c.a.patch(exp_at, Asm::cbz_to(false, true, 9, exp_at, after));
+    flush(c);
 }
 
 /// The slow path when the double in `r` is infinite or NaN (x9 = its exponent after).
@@ -1258,7 +1741,7 @@ fn mem_store(c: &mut Ctx, ins: &Inst, count: u32, n: u32, s: u8, update: Option<
     c.a.patch(done_at, w);
 }
 
-fn native31(c: &mut Ctx, ins: &Inst, _count: u32) -> bool {
+fn native31(c: &mut Ctx, ins: &Inst, count: u32) -> bool {
     let op = ins.op;
     let i = op.inst;
     let (d, a, b) = (op.d, op.a, op.b);
@@ -1282,22 +1765,7 @@ fn native31(c: &mut Ctx, ins: &Inst, _count: u32) -> bool {
         28 | 60 | 444 | 412 | 316 | 124 | 476 | 284 => {
             c.load_gpr(0, d);
             c.load_gpr(1, b);
-            match xo {
-                28 => c.a.and(false, 0, 0, 1),
-                60 => c.a.bic(false, 0, 0, 1),
-                444 => c.a.orr(false, 0, 0, 1),
-                412 => c.a.orn(false, 0, 0, 1),
-                316 => c.a.eor(false, 0, 0, 1),
-                124 => {
-                    c.a.orr(false, 0, 0, 1);
-                    c.a.mvn(false, 0, 0);
-                }
-                476 => {
-                    c.a.and(false, 0, 0, 1);
-                    c.a.mvn(false, 0, 0);
-                }
-                _ => c.a.eon(false, 0, 0, 1),
-            }
+            c.logic_op(xo);
             c.store_gpr(0, a);
             if rec {
                 c.cr0(0);
@@ -1338,6 +1806,190 @@ fn native31(c: &mut Ctx, ins: &Inst, _count: u32) -> bool {
         467 if matches!(spr(i), 8 | 9) => {
             c.load_gpr(0, d);
             c.str(0, if spr(i) == 8 { off_lr() } else { off_ctr() });
+        }
+        339 if spr(i) == 1 => {
+            c.ldr(0, off_xer());
+            c.store_gpr(0, d);
+        }
+        467 if spr(i) == 1 => {
+            c.load_gpr(0, d);
+            c.str(0, off_xer());
+        }
+        19 => {
+            // mfcr
+            c.ldr(0, off_cr());
+            c.store_gpr(0, d);
+        }
+        144 => {
+            // mtcrf (op.imm is the mask)
+            c.load_gpr(0, d);
+            c.ldr(1, off_cr());
+            c.a.mov_imm(false, 2, op.imm as u64);
+            c.a.and(false, 0, 0, 2);
+            c.a.bic(false, 1, 1, 2);
+            c.a.orr(false, 0, 0, 1);
+            c.str(0, off_cr());
+        }
+        83 => {
+            // mfmsr: supervisor only
+            let mut slow = SlowSites(Vec::new());
+            c.ldr(0, off_msr());
+            slow.add(c, Slow::Bit(true, 0, 14));
+            c.store_gpr(0, d);
+            slow.finish(c, ins, count);
+        }
+        // Cache hints and barriers: nothing to do.
+        54 | 86 | 246 | 278 | 598 | 854 => {}
+        10 | 8 | 138 | 136 | 202 | 234 | 200 | 232 | 104 | 235 | 75 | 11 | 491 | 459 if i & 0x400 == 0 => {
+            // The rest of the integer arithmetic (without OE).
+            c.load_gpr(0, a);
+            c.load_gpr(1, b);
+            let mut carry = true;
+            match xo {
+                10 => c.a.adds(false, 0, 0, 1),
+                8 => c.a.subs(false, 0, 1, 0),
+                104 => {
+                    c.a.sub(false, 0, ZR, 0);
+                    carry = false;
+                }
+                235 => {
+                    c.a.mul(false, 0, 0, 1);
+                    carry = false;
+                }
+                75 | 11 => {
+                    if xo == 75 {
+                        c.a.smull(0, 0, 1);
+                    } else {
+                        c.a.umull(0, 0, 1);
+                    }
+                    c.a.lsr_imm(true, 0, 0, 32);
+                    carry = false;
+                }
+                459 => {
+                    // Dividing by zero gives zero on both.
+                    c.a.udiv(false, 0, 0, 1);
+                    carry = false;
+                }
+                491 => {
+                    // By zero, or the one quotient that does not fit: the dividend's sign.
+                    c.a.sdiv(false, 2, 0, 1);
+                    c.a.asr_imm(false, 3, 0, 31);
+                    c.a.cmp_imm(false, 1, 0);
+                    c.a.csel(false, 2, 3, 2, Cond::Eq);
+                    c.a.mvn(false, 5, 1);
+                    c.a.emit(eor_top_bit(6, 0));
+                    c.a.orr(false, 5, 5, 6);
+                    c.a.cmp_imm(false, 5, 0);
+                    c.a.csel(false, 0, 3, 2, Cond::Eq);
+                    carry = false;
+                }
+                _ => {
+                    // With the carry in: a + b, b - a, and b as 0 or all ones.
+                    c.get_ca();
+                    match xo {
+                        138 => c.a.adc(false, false, true, 0, 0, 1),
+                        136 => c.a.adc(false, true, true, 0, 1, 0),
+                        202 => c.a.adc(false, false, true, 0, 0, ZR),
+                        234 => c.a.adc(false, true, true, 0, 0, ZR),
+                        200 => c.a.adc(false, true, true, 0, ZR, 0),
+                        _ => {
+                            c.a.mvn(false, 0, 0);
+                            c.a.adc(false, true, true, 0, 0, ZR);
+                        }
+                    }
+                }
+            }
+            if carry {
+                c.set_ca();
+            }
+            c.store_gpr(0, d);
+            if rec {
+                c.cr0(0);
+            }
+        }
+        24 | 536 => {
+            // slw, srw: as 64-bit shifts, whose amounts up to 63 give the zero PowerPC wants.
+            c.load_gpr(0, d);
+            c.load_gpr(1, b);
+            if xo == 24 {
+                c.a.lslv(true, 0, 0, 1);
+            } else {
+                c.a.lsrv(true, 0, 0, 1);
+            }
+            c.store_gpr(0, a);
+            if rec {
+                c.cr0(0);
+            }
+        }
+        792 | 824 => {
+            // sraw, srawi: 64-bit shifts again; CA when a negative number lost any set bits,
+            // that is when shifting back does not give it again.
+            c.load_gpr(0, d);
+            c.a.sxtw(0, 0);
+            if xo == 824 {
+                c.a.mov_imm(false, 1, b as u64);
+            } else {
+                c.load_gpr(1, b);
+            }
+            c.a.asrv(true, 3, 0, 1);
+            c.a.lslv(true, 5, 3, 1);
+            c.a.cmp(true, 5, 0);
+            c.a.cset(false, 2, Cond::Ne);
+            c.a.logic_reg(true, 0b00, false, 2, 2, 0, Shift::Lsr, 63);
+            c.set_ca_from(2);
+            c.store_gpr(3, a);
+            if rec {
+                c.cr0(3);
+            }
+        }
+        23 | 55 | 87 | 119 | 279 | 311 | 343 | 375 if c.fast_mem => {
+            // lwzx, lbzx, lhzx, lhax and their update forms
+            let update = matches!(xo, 55 | 119 | 311 | 375);
+            if update && (a == 0 || a == d) {
+                return false;
+            }
+            c.load_ra0(0, a);
+            c.load_gpr(1, b);
+            c.a.add(false, 0, 0, 1);
+            let n = match xo {
+                23 | 55 => 4,
+                87 | 119 => 1,
+                _ => 2,
+            };
+            mem_load(c, ins, count, n, matches!(xo, 343 | 375), d, update.then_some(a));
+        }
+        151 | 183 | 215 | 247 | 407 | 439 if c.fast_mem => {
+            // stwx, stbx, sthx and their update forms
+            let update = matches!(xo, 183 | 247 | 439);
+            if update && a == 0 {
+                return false;
+            }
+            c.load_ra0(0, a);
+            c.load_gpr(1, b);
+            c.a.add(false, 0, 0, 1);
+            let n = match xo {
+                151 | 183 => 4,
+                215 | 247 => 1,
+                _ => 2,
+            };
+            mem_store(c, ins, count, n, d, update.then_some(a));
+        }
+        535 | 567 | 599 | 631 | 663 | 695 | 727 | 759 | 983 if c.fast_mem => fp_mem(c, ins, count),
+        1014 if c.fast_mem => {
+            // dcbz: a line of zeros
+            let mut slow = SlowSites(Vec::new());
+            c.load_ra0(0, a);
+            c.load_gpr(1, b);
+            c.a.add(false, 0, 0, 1);
+            c.a.lsr_imm(false, 0, 0, 5);
+            c.a.lsl_imm(false, 0, 0, 5);
+            window(c, 32, &mut slow);
+            not_code_page(c, 32, &mut slow);
+            c.a.add(true, 1, MEM, 1);
+            for k in 0..4 {
+                c.a.str_x(ZR, 1, 8 * k);
+            }
+            slow.finish(c, ins, count);
         }
         _ => return false,
     }
