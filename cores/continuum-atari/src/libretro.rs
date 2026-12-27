@@ -123,8 +123,8 @@ const JOY_L3: u32 = 14;
 const MEMORY_SAVE_RAM: u32 = 0;
 const MEMORY_SYSTEM_RAM: u32 = 2;
 
-/// Save states start with this, then the machine, then the controllers in `Sys::pads` (states
-/// from before those end with the machine).
+/// Save states start with this, then the machine, then the controllers in `Sys::pads` and what the
+/// bus holds, `Sys::held` (older states end sooner).
 const STATE_MAGIC: &[u8; 8] = b"CATARI01";
 
 struct Callbacks {
@@ -903,7 +903,7 @@ pub unsafe extern "C" fn retro_run() {
 fn state_of(m: &Atari7800) -> Vec<u8> {
     let mut out = STATE_MAGIC.to_vec();
     out.extend(bincode::serialize(m).unwrap_or_default());
-    out.extend(bincode::serialize(&m.sys.pads).unwrap_or_default());
+    out.extend(bincode::serialize(&(&m.sys.pads, m.sys.held)).unwrap_or_default());
     out
 }
 
@@ -920,7 +920,7 @@ fn machine_in(bytes: &[u8]) -> Option<(Atari7800, &[u8])> {
     Some((m, rest))
 }
 
-/// How many bytes of a state (as `retro_serialize` writes it) are the controllers' part.
+/// How many bytes of a state (as `retro_serialize` writes it) follow the machine: the controllers and the bus.
 pub fn controllers_part(state: &[u8]) -> Option<usize> {
     let len = u64::from_le_bytes(state.get(..8)?.try_into().ok()?) as usize;
     machine_in(state.get(16..len.checked_add(8)?)?).map(|(_, rest)| rest.len())
@@ -960,7 +960,10 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
         return false;
     }
     let Some((mut new, rest)) = machine_in(&bytes[16..8 + len]) else { return false };
-    new.sys.pads = bincode::deserialize::<[Pad; 2]>(rest).unwrap_or_default();
+    // A state from before one of these were stored keeps the ones it has.
+    let mut rest = rest;
+    new.sys.pads = bincode::deserialize_from::<_, [Pad; 2]>(&mut rest).unwrap_or_default();
+    new.sys.held = bincode::deserialize_from(&mut rest).unwrap_or_default();
     let Ok(mut c) = CORE.lock() else { return false };
     let Some(core) = c.as_mut() else { return false };
     let m = &mut core.m;

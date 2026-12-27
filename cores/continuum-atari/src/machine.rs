@@ -158,6 +158,18 @@ impl Default for Input {
     }
 }
 
+/// What the lines between the chips hold. The core stores it after the machine in a save state, so
+/// that older states still load.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    /// The last byte on the data bus. Nothing pulls the bus anywhere, so a line no chip drives
+    /// keeps it.
+    pub bus: u8,
+    /// VBLANK's bit 6: INPT4 and INPT5 stay low once they have been low.
+    latching: bool,
+    latched: [bool; 2],
+}
+
 /// The parts of the machine the processor reaches through its bus.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Sys {
@@ -184,6 +196,9 @@ pub struct Sys {
     pub pads: [Pad; 2],
     #[serde(skip)]
     pub cheats: Cheats,
+    /// Out of the machine's own state for the same reason.
+    #[serde(skip)]
+    pub held: Held,
     savekey_at: usize,
     /// The XM expansion module, when the game asks for it: 128 KB of RAM, a POKEY, a YM2151 and
     /// the High Score Cartridge's saving (xm.rs).
@@ -213,10 +228,11 @@ pub struct Sys {
     line_start: u64,
     /// Slow 1.19 MHz cycles for the TIA and the RIOT, as the real board has.
     pub slow_io: bool,
-    /// Draws each line in one go when its DMA starts, as MAME 0.289 does (for the tests against
-    /// it); otherwise the beam draws it dot by dot while the program runs, as on the console.
+    /// Does two things as MAME 0.289 does them (for the tests against it): draws each line in one go
+    /// when its DMA starts, where on the console the beam draws it dot by dot while the program
+    /// runs; and reads bits nothing drives as 0, where the bus keeps its last byte.
     #[serde(skip)]
-    pub whole_lines: bool,
+    pub as_mame: bool,
     // ---- sound ----
     /// The TIA's sound clock as a fraction of MARIA clocks: `tia_num / tia_den` per step.
     tia_num: u64,
@@ -298,6 +314,7 @@ impl Sys {
             savekey: None,
             pads: Default::default(),
             cheats: Cheats::default(),
+            held: Held::default(),
             savekey_at: 0,
             xm: None,
             ctrl_lock: false,
@@ -319,7 +336,7 @@ impl Sys {
             paddle_start: 0,
             line_start: 0,
             slow_io: false,
-            whole_lines: false,
+            as_mame: false,
             tia_num: 228,
             tia_den: 1,
             tia_next: 228,
@@ -659,13 +676,19 @@ impl Sys {
         let lines = self.region.lines();
         let line = self.line;
         let mut maria = std::mem::take(&mut self.maria);
-        let res = {
+        let (res, bus) = {
             let me = &*self;
-            let mut mem = |a: u16| me.dma_peek(a);
-            maria.line(line, lines, &mut mem)
+            let mut last = me.held.bus;
+            let mut mem = |a: u16| {
+                last = me.dma_peek(a);
+                last
+            };
+            let res = maria.line(line, lines, &mut mem);
+            (res, last)
         };
         self.maria = maria;
-        if self.whole_lines {
+        self.held.bus = if self.as_mame { 0 } else { bus };
+        if self.as_mame {
             self.draw_to(self.next_line);
         }
         if res.overrun {
@@ -777,43 +800,53 @@ impl Sys {
         })
     }
 
-    fn tia_read(&self, offset: u8) -> u8 {
-        if let 0x08..=0x0D = offset & 0x0F {
-            if let Some(high) = self.pad_input(offset & 0x0F) {
-                return (high as u8) << 7;
-            }
+    /// The TIA's answer. It drives bit 7 only, and bit 6 for all but one of its collision registers
+    /// (always clear: MARIA draws the picture); the rest of the byte is what the bus held, for most
+    /// instructions the last byte of the instruction itself. M.I.A. and Choplifter! count on that.
+    fn tia_read(&mut self, offset: u8) -> u8 {
+        let reg = offset & 0x0F;
+        let (v, driven) = match reg {
+            0x06 => (0, 0x80),
+            0x00..=0x07 => (0, 0xC0),
+            0x08..=0x0D => ((self.tia_input(reg) as u8) << 7, 0x80),
+            _ => (0, 0),
+        };
+        v | self.held.bus & !driven
+    }
+
+    /// INPT0-5 (`reg` $08-$0D): whether the line is high.
+    fn tia_input(&mut self, reg: u8) -> bool {
+        let high = self.pad_input(reg).unwrap_or_else(|| self.own_input(reg));
+        if reg < 0x0C {
+            return high;
         }
+        let latched = &mut self.held.latched[reg as usize - 0x0C];
+        *latched |= self.held.latching && !high;
+        high && !*latched
+    }
+
+    /// The same for the devices that aren't in controllers.rs.
+    fn own_input(&self, reg: u8) -> bool {
         let b = &self.input.buttons;
-        let paddles = |port: usize| self.ports[port] == PortKind::Paddles;
-        let bit = |on: bool| (on as u8) << 7;
-        match offset & 0x0F {
-            0x00..=0x07 => 0x00,
-            0x08 if paddles(0) => bit(self.paddle_charged(0)),
-            0x09 if paddles(0) => bit(self.paddle_charged(1)),
-            0x0A if paddles(1) => bit(self.paddle_charged(2)),
-            0x0B if paddles(1) => bit(self.paddle_charged(3)),
-            0x08 => bit(b[0][1]),
-            0x09 => bit(b[0][0]),
-            0x0A => bit(b[1][1]),
-            0x0B => bit(b[1][0]),
-            0x0C if self.ports[0] == PortKind::LightGun => bit(!self.gun_lit()),
-            0x0C if paddles(0) => 0x80,
-            0x0C => {
-                if (b[0][0] || b[0][1]) && self.p1_one_button {
-                    0x00
-                } else {
-                    0x80
-                }
-            }
-            0x0D if paddles(1) => 0x80,
-            0x0D => {
-                if (b[1][0] || b[1][1]) && self.p2_one_button {
-                    0x00
-                } else {
-                    0x80
-                }
-            }
-            _ => 0xFF,
+        let (p, fire) = if reg < 0x0C { ((reg as usize - 8) / 2, false) } else { (reg as usize - 0x0C, true) };
+        let paddles = self.ports[p] == PortKind::Paddles;
+        if !fire {
+            return if paddles { self.paddle_charged(reg as usize - 8) } else { b[p][1 - (reg as usize & 1)] };
+        }
+        let one_button = if p == 0 { self.p1_one_button } else { self.p2_one_button };
+        match self.ports[p] {
+            PortKind::LightGun if p == 0 => !self.gun_lit(),
+            _ if paddles => true,
+            _ => !((b[p][0] || b[p][1]) && one_button),
+        }
+    }
+
+    /// MARIA's answer: her status register drives bit 7, and nothing else of hers can be read.
+    fn maria_read(&self, offset: u8) -> u8 {
+        if offset & 0x1F == 0x08 {
+            self.maria.vblank | self.held.bus & 0x7F
+        } else {
+            self.held.bus
         }
     }
 
@@ -823,7 +856,10 @@ impl Sys {
             self.ctrl_lock = v & 0x01 != 0;
             self.ctrl_reg = v;
         } else if offset & 0x1F == 0x01 {
-            // VBLANK: bit 7 holds the paddles' capacitors empty; letting go starts their count.
+            // VBLANK: bit 6 makes INPT4 and INPT5 remember a press; clearing it forgets.
+            self.held.latching = v & 0x40 != 0;
+            self.held.latched = [false; 2];
+            // Bit 7 holds the paddles' capacitors empty; letting go starts their count.
             if v & 0x80 != 0 {
                 self.paddle_grounded = true;
             } else if self.paddle_grounded {
@@ -934,7 +970,7 @@ impl Sys {
     fn read_mem(&mut self, addr: u16) -> u8 {
         match addr {
             0x0000..=0x001F | 0x0100..=0x011F | 0x0200..=0x021F | 0x0300..=0x031F => self.tia_read(addr as u8),
-            0x0020..=0x003F | 0x0120..=0x013F | 0x0220..=0x023F | 0x0320..=0x033F => self.maria.read(addr as u8),
+            0x0020..=0x003F | 0x0120..=0x013F | 0x0220..=0x023F | 0x0320..=0x033F => self.maria_read(addr as u8),
             0x0040..=0x00FF | 0x0140..=0x01FF => self.ram[0x800 + (addr & 0x1FF) as usize],
             0x0400..=0x047F | 0x0800..=0x17FF | 0x3000..=0x3FFF => {
                 self.chip_sync(addr);
@@ -944,7 +980,7 @@ impl Sys {
                 }
                 match self.cart.read_low(addr) {
                     Some(v) => v,
-                    None => self.hsc_peek(addr).unwrap_or(0),
+                    None => self.hsc_peek(addr).unwrap_or(self.held.bus),
                 }
             }
             0x0480..=0x04FF | 0x0580..=0x05FF => self.riot.ram[(addr & 0x7F) as usize],
@@ -960,6 +996,9 @@ impl Sys {
                     if addr < 0x8000 && self.cart.has_pokey() {
                         self.pokey_sync();
                     }
+                    if !self.cart.answers(addr) {
+                        return self.held.bus;
+                    }
                     self.cart.read(addr)
                 }
             }
@@ -967,7 +1006,7 @@ impl Sys {
                 let (pa, pb) = (self.pa_in(), self.pb_in());
                 self.riot.read_io(a, self.now, pa, pb)
             }
-            _ => 0,
+            _ => self.held.bus,
         }
     }
 
@@ -1063,6 +1102,7 @@ impl Bus for Sys {
         if addr >= 0x4000 && !self.cheats.rom.is_empty() {
             v = self.cheats.read(addr, v);
         }
+        self.held.bus = if self.as_mame { 0 } else { v };
         self.now += len;
         self.stretch_pokey(len);
         v
@@ -1071,6 +1111,7 @@ impl Bus for Sys {
     fn write(&mut self, addr: u16, value: u8) {
         let len = self.cycle_len(addr);
         self.catch_up(len);
+        self.held.bus = value;
         self.write_mem(addr, value);
         self.now += len;
         self.stretch_pokey(len);

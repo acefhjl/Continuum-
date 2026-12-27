@@ -489,6 +489,20 @@ impl Cart {
         self.peek(addr)
     }
 
+    /// Whether anything on the cartridge answers a read of $4000-$FFFF by the processor: a small ROM
+    /// sits at the top of memory with nothing below it.
+    pub fn answers(&self, addr: u16) -> bool {
+        if addr < 0x8000 && self.pokey.is_some() && self.pokey_reads {
+            return true;
+        }
+        match self.kind {
+            Kind::Rom | Kind::BankSet => u32::from(addr) >= self.base_rom,
+            Kind::BankSetRam => addr < 0x8000 || u32::from(addr) >= self.base_rom,
+            Kind::BankSetSg => addr >= 0x8000 || self.pokey2_at != 0x0800,
+            _ => true,
+        }
+    }
+
     /// What the processor sees at $4000-$FFFF, with no side effects (a POKEY at $4000 reads as
     /// $FF here).
     pub fn peek(&self, addr: u16) -> u8 {
@@ -791,6 +805,8 @@ impl Cart {
         match self.low_kind(addr) {
             Low::Pokey => self.pokey2.as_mut().map(|p| p.read(addr as u8)),
             Low::Pokey3 => self.pokey3.as_mut().map(|p| p.read(addr as u8)),
+            // The Covox only listens.
+            Low::Covox => None,
             _ => self.peek_low(addr, false),
         }
     }

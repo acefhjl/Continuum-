@@ -89,13 +89,6 @@ pub struct LineResult {
 }
 
 impl Maria {
-    pub fn read(&self, offset: u8) -> u8 {
-        match offset & 0x1F {
-            0x08 => self.vblank,
-            _ => 0x00,
-        }
-    }
-
     /// A write to $20-$3F. Returns true when it was WSYNC (the processor stops until the next
     /// line begins).
     pub fn write(&mut self, offset: u8, v: u8) -> bool {
@@ -244,8 +237,8 @@ impl Maria {
 
     /// Reads the display list list entry at `self.dll`.
     fn load_zone<F: FnMut(u16) -> u8>(&mut self, mem: &mut F) {
-        self.dl = ((mem(self.dll.wrapping_add(1)) as u16) << 8) | mem(self.dll.wrapping_add(2)) as u16;
         let header = mem(self.dll);
+        self.dl = ((mem(self.dll.wrapping_add(1)) as u16) << 8) | mem(self.dll.wrapping_add(2)) as u16;
         self.offset = header & 0x0F;
         self.holey = (header & 0x60) >> 5;
         self.dli = header & 0x80 != 0;

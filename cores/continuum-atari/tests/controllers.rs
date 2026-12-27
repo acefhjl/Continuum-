@@ -164,9 +164,10 @@ fn a_mega_7800_plays_ordinary_games_as_a_two_button_stick() {
     m.sys.input.dirs[0] = [false, true, true, false];
     m.sys.pads[0].buttons = mega::A;
     assert_eq!(m.sys.read(SWCHA), 0x9F);
-    assert_eq!((m.sys.read(0x08), m.sys.read(0x09)), (0x00, 0x80), "A is the left button");
+    let mut fires = || (m.sys.read(0x08) >> 7, m.sys.read(0x09) >> 7);
+    assert_eq!(fires(), (0, 1), "A is the left button");
     m.sys.pads[0].buttons = mega::B;
-    assert_eq!((m.sys.read(0x08), m.sys.read(0x09)), (0x80, 0x00), "B is the right button");
+    assert_eq!((m.sys.read(0x08) >> 7, m.sys.read(0x09) >> 7), (1, 0), "B is the right button");
 }
 
 #[test]

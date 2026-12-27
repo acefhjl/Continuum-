@@ -109,7 +109,14 @@ How the app's buttons reach the new controllers:
   (`tests/tia_stella.rs`). MAME and ProSystem play a simpler model: there a new volume waits for the
   next edge of the note, and a change of sound restarts differently.
 - The beam: a colour changed part-way along a line changes from there on (`tests/beam.rs`). MAME
-  draws a line in one go, so `mame_frames.rs` sets `whole_lines`.
+  draws a line in one go, so `mame_frames.rs` sets `as_mame`.
+- Lines nothing drives (`tests/open_bus.rs`, `Sys::held`): the bus keeps its last byte, MARIA's reads
+  included. The TIA drives bit 7 (and bit 6 of its collision registers), MARIA's status bit 7, an
+  empty address nothing. The homebrew makers' wiki gives this as the cause of M.I.A. stopping in
+  level 2 and of Choplifter!'s stray line high in the sky; which bits each chip drives is as the
+  MiSTer project's 7800, built from the schematics, has it. MAME reads 0 there (`as_mame`). Neither
+  game was run here. MARIA's own reads of an empty address still give 0. The TIA's latch on INPT4
+  and INPT5 (VBLANK bit 6) is there too.
 - The music player against the original CoreTone, driven by ProSystem's BupChip layer through
   `tests/coretone/bupchip_harness.c`. All 520,000 samples are the same (`tests/coretone.rs`). The
   test runs made-up sample, instrument and song files through every script command and every
@@ -163,8 +170,6 @@ How the app's buttons reach the new controllers:
 - Not compared with anything: the Souper board and POKEY at $0440 (MAME 0.289 has neither, and no
   free test program uses them), and any finished game against ProSystem: no 7800 game whose maker
   clearly lets it be downloaded was found on 27 December 2026.
-- The 7800 homebrew wiki says M.I.A. stops at level 2 and Choplifter! glitches on emulators that
-  give 0 for the TIA's undriven bits instead of the last byte on the bus. cAtari gives 0. Not fixed.
 - The trak-ball, driving controller, keypad, mice and Mega Drive pad have been tried only with the
   published drivers' reads, not with a finished game. The light gun and paddles have their core unit tests plus the FEAT-002 app-input
   probe: taps follow the exact drawn picture, bars do not fire, controls keep precedence, and the
