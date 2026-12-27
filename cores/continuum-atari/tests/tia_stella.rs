@@ -79,6 +79,7 @@ fn the_sound_program_sounds_as_on_stella() {
     h.extend(rom);
     let bios = std::fs::read(format!("{dir}/test-programs/bios.bin")).unwrap();
     let mut m = Atari7800::new(Cart::load(&h).unwrap(), Region::Ntsc, Some(bios));
+    m.sys.as_mame = true;
     m.sys.set_tia_period(7_159_090, 31_399, 197);
     m.sys.tia_writes = Some(Vec::new());
     m.sys.tia_log = Some(Vec::new());

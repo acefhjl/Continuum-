@@ -52,6 +52,7 @@ fn play() -> (Vec<(u64, u64, u8, u8)>, usize) {
     h.extend(rom);
     let bios = std::fs::read(format!("{dir}/test-programs/bios.bin")).unwrap();
     let mut m = Atari7800::new(Cart::load(&h).unwrap(), Region::Ntsc, Some(bios));
+    m.sys.as_mame = true;
     m.sys.plug_xm(None);
     m.sys.set_ym_period(MARIA_HZ, RATE);
     m.sys.ym_log = Some(Vec::new());

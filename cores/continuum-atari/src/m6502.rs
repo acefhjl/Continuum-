@@ -351,6 +351,9 @@ impl M6502 {
         }
         let vector = if use_nmi { 0xFFFA } else { 0xFFFE };
         let vlo = self.rd(bus, vector);
+        // The request line is cut off while the vector is read. MARIA holds hers for two cycles, so
+        // one that begins here is over before the line is back, and is lost.
+        self.nmi_cur = false;
         let vhi = self.rd(bus, vector + 1);
         self.pc = u16::from_le_bytes([vlo, vhi]);
         // The first instruction of the handler always runs before another interrupt is taken.

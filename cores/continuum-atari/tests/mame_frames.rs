@@ -120,7 +120,8 @@ fn check(case: &str) {
         // Our stand-in for the High Score Cartridge's ROM, as tests/mame/a78.py makes it.
         m.sys.plug_hsc((0..0x1000usize).map(|i| (i * 7 + (i >> 8)) as u8).collect());
     }
-    let (first, end) = region.visible();
+    // MAME's picture begins a line lower (`Region::visible`).
+    let (first, end) = (region.visible().0 + 1, region.visible().1 + 1);
     for (k, &h) in want.iter().enumerate() {
         // MAME's frame callback k comes as frame k ends, and MAME reads a change made there as
         // frame k + 1 ends (a difficulty switch a frame later still): here it is made before

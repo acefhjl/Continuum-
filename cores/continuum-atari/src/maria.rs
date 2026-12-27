@@ -6,11 +6,11 @@
 //! the screen into zones of 1 to 16 lines, each with its own display list (DL) of object headers.
 //! A 4-byte header gives an object's graphics address, palette, width and position; a 5-byte header
 //! also sets the write mode and character (indirect) mode. Each read costs MARIA time, and the
-//! processor is held for all of it: 16 clocks to start, 8 per 4-byte header, 10 per 5-byte one, 3
-//! per graphics byte (6 more per character in character mode), 6 at the end of a zone and 17 more
-//! when the next zone asks for a display list interrupt; past 426 clocks the processor waits for
-//! the next line. These are the counts Atari's documents give and MAME 0.289 uses, which were
-//! measured on real consoles with a logic analyser.
+//! processor is held for all of it.
+//!
+//! `fill_line` is the console's own way, step by step as MARIA's circuit goes (her schematics
+//! survive; tests/maria_circuit.rs compares every step and dot with them). `line` is MAME 0.289's,
+//! for the tests that compare with MAME: the counts Atari's documents give, all of a line at once.
 
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +42,9 @@ pub struct Maria {
     rm: u8,
     dli: bool,
     charbase: u16,
+    /// A graphics byte that came as the line ended: it lands in the next line's buffer.
+    #[serde(skip)]
+    late: Option<(u8, u8, u8)>,
     /// How many of the line's 320 dots are drawn; all of them once there is nothing left to show.
     #[serde(skip, default = "all_drawn")]
     drawn: usize,
@@ -73,6 +76,7 @@ impl Default for Maria {
             rm: 0,
             dli: false,
             charbase: 0,
+            late: None,
             drawn: all_drawn(),
         }
     }
@@ -164,7 +168,9 @@ impl Maria {
         }
     }
 
-    /// This line's DMA: the zone's display list read into the line buffer, its cost added up.
+    /// This line's DMA as MAME does it: the zone's display list read into the line buffer, its cost
+    /// added up: 16 clocks to start, 8 per 4-byte header, 10 per 5-byte one, 3 per graphics byte (6
+    /// more per character), 6 at the end of a zone and 17 more for an interrupt, 426 at most.
     fn dma<F: FnMut(u16) -> u8>(&mut self, mem: &mut F) -> u32 {
         let mut cycles = 16u32;
         let mut dl = self.dl;
@@ -244,8 +250,8 @@ impl Maria {
         self.dli = header & 0x80 != 0;
     }
 
-    /// MARIA's work for one line, at the moment its DMA starts (seven processor cycles into the
-    /// line). Then the line buffers swap, and `draw` sends out the line that was filled before.
+    /// MARIA's work for one line as MAME does it, at the moment its DMA starts (seven processor cycles
+    /// into the line). Then the line buffers swap, and `draw` sends out the line that was filled before.
     pub fn line<F: FnMut(u16) -> u8>(&mut self, line: u32, lines: u32, mem: &mut F) -> LineResult {
         let mut res = LineResult { cycles: 0, overrun: false, nmi: false };
         if line == 16 && self.dma_on {
@@ -277,6 +283,128 @@ impl Maria {
             self.dli = false;
         }
         res
+    }
+
+    /// The console's own order of things, for `Sys::catch_up_with_chips`. Before the picture's first
+    /// line MARIA finds its first zone, if DMA is on by then.
+    pub fn first_zone<F: FnMut(u16) -> u8>(&mut self, mem: &mut F) -> LineResult {
+        let mut res = LineResult { cycles: 0, overrun: false, nmi: false };
+        if self.dma_on {
+            // An interrupt the last picture ended with is still asked for, and comes again.
+            let again = self.dli;
+            self.dll = self.dpp;
+            self.load_zone(mem);
+            self.dli |= again;
+            res.cycles = 6;
+            res.nmi = self.dli;
+        }
+        res
+    }
+
+    /// One line's work: the objects into the line buffer, then the next line of the zone or the next
+    /// zone. A display line that isn't done `limit` clocks on is dropped there: the rest of its
+    /// objects are missing, and the zone goes on as if they weren't.
+    pub fn fill_line<F: FnMut(u16) -> u8>(&mut self, limit: u32, mem: &mut F) -> LineResult {
+        let mut res = LineResult { cycles: 0, overrun: false, nmi: false };
+        if self.dma_on {
+            self.dli = false;
+            // The other buffer: this one is on its way to the screen.
+            self.active ^= 1;
+            let clocks = self.objects(limit, mem);
+            self.active ^= 1;
+            res.overrun = clocks > limit;
+            res.cycles = clocks.min(limit + 1) + 2;
+            if self.offset == 0 {
+                self.dll = self.dll.wrapping_add(3);
+                self.load_zone(mem);
+                res.cycles += 6;
+                res.nmi = self.dli;
+            } else {
+                self.offset -= 1;
+            }
+        }
+        res
+    }
+
+    /// The objects of the zone's display list, one by one, and how many clocks they take. MARIA's
+    /// sequencer makes one step a clock: 8 for a 4-byte header and 10 for a 5-byte one, 3 for a
+    /// graphics byte, 3 more for a character's number and 3 more again for its second byte, and 7 to
+    /// see that the list is over. A graphics byte that falls in a hole ends its object. Reads go ahead
+    /// until `limit`; a graphics byte is in the buffer four clocks later, and one that comes as the
+    /// buffers change places lands in the next line's.
+    fn objects<F: FnMut(u16) -> u8>(&mut self, limit: u32, mem: &mut F) -> u32 {
+        let over = limit + 1;
+        let mut dl = self.dl;
+        let mut t = 0;
+        loop {
+            // The header, a byte every two clocks.
+            let mut head = [0u8; 5];
+            let (mut size, mut long) = (4, false);
+            let mut i = 0;
+            while i < size {
+                if t >= limit {
+                    return over;
+                }
+                head[i] = mem(dl);
+                dl = dl.wrapping_add(1);
+                t += 2;
+                i += 1;
+                if i == 2 {
+                    long = head[1] & 0x5F == 0x40;
+                    size += long as usize;
+                }
+                if i == 3 && long {
+                    self.write_mode = head[1] & 0x80 != 0;
+                }
+            }
+            if head[1] & 0x5F == 0 {
+                return (t - 1).min(over);
+            }
+            let gfx = u16::from_le_bytes([head[0], head[2]]);
+            let ind = long && head[1] & 0x20 != 0;
+            let (cells, mut at) = (head[if long { 3 } else { 1 }], head[size - 1]);
+            let (width, pal) = (32 - (cells & 0x1F) as u16, cells >> 5);
+            // Its graphics.
+            'object: for x in 0..width {
+                let addr = gfx.wrapping_add(x);
+                let (first, bytes) = if ind {
+                    if t >= limit {
+                        return over;
+                    }
+                    t += 3;
+                    (self.charbase | mem(addr) as u16, 1 + self.cwidth as u16)
+                } else {
+                    (addr, 1)
+                };
+                for i in 0..bytes {
+                    if t >= limit {
+                        return over;
+                    }
+                    let addr = first.wrapping_add(i).wrapping_add((self.offset as u16) << 8);
+                    let data = mem(addr);
+                    t += 3;
+                    if self.holey(addr) {
+                        if i == bytes - 1 {
+                            break 'object;
+                        }
+                    } else if t + 4 <= limit {
+                        let n = self.put(data, at, pal);
+                        at = at.wrapping_add(n);
+                    } else if t < limit {
+                        self.late = Some((data, at, pal));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The line buffers change places as each line begins.
+    pub fn swap(&mut self) {
+        if let Some((data, at, pal)) = self.late.take() {
+            self.put(data, at, pal);
+        }
+        self.active ^= 1;
+        self.drawn = 0;
     }
 
     /// Sends out the line up to dot `to` with the colours and the read mode as they are now, into

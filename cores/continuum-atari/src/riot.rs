@@ -88,8 +88,8 @@ impl Riot {
             }
         }
         if cycles > 0 {
-            self.wrapped_this_tick = (self.timer as u64 + 1) % 0x100 <= cycles;
             self.timer = (self.timer as u64).wrapping_sub(cycles) as u8;
+            self.wrapped_this_tick = self.timer == 0xFF;
         }
     }
 
@@ -114,11 +114,12 @@ impl Riot {
             3 => self.pb_ddr,
             4 | 6 => {
                 self.update(t);
-                // The flag isn't cleared by a read in the very tick the count passes zero.
+                // A read in the very tick the count passes zero clears nothing: the flag stays, and
+                // with it the count that drops every tick.
                 if !self.wrapped_this_tick {
                     self.flag_timer = false;
+                    self.wrapped = false;
                 }
-                self.wrapped = false;
                 self.ie_timer = o & 0x08 != 0;
                 self.timer
             }

@@ -47,10 +47,8 @@ fn the_tia_drives_its_top_bits_and_the_rest_is_the_last_byte_on_the_bus() {
 
 #[test]
 fn maria_drives_only_the_status_registers_bit_7() {
-    // The console starts just after the picture, before VBLANK's bit goes high.
-    assert_eq!(run(&[0xA5, 0x28], |_| ()), 0x28 | 0x80 & run(&[0xA5, 0x28], |_| ()));
-    assert_eq!(run(&[0xA5, 0x28], |m| m.sys.maria.vblank = 0x80), 0xA8);
-    assert_eq!(run(&[0xA5, 0x28], |m| m.sys.maria.vblank = 0x00), 0x28);
+    assert_eq!(run(&[0xA5, 0x28], |m| m.sys.set_beam(260, 0)), 0xA8, "in the vertical blank");
+    assert_eq!(run(&[0xA5, 0x28], |m| m.sys.set_beam(100, 0)), 0x28, "in the picture");
     assert_eq!(run(&[0xA5, 0x3C], |_| ()), 0x3C, "CTRL can only be written");
 }
 

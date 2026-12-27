@@ -32,7 +32,7 @@ fn the_riot_timer_reads_what_stella_reads() {
             continue;
         }
         // Band 0 is lines 17-31 (picture rows 0-4 here), band k the 15 lines from line 32 + 15(k-1).
-        let pic = m.picture(27, 224);
+        let pic = m.picture(26, 224);
         let got: Vec<u8> = (0..14).map(|k| pic[if k == 0 { 2 } else { 5 + 15 * (k - 1) + 7 } * 320]).collect();
         assert_eq!(got, want, "frame {frame}: the RIOT's readings");
     }

@@ -36,7 +36,7 @@ start straight away; the player's own BIOS (ProSystem's file names) can play the
   The console starts in the line after the picture (251 NTSC, 295 PAL), as MAME's does, and each
   frame runs from there.
 - `maria.rs`: display lists, every read mode (160A/B, 320A-D, kangaroo), holey DMA, character mode,
-  display list interrupts and the DMA cost of each.
+  display list interrupts, step by step as MARIA's circuit does them.
 - `tia.rs`, `riot.rs`, `pokey.rs`: the TIA's sound and buttons, the RIOT (timers as Stella measures
   the 6532), POKEY (four channels, 4/5/9/17-bit polynomials, three clocks, joined channels,
   high-pass filters, two-tone and asynchronous modes). A POKEY's or a YM2151's interrupt reaches
@@ -108,10 +108,28 @@ How the app's buttons reach the new controllers:
   random moments and everything `sound.asm` writes, 2.7 million clocks, all the same
   (`tests/tia_stella.rs`). MAME and ProSystem play a simpler model: there a new volume waits for the
   next edge of the note, and a change of sound restarts differently.
+- MARIA, the processor and the RIOT against their own circuits (`tests/maria_circuit.rs`): the chips'
+  schematics survive, and the MiSTer project's Atari 7800 is drawn from them. Random cartridges run on
+  it through Verilator (`tests/maria/make.sh`): full, broken and overflowing display lists of every
+  kind, and a program that keeps touching the TIA, the RIOT, WSYNC, the colours and the vertical
+  blank. Every bus cycle (when, where, which byte) and every dot is the same for five frames of 32
+  NTSC and 8 PAL ones (committed) and of another 112 and 48 (while it was made). What changed
+  on 27 December 2026 to get there, all of it unlike MAME:
+  - the picture begins one line higher, since the first zone is found before the first line;
+  - MARIA cuts a processor cycle in two when she takes the bus, and its access comes after her work;
+  - a line with too much in it loses what doesn't fit and nothing else, and the zone goes on;
+  - a graphics byte in a hole ends its object, and an interrupt costs no time;
+  - a WSYNC written as a line runs out waits for the line after; the vertical blank's bit changes in
+    the middle of a line;
+  - an interrupt the last zone asked for comes again as the next picture begins; one that begins as
+    the processor reads an interrupt's address is lost;
+  - reading the timer in the very tick it passes zero leaves it counting fast.
+  Two spots of MiSTer's that it calls fitted and not measured are read otherwise (`make.sh` says which
+  and why).
 - The beam: a colour changed part-way along a line changes from there on (`tests/beam.rs`). MAME
-  draws a line in one go, so `mame_frames.rs` sets `as_mame`.
+  draws a line in one go, so the tests against MAME set `as_mame`, which keeps its ways of timing too.
 - Lines nothing drives (`tests/open_bus.rs`, `Sys::held`): the bus keeps its last byte, MARIA's reads
-  included. The TIA drives bit 7 (and bit 6 of its collision registers), MARIA's status bit 7, an
+  included (in the cycle she cut in two). The TIA drives bit 7 (and bit 6 of its collision registers), MARIA's status bit 7, an
   empty address nothing. The homebrew makers' wiki gives this as the cause of M.I.A. stopping in
   level 2 and of Choplifter!'s stray line high in the sky; which bits each chip drives is as the
   MiSTer project's 7800, built from the schematics, has it. MAME reads 0 there (`as_mame`). Neither
@@ -146,6 +164,7 @@ How the app's buttons reach the new controllers:
 
 ## Where MAME isn't the real console, and what the tests allow for
 
+- MARIA's timing: see the circuit above.
 - MAME rounds the console's clocks to whole hertz (MARIA 7,159,090, the processor and POKEY
   1,789,772, the TIA 31,399), so its processor runs 2 parts in 7 million slower than a quarter of
   MARIA, as it is on the board and in cAtari. The POKEY test moves each of our writes to the clock

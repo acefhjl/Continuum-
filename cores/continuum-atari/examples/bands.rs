@@ -13,7 +13,7 @@ fn main() {
     let frames: u32 = a[3].parse().unwrap();
     for f in 0..frames {
         m.run_frame();
-        let pic = m.picture(27, 224);
+        let pic = m.picture(26, 224);
         let row = |r: usize| pic[r * 320];
         let vals: Vec<String> = (0..14).map(|z| format!("{:02x}", row(z * 15 + 12))).collect();
         println!("frame {f}: {}", vals.join(" "));

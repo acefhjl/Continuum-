@@ -57,6 +57,7 @@ fn play() -> (Vec<u8>, Writes) {
     h.extend(rom);
     let bios = std::fs::read(format!("{dir}/test-programs/bios.bin")).unwrap();
     let mut m = Atari7800::new(Cart::load(&h).unwrap(), Region::Ntsc, Some(bios));
+    m.sys.as_mame = true;
     m.sys.pokey_log = Some(Vec::new());
     m.sys.pokey_writes = Some(Vec::new());
     for _ in 0..FRAMES {

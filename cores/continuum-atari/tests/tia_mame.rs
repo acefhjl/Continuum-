@@ -38,6 +38,7 @@ fn the_tia_hears_every_write_when_mames_does() {
     h.extend(rom);
     let bios = std::fs::read(format!("{dir}/test-programs/bios.bin")).unwrap();
     let mut m = Atari7800::new(Cart::load(&h).unwrap(), Region::Ntsc, Some(bios));
+    m.sys.as_mame = true;
     // MAME clocks the TIA at a whole number of hertz, 31,399 (the board's own is 31,399.5), and
     // it takes a write about 30 of MARIA's clocks after the processor makes it, its processor
     // also drifting against MARIA by up to 13 over the test (MAME rounds both clocks to whole

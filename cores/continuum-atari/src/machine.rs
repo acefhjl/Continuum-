@@ -36,6 +36,14 @@ const SLOW_CYCLE: u64 = 6;
 const YM_SAMPLE: u64 = 32 * CYCLE;
 /// DMA starts seven processor cycles after the line begins.
 const DMA_START: u64 = 7 * CYCLE;
+/// How far into a line its number changes on MARIA's own counters, and with it VBLANK's bit. She
+/// counts from the sync pulse; here a line begins where a processor waiting for one goes on.
+const ROW_STARTS: u64 = 42;
+/// The processor's second half cycle begins this long after its first.
+const HALF: u64 = 2;
+/// MARIA's sequencer starts after the processor has let go, and the processor goes on after it has
+/// stopped: so many clocks altogether, and then the processor waits for its next beat.
+const HANDOVER: u64 = 7;
 /// The picture's first dot comes this many MARIA clocks into the line; a dot is one clock.
 const FIRST_DOT: u64 = LINE_CLOCKS - WIDTH as u64;
 /// The Souper board's music player makes 48,000 samples a second on its own clock.
@@ -61,18 +69,19 @@ impl Region {
             Region::Pal => 7_093_788,
         }
     }
-    /// The first and one-past-last line a TV shows (MAME's visible area).
+    /// The first and one-past-last line a TV shows: what MAME shows, which draws the first zone a
+    /// line longer than the console and so everything after it a line lower.
     pub fn visible(self) -> (u32, u32) {
         match self {
-            Region::Ntsc => (27, 27 + 192 + 32),
-            Region::Pal => (35, 35 + 228 + 32),
+            Region::Ntsc => (26, 26 + 192 + 32),
+            Region::Pal => (34, 34 + 228 + 32),
         }
     }
-    /// Where a frame starts: the line after the picture, where the TV's vertical blank begins.
-    /// The console is switched on there and every frame runs from there, as on MAME 0.289 (its
-    /// screen starts in that line).
+    /// Where a frame starts: just after the picture, where the TV's vertical blank begins. The
+    /// console is switched on there and every frame runs from there, as on MAME 0.289 (its screen
+    /// starts in that line).
     pub fn frame_start(self) -> u32 {
-        self.visible().1
+        self.visible().1 + 1
     }
     pub fn fps(self) -> f64 {
         self.maria_hz() as f64 / (LINE_CLOCKS as f64 * self.lines() as f64)
@@ -165,6 +174,15 @@ pub struct Held {
     /// The last byte on the data bus. Nothing pulls the bus anywhere, so a line no chip drives
     /// keeps it.
     pub bus: u8,
+    /// MARIA has asked for the processor, in a cycle that was a slow one or not.
+    asked_for: bool,
+    slow: bool,
+    /// Her interrupt reaches the processor in the first whole cycle after this.
+    nmi_from: u64,
+    /// How many MARIA clocks the slow cycles have added so far.
+    stretched: u64,
+    /// When the processor last asked to wait for a line.
+    asked: u64,
     /// VBLANK's bit 6: INPT4 and INPT5 stay low once they have been low.
     latching: bool,
     latched: [bool; 2],
@@ -296,7 +314,14 @@ pub struct Sys {
     pub ym_writes: Option<Vec<(u64, u64, u8, u8)>>,
     /// How many samples it has made.
     ym_samples: u64,
+    /// Every cycle the processor makes, likewise.
+    #[serde(skip)]
+    pub bus_log: Option<Vec<BusCycle>>,
 }
+
+/// A bus cycle: the MARIA clock it starts on, the line and the clock in it, the address, whether it
+/// was a read, and the byte.
+pub type BusCycle = (u64, u16, u16, u16, bool, u8);
 
 impl Sys {
     pub fn new(cart: Cart, region: Region, bios: Option<Vec<u8>>) -> Sys {
@@ -367,6 +392,7 @@ impl Sys {
             ym_log: None,
             ym_writes: None,
             ym_samples: 0,
+            bus_log: None,
         };
         s.set_output_rate(48_000);
         if s.bios.is_none() {
@@ -396,6 +422,16 @@ impl Sys {
         if let Some(x) = self.xm.as_mut() {
             x.ym.sample_clocks = num / den;
         }
+    }
+
+    /// Puts the beam `clock` clocks into `line`, before the console runs (for comparing it with another
+    /// one that starts elsewhere).
+    pub fn set_beam(&mut self, line: u32, clock: u64) {
+        self.line = line;
+        self.line_start = 0;
+        self.now = clock;
+        self.next_line = LINE_CLOCKS;
+        self.dma_due = None;
     }
 
     /// Output samples a second: each one averages the sound over its stretch of MARIA clocks,
@@ -592,6 +628,13 @@ impl Sys {
         }
     }
 
+    fn log_bus(&mut self, addr: u16, read: bool, v: u8) {
+        let (now, line, clock) = (self.now, self.line as u16, self.now.wrapping_sub(self.line_start) as u16);
+        if let Some(log) = self.bus_log.as_mut() {
+            log.push((now, line, clock, addr, read, v));
+        }
+    }
+
     fn log_pokey_write(&mut self, addr: u16, v: u8) {
         let (clock, now) = (self.pokey_next / CYCLE, self.now);
         if let Some(log) = self.pokey_writes.as_mut() {
@@ -618,7 +661,10 @@ impl Sys {
     /// Everything due before the processor's next cycle, which starts at `self.now`: new lines,
     /// MARIA's DMA, and waiting out a halt. A cycle runs before an event only if it is over by the
     /// time the event comes (it can't be cut in two), the way MAME's scheduler runs a processor.
-    fn catch_up(&mut self, len: u64) {
+    fn catch_up(&mut self, len: u64, write: bool) {
+        if !self.as_mame {
+            return self.catch_up_with_chips(len, write);
+        }
         loop {
             if self.now + len > self.next_line {
                 self.start_line();
@@ -639,6 +685,64 @@ impl Sys {
                 continue;
             }
             break;
+        }
+    }
+
+    /// The same as the console's chips do it. MARIA asks for the processor at one clock of the line.
+    /// The first cycle to begin from there on still runs; the next one has put out its address when
+    /// she takes the bus, and is done when she gives it back. A processor waiting for the line (WSYNC)
+    /// goes on reading, and only a read can wait.
+    fn catch_up_with_chips(&mut self, len: u64, write: bool) {
+        loop {
+            if self.now + HALF >= self.next_line {
+                self.start_line();
+            } else if self.held.asked_for {
+                self.held.asked_for = false;
+                self.take_bus(len);
+            } else if self.halted && !write {
+                self.halt_due(CYCLE);
+                self.now += CYCLE;
+            } else {
+                self.halt_due(len);
+                break;
+            }
+        }
+    }
+
+    /// Whether MARIA asks for the processor by the time a cycle `len` clocks long begins.
+    fn halt_due(&mut self, len: u64) {
+        if self.dma_due.is_some_and(|at| self.now >= at) {
+            self.dma_due = None;
+            self.held.asked_for = true;
+            self.held.slow = len > CYCLE;
+        }
+    }
+
+    /// MARIA has the bus, for a line's work or for finding the picture's first zone. `now` moves on
+    /// by the cycles the processor loses to it; `len` is how long the cycle she cuts in two is. A slow
+    /// cycle gives her sequencer a head start.
+    fn take_bus(&mut self, len: u64) {
+        let start = 2 * (len > CYCLE) as u64 + self.held.slow as u64;
+        let mut maria = std::mem::take(&mut self.maria);
+        let limit = (self.next_line + self.held.slow as u64).saturating_sub(self.now + 2) as u32;
+        let (res, last) = {
+            let me = &*self;
+            let mut last = me.held.bus;
+            let mut mem = |a: u16| {
+                last = me.dma_peek(a);
+                last
+            };
+            let res = if me.line == 15 { maria.first_zone(&mut mem) } else { maria.fill_line(limit, &mut mem) };
+            (res, last)
+        };
+        self.maria = maria;
+        self.held.bus = last;
+        if res.cycles > 0 {
+            self.now += (res.cycles as u64 + HANDOVER - start).div_ceil(CYCLE) * CYCLE;
+        }
+        if res.nmi {
+            self.nmi_edge = true;
+            self.held.nmi_from = self.now + len;
         }
     }
 
@@ -664,11 +768,21 @@ impl Sys {
             self.frames += 1;
         }
         self.maria.line_start(self.line, lines);
-        if self.halted {
+        // A wait asked for as the line runs out is for the line after it.
+        let next = !self.as_mame && self.held.asked + CYCLE + HALF >= at;
+        if self.halted && !next {
             self.halted = false;
             self.maria.wsync = false;
         }
         self.dma_due = Some(at + DMA_START);
+        if !self.as_mame {
+            self.maria.swap();
+            self.dma_due = match self.line {
+                15 => Some(at + ROW_STARTS),
+                l if l > 15 && l < lines - 5 => Some(at + DMA_START),
+                _ => None,
+            };
+        }
         self.next_line = at + LINE_CLOCKS;
     }
 
@@ -765,7 +879,7 @@ impl Sys {
     /// The light gun's sensor sees the beam when it passes within eight dots of where it aims.
     fn gun_lit(&self) -> bool {
         let Some((line, clock)) = self.input.gun else { return false };
-        let beam = ((self.now - self.line_start) / 2) as i64;
+        let beam = (self.now.saturating_sub(self.line_start) / 2) as i64;
         let dx = beam - (clock / 2) as i64;
         let dy = self.line as i64 - line as i64;
         dx * dx + dy * dy < 64
@@ -841,10 +955,17 @@ impl Sys {
         }
     }
 
+    /// VBLANK's bit: low from the start of the console's row 16 to five rows before the last.
+    fn vblank(&self) -> u8 {
+        let row = self.line + (self.now + HALF >= self.line_start + ROW_STARTS) as u32;
+        if (16..self.region.lines() - 5).contains(&row) { 0x00 } else { 0x80 }
+    }
+
     /// MARIA's answer: her status register drives bit 7, and nothing else of hers can be read.
     fn maria_read(&self, offset: u8) -> u8 {
         if offset & 0x1F == 0x08 {
-            self.maria.vblank | self.held.bus & 0x7F
+            let vblank = if self.as_mame { self.maria.vblank } else { self.vblank() };
+            vblank | self.held.bus & 0x7F
         } else {
             self.held.bus
         }
@@ -1004,7 +1125,7 @@ impl Sys {
             }
             a if Self::riot_io(a) => {
                 let (pa, pb) = (self.pa_in(), self.pb_in());
-                self.riot.read_io(a, self.now, pa, pb)
+                self.riot.read_io(a, self.now - self.held.stretched, pa, pb)
             }
             _ => self.held.bus,
         }
@@ -1015,9 +1136,10 @@ impl Sys {
             0x0000..=0x001F | 0x0100..=0x011F | 0x0200..=0x021F | 0x0300..=0x031F => self.tia_write(addr as u8, v),
             0x0020..=0x003F | 0x0120..=0x013F | 0x0220..=0x023F | 0x0320..=0x033F => {
                 // What the beam has drawn keeps its colours; the write counts from the cycle's end.
-                self.draw_to(self.now + CYCLE);
+                self.draw_to(self.now + if self.as_mame { CYCLE } else { HALF });
                 if self.maria.write(addr as u8, v) {
                     self.halted = true;
+                    self.held.asked = self.now;
                 }
             }
             0x0040..=0x00FF | 0x0140..=0x01FF => self.ram[0x800 + (addr & 0x1FF) as usize] = v,
@@ -1069,7 +1191,7 @@ impl Sys {
                 }
             }
             a if Self::riot_io(a) => {
-                self.riot.write_io(a, v, self.now);
+                self.riot.write_io(a, v, self.now - self.held.stretched);
                 self.update_buttons_mode();
                 self.update_ports();
             }
@@ -1077,8 +1199,9 @@ impl Sys {
         }
     }
 
-    /// A slow cycle holds the processor's clock, and a POKEY on the cartridge runs on that clock.
-    fn stretch_pokey(&mut self, len: u64) {
+    /// A slow cycle holds the processor's clock, and the RIOT and a POKEY on the cartridge run on it.
+    fn stretch(&mut self, len: u64) {
+        self.held.stretched += len - CYCLE;
         if len > CYCLE && self.has_pokey() {
             self.sound_to(self.now - (len - CYCLE));
             self.pokey_next += len - CYCLE;
@@ -1097,24 +1220,26 @@ impl Sys {
 impl Bus for Sys {
     fn read(&mut self, addr: u16) -> u8 {
         let len = self.cycle_len(addr);
-        self.catch_up(len);
+        self.catch_up(len, false);
         let mut v = self.read_mem(addr);
         if addr >= 0x4000 && !self.cheats.rom.is_empty() {
             v = self.cheats.read(addr, v);
         }
         self.held.bus = if self.as_mame { 0 } else { v };
+        self.log_bus(addr, true, v);
         self.now += len;
-        self.stretch_pokey(len);
+        self.stretch(len);
         v
     }
 
     fn write(&mut self, addr: u16, value: u8) {
         let len = self.cycle_len(addr);
-        self.catch_up(len);
+        self.catch_up(len, true);
         self.held.bus = value;
+        self.log_bus(addr, false, value);
         self.write_mem(addr, value);
         self.now += len;
-        self.stretch_pokey(len);
+        self.stretch(len);
     }
 
     /// The 7800 itself drives nothing onto the processor's IRQ line; a cartridge whose header says
@@ -1134,6 +1259,9 @@ impl Bus for Sys {
     }
 
     fn take_nmi(&mut self) -> bool {
+        if self.now <= self.held.nmi_from {
+            return false;
+        }
         std::mem::take(&mut self.nmi_edge)
     }
 }
