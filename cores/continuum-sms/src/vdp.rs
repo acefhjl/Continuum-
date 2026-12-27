@@ -64,7 +64,8 @@ pub struct Vdp {
     first: u8,
     /// What a data-port read returns: the byte read ahead of it.
     buffer: u8,
-    /// Status: frame interrupt pending (bit 7), sprite overflow (6), sprite collision (5).
+    /// Status: frame interrupt pending (bit 7), sprite overflow (6), sprite collision (5), and in
+    /// the TMS9918's modes the fifth sprite's number (4-0).
     pub status: u8,
     /// The line interrupt is pending.
     pub line_irq: bool,
@@ -351,8 +352,14 @@ impl Vdp {
             self.taken_next |= next;
         }
         self.latch = false;
-        self.status = 0;
         self.line_irq = false;
+        if self.tms {
+            // The TMS9918's low five bits are a sprite's number (`tms_sprites`), which a read
+            // leaves; only the flags go.
+            self.status &= 0x1F;
+            return v;
+        }
+        self.status = 0;
         v | 0x1F
     }
 
@@ -761,11 +768,16 @@ impl Vdp {
         let pats = usize::from(self.regs[6] & 7) << 11;
         let size = if self.regs[1] & 0x02 != 0 { 16 } else { 8 };
         let mag = if self.regs[1] & 0x01 != 0 { 2 } else { 1 };
+        // The TMS9918 looks for a fifth sprite only while neither the frame flag nor the fifth
+        // sprite's own is up (TI's data manual, 2.3).
+        let seen = if self.tms { 0xC0 } else { 0x40 };
         let mut taken = [false; WIDTH];
         let mut found = 0;
+        let mut last = 0;
         for n in 0..32 {
             let at = sat + n * 4;
             let y = self.vram[at & 0x3FFF];
+            last = n as u8;
             if y == 0xD0 {
                 break;
             }
@@ -775,7 +787,7 @@ impl Vdp {
                 continue;
             }
             if found == 4 {
-                if self.status & 0x40 == 0 {
+                if self.status & seen == 0 {
                     self.status = (self.status & 0xE0) | 0x40 | n as u8;
                 }
                 if self.sprite_limit {
@@ -811,6 +823,10 @@ impl Vdp {
                     idx[x] = attr & 15;
                 }
             }
+        }
+        if self.tms && self.status & 0xC0 == 0 {
+            // No fifth sprite: the number is the last one looked at.
+            self.status = (self.status & 0xE0) | last;
         }
     }
 
@@ -1033,6 +1049,59 @@ mod tests {
         line(&mut v, 10);
         assert_eq!(v.status & 0x5F, 0x40 | 4, "the fifth sprite is number 4");
         assert_eq!((px(&v, 0, 10), px(&v, 80, 10)), (0xFFFFFF, 0x000000), "four drawn, the fifth not");
+    }
+
+    /// An SG-1000's picture with sprites 0 to `n` - 1 all on line 10.
+    fn sg_sprites(n: usize) -> Vdp {
+        let mut v = Vdp { tms: true, ..Vdp::default() };
+        v.regs = [0x00, 0x40, 0x0E, 0xFF, 0x03, 0x76, 0x03, 0x01, 0, 0, 0, 0, 0, 0, 0, 0];
+        for i in 0..n {
+            v.vram[0x3B00 + i * 4] = 9;
+        }
+        v.vram[0x3B00 + n * 4] = 0xD0;
+        v
+    }
+
+    #[test]
+    fn an_sg_1000_reads_the_fifth_sprites_number() {
+        let mut v = sg_sprites(6);
+        line(&mut v, 10);
+        assert_eq!(v.read_status(), 0x40 | 4);
+        assert_eq!(v.read_status(), 4, "reading clears the flag; the number stays");
+        // The number is the first line's that had five, until it is read.
+        v.vram[0x3B00 + 5 * 4] = 19;
+        for i in 6..10 {
+            v.vram[0x3B00 + i * 4] = 19;
+        }
+        v.vram[0x3B00 + 10 * 4] = 0xD0;
+        line(&mut v, 10);
+        line(&mut v, 20);
+        assert_eq!(v.read_status(), 0x40 | 4);
+        line(&mut v, 20);
+        assert_eq!(v.read_status(), 0x40 | 9);
+    }
+
+    #[test]
+    fn an_sg_1000_with_no_fifth_sprite_reads_the_last_one_looked_at() {
+        let mut v = sg_sprites(3);
+        line(&mut v, 10);
+        assert_eq!(v.read_status() & 0x5F, 3, "the one that ends the list");
+        let mut v = sg_sprites(0);
+        for i in 0..32 {
+            v.vram[0x3B00 + i * 4] = 100;
+        }
+        line(&mut v, 10);
+        assert_eq!(v.read_status() & 0x5F, 31, "all of them");
+    }
+
+    #[test]
+    fn an_sg_1000_looks_for_a_fifth_sprite_only_until_the_frame_flag_is_up() {
+        let mut v = sg_sprites(6);
+        v.start_line(193);
+        line(&mut v, 10);
+        assert_eq!(v.read_status() & 0xC0, 0x80);
+        line(&mut v, 10);
+        assert_eq!(v.read_status() & 0xC0, 0x40);
     }
 
     #[test]

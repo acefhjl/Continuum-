@@ -369,6 +369,7 @@ impl Bus {
     pub fn set_sg1000(&mut self) {
         self.sg = true;
         self.vdp.tms = true;
+        self.psg.set_ti();
     }
 
     /// Makes this an SC-3000 (an SG-1000 with its keyboard).

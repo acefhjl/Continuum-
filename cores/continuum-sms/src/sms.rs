@@ -141,6 +141,7 @@ impl Sms {
         next.bus.eeprom = extra.eeprom;
         next.bus.pak = extra.pak;
         next.bus.psg.part = extra.psg_part;
+        next.bus.psg.keep_ti(&self.bus.psg);
         next.bus.rom = std::mem::take(&mut self.bus.rom);
         // The cheat codes the app switched on stay on (they're not in the state).
         next.bus.cheats = std::mem::take(&mut self.bus.cheats);
@@ -222,6 +223,17 @@ mod tests {
         assert_eq!(m.bus.ram[0], 0x42);
         assert_eq!(m.bus.rom.len(), 0x8000);
         assert!(m.load_state(&s[..10]).is_err());
+    }
+
+    #[test]
+    fn an_sg_1000_has_its_own_sound_chip_and_keeps_it_through_a_state() {
+        let mut m = looping();
+        assert!(!m.bus.psg.is_ti(), "a Master System has Sega's");
+        m.bus.set_sg1000();
+        assert!(m.bus.psg.is_ti());
+        let s = m.save_state();
+        m.load_state(&s).unwrap();
+        assert!(m.bus.psg.is_ti());
     }
 
     #[test]
