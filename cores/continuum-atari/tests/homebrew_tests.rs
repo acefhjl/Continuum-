@@ -5,6 +5,10 @@
 //!   and banked, with RAM on both sides and with a POKEY at $4000 or $0800. Each writes the name of
 //!   the banks it reads over a moving pattern. Its hash here is of a picture looked at and found to
 //!   be what the suite's README says.
+//!   The pattern is rewritten while it is on the screen, so where the program and the beam cross, a few
+//!   dots hang on the exact clock. Four hashes were made again after the timing became the circuit's
+//!   (tests/maria_circuit.rs): over 260 frames of all ten, every line that changed (2,510 of them) has a
+//!   byte the program rewrote within three lines of MARIA reading it, nearly all within half a line.
 //! - The snes2atari test cartridge: says which port has a pad and shows its buttons.
 //!
 //! HOMEBREW_PPM=<dir> writes each picture there.
@@ -43,13 +47,13 @@ fn the_bankset_suite_shows_every_bank_and_plays_its_pokeys() {
         ("2x32K", 0xd448f0ad594627cbu64),
         ("2x32K Pokey4000", 0x4f0c6aad3fd73685),
         ("2x32K RAM Pokey800", 0xfd7bba7674ef3097),
-        ("2x48K", 0x2d3b665ec1b1afb7),
+        ("2x48K", 0x347db83a404c7ba3),
         ("2x48K Pokey4000", 0xf463262973cca40b),
-        ("2x52K", 0x98b52a868c8e0eab),
-        ("2x52K Pokey4000", 0xa037ac9f56c3de97),
+        ("2x52K", 0x192793071bd79797),
+        ("2x52K Pokey4000", 0x98e6a07fdc2a425f),
         ("2x128K", 0x4d14c53b1a176bf1),
         ("2x128K RAM", 0xc7fb30e44f3b1043),
-        ("2x128K RAM Pokey800", 0xde273dd8f7497c93),
+        ("2x128K RAM Pokey800", 0x7cef09dd2bf6721f),
     ] {
         let mut m = start(&format!("Bankset Test - {name}.a78"));
         let (mut low, mut high) = (f32::MAX, f32::MIN);

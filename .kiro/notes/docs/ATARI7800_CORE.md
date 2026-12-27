@@ -88,7 +88,9 @@ How the app's buttons reach the new controllers:
   tests FAIL since 27 December 2026 (they used to say SKIPPED and pass).
 - The 7800 homebrew makers' own test cartridges (`tests/homebrew_tests.rs`, fetched by the same
   script): the BankSet Test Suite, ten cartridges (48, 52 and 128 KB, RAM, POKEY at $4000 and $0800),
-  each showing what its README says; the snes2atari test finds the pad in either port and sees all
+  each showing what its README says. The suite rewrites its pattern while it is on the screen, so a few dots
+  hang on the exact clock: four hashes were made again on 27 December 2026 for the circuit's timing, after
+  every changed line was traced to a byte rewritten as MARIA read it; the snes2atari test finds the pad in either port and sees all
   twelve buttons. ProSystem shows a blank picture on all ten BankSet ones, so it can't be compared.
 - The other controllers against their published drivers' own reads (`tests/controllers.rs`).
 - Against MAME 0.289's a7800, with our own test programs (`test-programs/*.asm`, assembled with dasm
