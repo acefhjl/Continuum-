@@ -199,47 +199,47 @@ const FLOOR: &[(&str, usize)] = &[
     ("cgb:cgbpal_m3", 40), // of 44
     ("cgb:display_startstate", 10), // of 10
     ("cgb:div", 6), // of 6
-    ("cgb:dma", 217), // of 229
-    ("cgb:enable_display", 115), // of 116
+    ("cgb:dma", 223), // of 229
+    ("cgb:enable_display", 116), // of 116
     ("cgb:halt", 83), // of 83
     ("cgb:irq_precedence", 44), // of 44
-    ("cgb:lcd_offset", 42), // of 62
+    ("cgb:lcd_offset", 60), // of 62
     ("cgb:lcdirq_precedence", 31), // of 31
-    ("cgb:ly0", 58), // of 63
+    ("cgb:ly0", 62), // of 63
     ("cgb:lyc0int_m0irq", 4), // of 4
-    ("cgb:lyc153int_m2irq", 8), // of 10
-    ("cgb:lycEnable", 133), // of 147
+    ("cgb:lyc153int_m2irq", 10), // of 10
+    ("cgb:lycEnable", 147), // of 147
     ("cgb:lycint_ly", 4), // of 4
     ("cgb:lycint_lycflag", 8), // of 8
     ("cgb:lycint_lycirq", 2), // of 2
     ("cgb:lycint_m0stat", 4), // of 4
     ("cgb:lycm2int", 9), // of 9
     ("cgb:lywrite", 4), // of 4
-    ("cgb:m0enable", 87), // of 98
+    ("cgb:m0enable", 98), // of 98
     ("cgb:m0int_m0irq", 2), // of 2
     ("cgb:m0int_m0stat", 8), // of 8
     ("cgb:m0int_m3stat", 4), // of 4
-    ("cgb:m1", 92), // of 109
-    ("cgb:m2enable", 67), // of 78
+    ("cgb:m1", 109), // of 109
+    ("cgb:m2enable", 78), // of 78
     ("cgb:m2int_m0irq", 40), // of 40
     ("cgb:m2int_m0stat", 4), // of 4
     ("cgb:m2int_m2irq", 12), // of 12
     ("cgb:m2int_m2stat", 6), // of 6
     ("cgb:m2int_m3stat", 34), // of 34
-    ("cgb:miscmstatirq", 137), // of 140
-    ("cgb:oam_access", 43), // of 45
-    ("cgb:oamdma", 406), // of 418
+    ("cgb:miscmstatirq", 140), // of 140
+    ("cgb:oam_access", 45), // of 45
+    ("cgb:oamdma", 414), // of 418
     ("cgb:scx_during_m3", 94), // of 97
     ("cgb:scy", 43), // of 43
     ("cgb:serial", 44), // of 46
     ("cgb:sound", 146), // of 161
     ("cgb:speedchange", 230), // of 242
-    ("cgb:sprites", 377), // of 380
+    ("cgb:sprites", 379), // of 380
     ("cgb:tima", 117), // of 119
     ("cgb:undef_ops", 10), // of 10
-    ("cgb:vram_m3", 33), // of 35
+    ("cgb:vram_m3", 35), // of 35
     ("cgb:vramw_m3end", 24), // of 24
-    ("cgb:window", 260), // of 273
+    ("cgb:window", 271), // of 273
     ("dmg:bgtiledata", 16), // of 16
     ("dmg:bgtilemap", 16), // of 16
     ("dmg:display_startstate", 4), // of 4
@@ -249,30 +249,30 @@ const FLOOR: &[(&str, usize)] = &[
     ("dmg:halt", 75), // of 75
     ("dmg:irq_precedence", 20), // of 20
     ("dmg:lcdirq_precedence", 31), // of 31
-    ("dmg:ly0", 32), // of 33
+    ("dmg:ly0", 33), // of 33
     ("dmg:lyc0int_m0irq", 2), // of 2
     ("dmg:lyc153int_m2irq", 6), // of 6
-    ("dmg:lycEnable", 74), // of 78
+    ("dmg:lycEnable", 78), // of 78
     ("dmg:lycint_ly", 2), // of 2
     ("dmg:lycint_lycflag", 4), // of 4
     ("dmg:lycint_lycirq", 2), // of 2
     ("dmg:lycint_m0stat", 2), // of 2
     ("dmg:lycm2int", 9), // of 9
     ("dmg:lywrite", 4), // of 4
-    ("dmg:m0enable", 65), // of 69
+    ("dmg:m0enable", 69), // of 69
     ("dmg:m0int_m0irq", 2), // of 2
     ("dmg:m0int_m0stat", 4), // of 4
     ("dmg:m0int_m3stat", 2), // of 2
-    ("dmg:m1", 56), // of 61
-    ("dmg:m2enable", 35), // of 42
+    ("dmg:m1", 61), // of 61
+    ("dmg:m2enable", 42), // of 42
     ("dmg:m2int_m0irq", 32), // of 32
     ("dmg:m2int_m0stat", 2), // of 2
     ("dmg:m2int_m2irq", 6), // of 6
     ("dmg:m2int_m2stat", 2), // of 2
     ("dmg:m2int_m3stat", 10), // of 10
-    ("dmg:miscmstatirq", 137), // of 139
+    ("dmg:miscmstatirq", 139), // of 139
     ("dmg:oam_access", 24), // of 24
-    ("dmg:oamdma", 380), // of 393
+    ("dmg:oamdma", 386), // of 393
     ("dmg:scx_during_m3", 41), // of 44
     ("dmg:scy", 24), // of 24
     ("dmg:serial", 36), // of 36
@@ -283,7 +283,7 @@ const FLOOR: &[(&str, usize)] = &[
     ("dmg:undef_ops", 10), // of 10
     ("dmg:vram_m3", 15), // of 15
     ("dmg:vramw_m3end", 12), // of 12
-    ("dmg:window", 191), // of 203
+    ("dmg:window", 193), // of 203
 ];
 
 #[test]

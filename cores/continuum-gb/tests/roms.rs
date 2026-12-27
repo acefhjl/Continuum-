@@ -1603,28 +1603,41 @@ const SCREENSHOT_PASSING: &[&str] = &[
 /// was verified on: `dmgC` a DMG, `cgbBCE`/`cgbBC`/`cgbE` a Color in colour mode, `ncm`
 /// a Color in Game Boy mode, `ds` a ROM that switches to double speed itself (run as a
 /// Color). A name with two devices (e.g. `dmgC-cgbBCE`) is run in both modes.
-fn age_modes(stem: &str) -> Vec<Shot> {
+fn age_modes(stem: &str) -> Vec<(Shot, Option<CgbRev>)> {
     let mut modes = Vec::new();
     if stem.contains("dmgC") {
-        modes.push(Shot::Dmg);
+        modes.push((Shot::Dmg, None));
     }
-    if stem.contains("ncm") {
-        modes.push(Shot::Ncm);
+    let color = if stem.contains("ncm") {
+        Shot::Ncm
     } else if stem.contains("cgb") {
-        modes.push(Shot::Cgb);
+        Shot::Cgb
+    } else {
+        return modes;
+    };
+    // The revisions its name ends with: B and C are one to cBoy, and E is a D too.
+    let revisions = stem.rsplit(['b', 'm']).next().unwrap_or_default();
+    if revisions.contains('C') {
+        modes.push((color, Some(CgbRev::C)));
+    }
+    if revisions.contains('E') {
+        modes.push((color, Some(CgbRev::E)));
     }
     modes
 }
 
 /// Runs one AGE ROM in one mode, Mooneye-style, with a 600-frame cap. Ok(true) passed,
 /// Ok(false) failed (registers or a lock), Err timed out / never finished.
-fn age_run(name: &str, mode: Shot) -> Result<bool, String> {
+fn age_run(name: &str, mode: Shot, revision: Option<CgbRev>) -> Result<bool, String> {
     let Some(data) = rom(name) else { return Err("missing".into()) };
     let mut gb = match mode {
         Shot::Dmg => GameBoy::new_mode(data, false).map_err(|e| e.to_string())?,
         Shot::Cgb => GameBoy::new_mode(data, true).map_err(|e| e.to_string())?,
         Shot::Ncm => GameBoy::with_model(data, Model::Cgb, None).map_err(|e| e.to_string())?,
     };
+    if let Some(revision) = revision {
+        gb.set_cgb_revision(revision);
+    }
     for _ in 0..600 {
         gb.run_frame();
         if gb.cpu.ld_b_b {
@@ -1668,10 +1681,10 @@ fn age_report() {
         if stem.contains("m3-bg-") {
             continue;
         }
-        for mode in age_modes(stem) {
+        for (mode, revision) in age_modes(stem) {
             let tag = match mode { Shot::Dmg => "dmg", Shot::Cgb => "cgb", Shot::Ncm => "ncm" };
-            let label = format!("{tag}:{n}");
-            match age_run(&format!("age-test-roms/{n}"), mode) {
+            let label = format!("{tag}{}:{n}", if revision == Some(CgbRev::E) { "-e" } else { "" });
+            match age_run(&format!("age-test-roms/{n}"), mode, revision) {
                 Ok(true) => pass.push(label),
                 Ok(false) => fail.push(label),
                 Err(e) => timeout.push(format!("{label} ({e})")),
@@ -1694,46 +1707,73 @@ fn age_report() {
     }
 }
 
-/// The AGE (rom, mode) pairs that pass. This list only ever grows. 35 of 48 runs (2026-12-25,
-/// on the timing measured against Gambatte's suite; 5 before it). Of the other 13, the ones for a
-/// CGB E alone cannot pass here, since the runs are a CGB C; the rest are LY as the LCD is switched
-/// on, one OAM write, STAT mode on a CGB B/C, and four about the speed switch.
+/// The AGE (console, ROM) pairs that pass: every Color ROM runs on each revision its name claims
+/// ("cgb" and "ncm" a CGB C, with "-e" a CGB E). This list only ever grows. The five of 67 left
+/// (2026-12-27) are a DMG's OAM write, which AGE's own notes call unexplained, and four about
+/// interrupts, TIMA and the sound length around a speed switch.
 const AGE_PASSING: &[&str] = &[
-    "cgb:halt/ei-halt-dmgC-cgbBCE.gb",
-    "cgb:halt/halt-prefetch-dmgC-cgbBCE.gb",
-    "cgb:speed-switch/spsw-div-cgbBCE.gb",
     "dmg:halt/ei-halt-dmgC-cgbBCE.gb",
-    "dmg:halt/halt-prefetch-dmgC-cgbBCE.gb",
+    "cgb:halt/ei-halt-dmgC-cgbBCE.gb",
+    "cgb-e:halt/ei-halt-dmgC-cgbBCE.gb",
     "dmg:halt/halt-m0-interrupt-dmgC-cgbBCE.gb",
     "cgb:halt/halt-m0-interrupt-dmgC-cgbBCE.gb",
+    "cgb-e:halt/halt-m0-interrupt-dmgC-cgbBCE.gb",
+    "dmg:halt/halt-prefetch-dmgC-cgbBCE.gb",
+    "cgb:halt/halt-prefetch-dmgC-cgbBCE.gb",
+    "cgb-e:halt/halt-prefetch-dmgC-cgbBCE.gb",
+    "cgb:lcd-align-ly/lcd-align-ly-cgbBC.gb",
+    "cgb-e:lcd-align-ly/lcd-align-ly-cgbE.gb",
+    "cgb-e:ly/ly-cgbE.gb",
     "dmg:ly/ly-dmgC-cgbBC.gb",
     "cgb:ly/ly-dmgC-cgbBC.gb",
     "ncm:ly/ly-ncmBC.gb",
+    "ncm-e:ly/ly-ncmE.gb",
+    "cgb-e:oam/oam-read-cgbE.gb",
     "dmg:oam/oam-read-dmgC-cgbBC.gb",
     "cgb:oam/oam-read-dmgC-cgbBC.gb",
     "ncm:oam/oam-read-ncmBC.gb",
+    "ncm-e:oam/oam-read-ncmE.gb",
     "cgb:oam/oam-write-cgbBCE.gb",
+    "cgb-e:oam/oam-write-cgbBCE.gb",
     "ncm:oam/oam-write-ncmBCE.gb",
-    "cgb:speed-switch/caution/spsw-interrupts-cgbE.gb",
+    "ncm-e:oam/oam-write-ncmBCE.gb",
+    "cgb-e:speed-switch/caution/spsw-interrupts-cgbE.gb",
+    "cgb:speed-switch/spsw-div-cgbBCE.gb",
+    "cgb-e:speed-switch/spsw-div-cgbBCE.gb",
     "cgb:speed-switch/spsw-mode0-cgbBCE.gb",
+    "cgb-e:speed-switch/spsw-mode0-cgbBCE.gb",
     "cgb:speed-switch/spsw-stop-prefetch-cgbBCE.gb",
+    "cgb-e:speed-switch/spsw-stop-prefetch-cgbBCE.gb",
+    "cgb:speed-switch/spsw-tima-cgbBC.gb",
     "dmg:stat-interrupt/stat-int-dmgC-cgbBCE.gb",
     "cgb:stat-interrupt/stat-int-dmgC-cgbBCE.gb",
+    "cgb-e:stat-interrupt/stat-int-dmgC-cgbBCE.gb",
     "ncm:stat-interrupt/stat-int-ncmBCE.gb",
+    "ncm-e:stat-interrupt/stat-int-ncmBCE.gb",
     "dmg:stat-mode-sprites/stat-mode-sprites-dmgC-cgbBCE.gb",
     "cgb:stat-mode-sprites/stat-mode-sprites-dmgC-cgbBCE.gb",
+    "cgb-e:stat-mode-sprites/stat-mode-sprites-dmgC-cgbBCE.gb",
     "cgb:stat-mode-sprites/stat-mode-sprites-ds-cgbBCE.gb",
+    "cgb-e:stat-mode-sprites/stat-mode-sprites-ds-cgbBCE.gb",
     "cgb:stat-mode-window/stat-mode-window-cgbBCE.gb",
+    "cgb-e:stat-mode-window/stat-mode-window-cgbBCE.gb",
     "dmg:stat-mode-window/stat-mode-window-dmgC.gb",
     "cgb:stat-mode-window/stat-mode-window-ds-cgbBCE.gb",
+    "cgb-e:stat-mode-window/stat-mode-window-ds-cgbBCE.gb",
     "ncm:stat-mode-window/stat-mode-window-ncmBCE.gb",
-    "cgb:stat-mode/stat-mode-cgbE.gb",
+    "ncm-e:stat-mode-window/stat-mode-window-ncmBCE.gb",
+    "cgb-e:stat-mode/stat-mode-cgbE.gb",
     "dmg:stat-mode/stat-mode-dmgC-cgbBC.gb",
+    "cgb:stat-mode/stat-mode-dmgC-cgbBC.gb",
     "cgb:stat-mode/stat-mode-ds-cgbBCE.gb",
-    "ncm:stat-mode/stat-mode-ncmE.gb",
+    "cgb-e:stat-mode/stat-mode-ds-cgbBCE.gb",
+    "ncm:stat-mode/stat-mode-ncmBC.gb",
+    "ncm-e:stat-mode/stat-mode-ncmE.gb",
     "cgb:vram/vram-read-cgbBCE.gb",
+    "cgb-e:vram/vram-read-cgbBCE.gb",
     "dmg:vram/vram-read-dmgC.gb",
     "ncm:vram/vram-read-ncmBCE.gb",
+    "ncm-e:vram/vram-read-ncmBCE.gb",
 ];
 
 /// Telling LYs (little-things-gb): the joypad interrupt must fire at varied LY values, or

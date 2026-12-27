@@ -181,8 +181,6 @@ impl Ppu {
 
     /// Mode 3 is over.
     pub(super) fn hblank_asks(&mut self) -> bool {
-        #[cfg(feature = "trace")]
-        eprintln!("M0 ly {} dot {}", self.ly, self.dot);
         if std::mem::replace(&mut self.asks.hblank, true) || !self.asks.hblank_armed {
             return false;
         }

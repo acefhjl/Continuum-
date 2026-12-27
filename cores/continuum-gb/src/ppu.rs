@@ -874,6 +874,8 @@ impl Ppu {
     fn event(&mut self, irq: &mut PpuIrq) {
         let dot = self.dot;
         let (colour, double) = (self.cgb_hardware, self.clock.double);
+        // The dot LY starts to change on.
+        let glitch = if colour && !double && !self.rev_d() { 1 } else { 2 };
         if self.ly < 144 {
             let c = &mut self.clock;
             if c.end != 0 {
@@ -905,13 +907,13 @@ impl Ppu {
             }
             match dot {
                 0 => {
-                    c.next = 2;
+                    c.next = glitch;
                     // A Color at its single speed compares WY with the new line on dot 3 only.
                     if !colour || double {
                         self.wy_check();
                     }
                 }
-                2 => {
+                1 | 2 => {
                     // LY is part old and part new on this dot. Only a Color whose picture a
                     // speed switch has put out of step with the CPU can read it.
                     if colour && self.ly != 0 {
@@ -925,7 +927,7 @@ impl Ppu {
                     c.oam_w = colour;
                     c.oam_r = !double || (colour && self.cgb_rev != CgbRev::C);
                     c.cmp = if self.ly == 0 { 0 } else { -1 };
-                    if self.ly != 0 || !colour {
+                    if self.ly != 0 || !(double || self.rev_d()) {
                         self.mode = 0;
                     }
                     self.restat();
@@ -1006,10 +1008,10 @@ impl Ppu {
             match dot {
                 0 => {
                     c.cmp = -1;
-                    c.next = 2;
+                    c.next = glitch;
                     self.restat();
                 }
-                2 => {
+                1 | 2 => {
                     c.ly = if colour { self.ly & (self.ly - 1) } else { self.ly };
                     c.next = 3;
                 }
@@ -1049,9 +1051,9 @@ impl Ppu {
         match dot {
             0 => {
                 c.cmp = -1;
-                c.next = 2;
+                c.next = glitch;
             }
-            2 => {
+            1 | 2 => {
                 c.ly = if colour { 153 & 152 } else { 153 };
                 c.next = if colour { 3 } else { 5 };
                 return;
@@ -1067,11 +1069,15 @@ impl Ppu {
                 return;
             }
             4 | 6 => {
+                c.cmp = 153;
+                c.next = if dot == 4 { 5 } else { 7 };
+            }
+            7 => {
                 if !newer && !double {
                     c.ly = 0;
                 }
-                c.cmp = 153;
-                c.next = if dot == 4 { 5 } else { 8 };
+                c.next = 8;
+                return;
             }
             8 => {
                 c.ly = 0;
