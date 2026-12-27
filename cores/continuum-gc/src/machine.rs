@@ -499,6 +499,7 @@ impl Machine {
             }
             while self.line_cycles >= per_line {
                 self.line_cycles -= per_line;
+                self.hw.vi_line_start = self.cpu.cycles - self.line_cycles;
                 if let Some(hot) = self.hot.as_mut() {
                     if hot.len() < 65_536 {
                         *hot.entry(self.cpu.pc & !0xFF).or_default() += 1;
@@ -573,6 +574,7 @@ impl Machine {
         }
         self.hw.gather = s.gather;
         self.line_cycles = s.line_cycles;
+        self.hw.vi_line_start = self.cpu.cycles.saturating_sub(self.line_cycles);
         Ok(())
     }
 }

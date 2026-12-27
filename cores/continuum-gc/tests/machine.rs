@@ -147,6 +147,39 @@ fn vi_interrupts_reach_the_cpu_once_a_frame() {
     assert!((3..=5).contains(&n), "{n} interrupts in 4 frames");
 }
 
+/// The homebrew library's way of telling which field is on screen: (line - 1) half lines twice
+/// over, plus which half of the line the beam is in, compared with the half lines of a field.
+#[test]
+fn the_beam_moves_across_the_line_so_programs_can_tell_the_fields_apart() {
+    // Store VCT:HCT to a ring of 4096 words for ever.
+    let code = vec![
+        lis(3, 0xCC00), ori(3, 3, 0x202C), lis(4, 0x8010), li(5, 0),
+        lwz(6, 3, 0),
+        // rlwinm r7,r5,2,18,29 ; stwx r6,r4,r7
+        (21 << 26) | (5 << 21) | (7 << 16) | (2 << 11) | (18 << 6) | (29 << 1), x(6, 4, 7, 151),
+        addi(5, 5, 1),
+        0x4BFF_FFF0,
+    ];
+    for fast in [false, true] {
+        let mut m = booted(&dol(&[(0x8000_3100, code.clone())], 0x8000_3100));
+        if !fast { m.fast = None; }
+        let (mut first, mut second, mut left, mut right) = (0, 0, 0, 0);
+        for _ in 0..4 {
+            m.run_field(m.cpu_hz / 60);
+            let at = |k: usize| u32::from_be_bytes(m.hw.mem1[0x10_0000 + 4 * k..][..4].try_into().unwrap());
+            for k in 0..4096 {
+                let (line, across) = (at(k) >> 16, at(k) & 0xFFFF);
+                assert!((1..=858).contains(&across), "HCT {across} on line {line}");
+                let half = (across - 1) / 429;
+                if half == 0 { left += 1 } else { right += 1 }
+                if (line - 1) * 2 + half < 525 { first += 1 } else { second += 1 }
+            }
+        }
+        assert!(first > 0 && second > 0, "both fields are seen ({first}, {second})");
+        assert!(left.min(right) * 3 > left.max(right), "the beam spends half its time in each half ({left}, {right})");
+    }
+}
+
 #[test]
 fn nothing_is_shown_before_the_program_turns_the_display_on() {
     let mut m = booted(&dol(&[(0x8000_3100, vec![HANG])], 0x8000_3100));

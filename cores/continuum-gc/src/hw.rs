@@ -42,6 +42,10 @@ const RSWST: u32 = 1 << 16;
 /// scan possible), bit 1 a Japanese console.
 pub const VI_DTV: usize = 0x6E;
 
+/// The beam's position (DPV and DPH): the video line, and the sample across it, both from 1.
+const VI_VCT: u32 = 0x2C;
+const VI_HCT: u32 = 0x2E;
+
 /// Video lines a disc drive command takes (about 130 microseconds): far quicker than a real
 /// drive, so games load fast, but never inside the write that starts it.
 pub const DI_COMMAND_LINES: u64 = 2;
@@ -325,6 +329,9 @@ pub struct Hw {
     /// The CPU's clock, in CPU cycles, at the register access being handled (the CPU tells
     /// the bus before each access; the machine before each video line).
     pub now: u64,
+    /// The CPU's clock when the current video line began (set by the machine, and worked out
+    /// again from a save state).
+    pub vi_line_start: u64,
     /// Time spent in our stand-ins for the sound programs (the speed read-out).
     pub dsp_time: std::time::Duration,
     /// Sound for the frontend: interleaved left/right 16-bit samples at 48 kHz.
@@ -387,6 +394,7 @@ impl Hw {
             },
             irq_dirty: true,
             now: 0,
+            vi_line_start: 0,
             dsp_time: std::time::Duration::ZERO,
             audio_out: Vec::with_capacity(4096),
             vi_lines_run: 0,
@@ -700,11 +708,32 @@ impl Hw {
 
     // ------------------------------------------------------------------ VI
 
+    /// How far across the current video line the beam is (HCT), from 1 to twice HLW, the half
+    /// line's width in samples (HTR0 bits 0-8; 429 on NTSC, 432 on PAL). The homebrew library
+    /// works out which field is on screen from this and the line: a constant 0 here made it see
+    /// the second field for ever, so it never applied a new video mode (240p Test Suite), and
+    /// programs that wait for the other field never went on (Super Methane Brothers).
+    fn vi_hct(&self) -> u32 {
+        let half = match self.vi.regs[3] as u64 & 0x1FF {
+            0 => 429,
+            w => w,
+        };
+        let lines = self.vi_lines_per_frame() as u64;
+        let frames_x1000 = if lines == 625 { 25_000 } else { 29_970 };
+        let per_line = self.cpu_hz() * 1000 / (lines * frames_x1000);
+        let into = self.now.saturating_sub(self.vi_line_start).min(per_line - 1);
+        1 + (into * 2 * half / per_line) as u32
+    }
+
     /// Reads VI registers by halfword; 32-bit reads join two.
     fn vi_read(&mut self, off: u32, n: u32) -> u32 {
+        let hct = self.vi_hct();
         let half = |vi: &Vi, o: u32| -> u32 {
-            if o == 0x2C {
+            if o == VI_VCT {
                 return vi.line;
+            }
+            if o == VI_HCT {
+                return hct;
             }
             vi.regs.get((o / 2) as usize).copied().unwrap_or(0) as u32
         };
