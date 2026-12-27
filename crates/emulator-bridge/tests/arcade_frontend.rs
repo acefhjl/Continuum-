@@ -174,6 +174,17 @@ fn carcade_through_the_frontend() {
     }
     eprintln!("cArcade through the frontend: all {matched} frames match MAME's");
 
+    // The game's memory, where RetroAchievements numbers it (cores/continuum-arcade/tests/
+    // shared_memory.rs has the layout): the picture's tiles at 1410h are the board's at 4000h, so
+    // it isn't blank once the program has drawn.
+    let ram = core.memory_region(emulator_bridge::memory::MEMORY_SYSTEM_RAM).expect("the game's memory is shared");
+    assert_eq!(ram.len(), 0x1815);
+    assert!(ram[0x1410..0x1810].iter().any(|&b| b != 0));
+    let blocks = emulator_bridge::achievements::memory_map::build(&[], core.memory_map(), |id| {
+        core.memory_region(id).map(|r| (r.as_ptr(), r.len()))
+    });
+    assert_eq!(blocks.iter().map(|b| b.size).collect::<Vec<_>>(), [0x1815], "achievements read all of it");
+
     // A save state round-trips through the engine.
     let mut buf = vec![0u8; core.state_size()];
     let n = core.save_state(&mut buf).unwrap();

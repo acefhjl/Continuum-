@@ -47,6 +47,12 @@ pub trait Machine: Send {
     fn save_ram(&mut self) -> Option<&mut [u8]> {
         None
     }
+    /// How much memory the game shares with the app (`shared`).
+    fn memory_size(&self) -> usize;
+    /// The board's memories, each with where it sits in the shared memory.
+    fn memory(&mut self) -> Vec<(usize, &mut [u8])>;
+    /// Bytes that sit in the shared memory a second time, filled in from the first.
+    fn memory_copies(&self, _shared: &mut [u8]) {}
     /// Restores `save_state`'s bytes; on an error the board is unchanged.
     fn load_state(&mut self, data: &[u8]) -> Result<(), String>;
 }
@@ -229,6 +235,18 @@ impl Machine for GalaxianBoard {
         self.board.save_state()
     }
 
+    fn memory_size(&self) -> usize {
+        self.board.shared_size()
+    }
+
+    fn memory(&mut self) -> Vec<(usize, &mut [u8])> {
+        self.board.memory()
+    }
+
+    fn memory_copies(&self, shared: &mut [u8]) {
+        self.board.scroll_copies(shared);
+    }
+
     fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
         self.board.load_state(data)?;
         galaxian_picture(self.board.video(), &mut self.picture);
@@ -279,6 +297,14 @@ impl Machine for DkongBoard {
 
     fn save_ram(&mut self) -> Option<&mut [u8]> {
         self.board.save_ram()
+    }
+
+    fn memory_size(&self) -> usize {
+        dkong::SHARED_SIZE
+    }
+
+    fn memory(&mut self) -> Vec<(usize, &mut [u8])> {
+        self.board.memory()
     }
 
     fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
@@ -339,6 +365,14 @@ impl Machine for PacmanBoard {
 
     fn save_state(&self) -> Vec<u8> {
         self.board.save_state()
+    }
+
+    fn memory_size(&self) -> usize {
+        pacman::SHARED_SIZE
+    }
+
+    fn memory(&mut self) -> Vec<(usize, &mut [u8])> {
+        self.board.memory()
     }
 
     fn load_state(&mut self, data: &[u8]) -> Result<(), String> {

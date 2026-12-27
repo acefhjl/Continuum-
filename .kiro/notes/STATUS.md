@@ -1,5 +1,9 @@
 # What is finished, and what is not
 
+**27 December 2026: cArcade shares its working memory. On master, in no install yet.**
+- Achievements and memory search can read arcade games now. **Built, untested on a phone.**
+  Details in `docs/ARCADE_CORE.md`, "Shared memory".
+
 **27 December 2026, the build after 262: cBoy's four phases. In build 263, handed over.**
 - The Advance picture is drawn dot by dot (Exact, the default) or a line at a time (Standard).
 - Gambatte 5,204 of 5,225 (5,126 before), AGE 66 of 67, SameSuite's sound 69 of 70.

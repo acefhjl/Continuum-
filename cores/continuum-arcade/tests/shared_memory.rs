@@ -1,0 +1,268 @@
+//! The game's working memory as the core shares it (libretro's system RAM): what achievements read
+//! and the app's memory search looks through.
+//!
+//! RetroAchievements numbers an arcade game's memory by where FinalBurn Neo's libretro core keeps
+//! it, not by the board's own addresses, so cArcade has to lay its memory out the same way or every
+//! achievement would watch the wrong byte. The layouts below were measured, not read from its
+//! source: a small Z80 program of ours fills each of the board's memories with its own addresses
+//! (the low bytes in one run, the high bytes in another), and the nightly fbneo_libretro of
+//! 27 December 2026 was run on it and its system RAM read back. The same program runs here.
+
+use std::ffi::{c_void, CString};
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use continuum_arcade::libretro::*;
+use continuum_arcade::sets::{self, Op};
+
+static SERIAL: Mutex<()> = Mutex::new(());
+
+const SYSTEM_RAM: u32 = 2;
+
+/// (offset in the shared memory, the board's address, length).
+type Piece = (usize, u16, usize);
+
+struct Layout {
+    sets: &'static [&'static str],
+    size: usize,
+    pieces: &'static [Piece],
+    /// The board's column scrolls, kept a second time at 1800h (each column's even byte of the
+    /// objects' memory): the address of the first.
+    scrolls: Option<u16>,
+    /// The watchdog's address, and whether a read (not a write) kicks it.
+    watchdog: Option<(u16, bool)>,
+}
+
+const LAYOUTS: &[Layout] = &[
+    Layout {
+        sets: &["pacman", "mspacman", "mspacmab", "ponpoko", "crush", "maketrax", "lizwiz", "mschamp"],
+        size: 0x1815,
+        pieces: &[(0x0400, 0x4C00, 0x400), (0x1000, 0x5060, 0x10), (0x1010, 0x4400, 0x400), (0x1410, 0x4000, 0x400)],
+        scrolls: None,
+        watchdog: Some((0x50C0, false)),
+    },
+    Layout {
+        sets: &["galaxian", "pisces"],
+        size: 0x1840,
+        pieces: &[(0, 0x4000, 0x400), (0x1000, 0x5000, 0x400), (0x1400, 0x5800, 0x100)],
+        scrolls: Some(0x5800),
+        watchdog: Some((0x7800, true)),
+    },
+    Layout {
+        sets: &["mooncrstuku"],
+        size: 0x1840,
+        pieces: &[(0, 0x8000, 0x400), (0x1000, 0x9000, 0x400), (0x1400, 0x9800, 0x100)],
+        scrolls: Some(0x9800),
+        watchdog: Some((0xB800, true)),
+    },
+    Layout {
+        sets: &["kingball"],
+        size: 0x1C40,
+        pieces: &[(0, 0x8000, 0x400), (0x1000, 0x9000, 0x400), (0x1400, 0x9800, 0x100)],
+        scrolls: Some(0x9800),
+        watchdog: Some((0xB800, true)),
+    },
+    Layout {
+        sets: &["jumpbug"],
+        size: 0x1840,
+        pieces: &[(0, 0x4000, 0x800), (0x1000, 0x4800, 0x400), (0x1400, 0x5000, 0x100)],
+        scrolls: Some(0x5000),
+        watchdog: None,
+    },
+    Layout {
+        sets: &["scramble", "theend"],
+        size: 0x1C40,
+        pieces: &[(0, 0x4000, 0x800), (0x1000, 0x4800, 0x400), (0x1400, 0x5000, 0x100)],
+        scrolls: Some(0x5000),
+        watchdog: Some((0x7000, true)),
+    },
+    Layout {
+        sets: &["scobra"],
+        size: 0x1C40,
+        pieces: &[(0, 0x8000, 0x800), (0x1000, 0x8800, 0x400), (0x1400, 0x9000, 0x100)],
+        scrolls: Some(0x9000),
+        watchdog: Some((0xB000, true)),
+    },
+    Layout {
+        sets: &["amidar", "turtles"],
+        size: 0x1C40,
+        pieces: &[(0, 0x8000, 0x800), (0x1000, 0x9000, 0x400), (0x1400, 0x9800, 0x100)],
+        scrolls: Some(0x9800),
+        watchdog: Some((0xA800, true)),
+    },
+    Layout {
+        // Its scrolls' two halves are crossed on the way (checked on their own below).
+        sets: &["frogger"],
+        size: 0x1C40,
+        pieces: &[(0, 0x8000, 0x800), (0x1000, 0xA800, 0x400), (0x1400, 0xB000, 0x100)],
+        scrolls: Some(0xB000),
+        watchdog: Some((0x8800, true)),
+    },
+    Layout {
+        sets: &["dkong", "radarscp"],
+        size: 0x2314,
+        pieces: &[(0, 0x6000, 0xC00), (0x1000, 0x7000, 0x400), (0x1B00, 0x7400, 0x400)],
+        scrolls: None,
+        watchdog: None,
+    },
+    Layout {
+        sets: &["dkongjr"],
+        size: 0x2314,
+        pieces: &[(0, 0x6000, 0x1000), (0x1000, 0x7000, 0x400), (0x1B00, 0x7400, 0x400)],
+        scrolls: None,
+        watchdog: None,
+    },
+];
+
+/// Fills each piece with its own addresses (the high bytes, or the low), then idles.
+fn filler(l: &Layout, high: bool) -> Vec<u8> {
+    let kick = |p: &mut Vec<u8>| {
+        if let Some((a, read)) = l.watchdog {
+            p.extend([if read { 0x3A } else { 0x32 }, a as u8, (a >> 8) as u8]);
+        }
+    };
+    let mut p = vec![0xF3]; // di
+    for &(_, at, len) in l.pieces {
+        p.extend([0x21, at as u8, (at >> 8) as u8, 0x01, len as u8, (len >> 8) as u8]); // ld hl,at / ld bc,len
+        let top = p.len();
+        p.extend([if high { 0x7C } else { 0x7D }, 0x77, 0x23]); // ld a,h or l / ld (hl),a / inc hl
+        kick(&mut p);
+        p.extend([0x0B, 0x78, 0xB1]); // dec bc / ld a,b / or c
+        let back = top as i32 - (p.len() as i32 + 2);
+        p.extend([0x20, back as u8]); // jr nz,top
+    }
+    let top = p.len();
+    kick(&mut p);
+    let back = top as i32 - (p.len() as i32 + 2);
+    p.extend([0x18, back as u8]); // jr top
+    p
+}
+
+unsafe extern "C" fn env(cmd: u32, _d: *mut c_void) -> bool {
+    cmd == 10
+}
+unsafe extern "C" fn video(_d: *const c_void, _w: u32, _h: u32, _p: usize) {}
+unsafe extern "C" fn audio(_d: *const i16, n: usize) -> usize {
+    n
+}
+unsafe extern "C" fn poll() {}
+unsafe extern "C" fn input(_p: u32, _d: u32, _i: u32, _id: u32) -> i16 {
+    0
+}
+
+/// Loads `set` with `program` in its main processor's chips and everything else blank.
+fn load(set: &str, program: &[u8]) {
+    let spec = sets::find(set).unwrap();
+    let mut chips: Vec<Vec<u8>> = spec.roms.iter().map(|r| vec![0u8; r.size as usize]).collect();
+    for region in spec.regions.iter().filter(|r| r.tag == "maincpu") {
+        let mut bytes = program.to_vec();
+        bytes.resize(region.size, 0);
+        if set == "mschamp" {
+            // Champion Edition's second game: the same program.
+            bytes.copy_within(..program.len(), 0x8000);
+        }
+        for op in region.ops {
+            if let Op::Load { rom, at, from, len } = *op {
+                chips[rom][from..from + len].copy_from_slice(&bytes[at..at + len]);
+            }
+        }
+    }
+    let files: Vec<(String, Vec<u8>)> = spec.roms.iter().zip(chips).map(|(r, d)| (r.name.to_string(), d)).collect();
+    let dir: PathBuf = std::env::temp_dir().join(format!("carcade-shared-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("{set}.zip"));
+    let refs: Vec<(&str, &[u8])> = files.iter().map(|(n, d)| (n.as_str(), d.as_slice())).collect();
+    let bytes = continuum_arcade::zip::write_stored(&refs);
+    let cpath = CString::new(path.to_str().unwrap()).unwrap();
+    let game = RetroGameInfo {
+        path: cpath.as_ptr(),
+        data: bytes.as_ptr().cast(),
+        size: bytes.len(),
+        meta: std::ptr::null(),
+    };
+    unsafe {
+        retro_set_environment(env);
+        retro_set_video_refresh(video);
+        retro_set_audio_sample_batch(audio);
+        retro_set_input_poll(poll);
+        retro_set_input_state(input);
+        assert!(retro_load_game(&game), "{set}: {}", last_log_line());
+    }
+}
+
+fn run(frames: usize) {
+    for _ in 0..frames {
+        unsafe { retro_run() };
+    }
+}
+
+fn shared() -> &'static mut [u8] {
+    let (p, n) = (retro_get_memory_data(SYSTEM_RAM), retro_get_memory_size(SYSTEM_RAM));
+    assert!(!p.is_null() && n > 0, "no working memory is shared");
+    unsafe { std::slice::from_raw_parts_mut(p.cast(), n) }
+}
+
+#[test]
+fn every_board_shares_its_memory_where_achievements_look_for_it() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    for l in LAYOUTS {
+        for set in l.sets {
+            for high in [false, true] {
+                load(set, &filler(l, high));
+                assert_eq!(retro_get_memory_size(SYSTEM_RAM), l.size, "{set}: there before the first frame");
+                run(30);
+                let m = shared();
+                let of = |a: u16| if high { (a >> 8) as u8 } else { a as u8 };
+                for &(offset, at, len) in l.pieces {
+                    for i in 0..len {
+                        assert_eq!(m[offset + i], of(at + i as u16), "{set}: {:04X}h at {:04X}h", at as usize + i, offset + i);
+                    }
+                }
+                if let Some(first) = l.scrolls {
+                    for i in 0..0x20u16 {
+                        let mut want = of(first + 2 * i);
+                        if *set == "frogger" {
+                            want = want.rotate_left(4);
+                        }
+                        assert_eq!(m[0x1800 + usize::from(i)], want, "{set}: column {i}'s scroll");
+                    }
+                }
+            }
+        }
+    }
+    retro_unload_game();
+    assert_eq!(retro_get_memory_size(SYSTEM_RAM), 0, "nothing is shared with no game");
+}
+
+/// What the app writes there (a memory search's result held at a value) reaches the board, stays
+/// in a save state, and the memory stays where it is for as long as the game is open.
+#[test]
+fn a_byte_written_there_reaches_the_game() {
+    let _turn = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    // ld a,(4C00h) / ld (4C01h),a / ld (50C0h),a / jr back: copies one byte to the next, for ever.
+    load("pacman", &[0x3A, 0x00, 0x4C, 0x32, 0x01, 0x4C, 0x32, 0xC0, 0x50, 0x18, 0xF5]);
+    run(2);
+    let at = shared().as_ptr();
+    assert_eq!(shared()[0x400..0x402], [0, 0]);
+    shared()[0x400] = 0x5A;
+    run(1);
+    assert_eq!(shared()[0x400..0x402], [0x5A, 0x5A]);
+
+    // Written just before a save state is taken: it's in the state.
+    shared()[0x400] = 0x33;
+    let mut state = vec![0u8; retro_serialize_size()];
+    assert!(unsafe { retro_serialize(state.as_mut_ptr().cast(), state.len()) });
+    shared()[0x400] = 0x44;
+    run(1);
+    assert_eq!(shared()[0x401], 0x44);
+    assert!(unsafe { retro_unserialize(state.as_ptr().cast(), state.len()) });
+    assert_eq!(shared()[0x400..0x402], [0x33, 0x5A], "the state's memory shows at once");
+    run(1);
+    assert_eq!(shared()[0x400..0x402], [0x33, 0x33]);
+
+    // Restart: the cabinet's memory is empty again, in the same place.
+    retro_reset();
+    assert_eq!(shared()[0x400..0x402], [0, 0]);
+    assert_eq!(shared().as_ptr(), at);
+    retro_unload_game();
+}

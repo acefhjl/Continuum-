@@ -435,6 +435,11 @@ impl SoundBus<'_> {
 }
 
 impl KonamiSound {
+    /// The board's 1 KB of RAM.
+    pub fn ram(&mut self) -> &mut [u8] {
+        &mut self.ram
+    }
+
     /// The board with its program (8 KB at 0000h, as the set's region holds it).
     pub fn new(kind: Kind, program: &[u8]) -> KonamiSound {
         let mut rom = program.to_vec();

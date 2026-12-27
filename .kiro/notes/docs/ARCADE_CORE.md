@@ -361,6 +361,8 @@ states round-trip mid-run. See "The 8035" and "The Donkey Kong boards in the app
    where you saved.
 9. Only if you have one: a zip of an arcade game it doesn't play yet. ✅ One short line says it
    can't play this one yet and what it plays now. No crash.
+10. Signed in to RetroAchievements, open Pac-Man or Donkey Kong. ✅ The game's
+    achievement list shows, and an easy one unlocks as you play.
 
 ## Name and shape
 
@@ -836,6 +838,27 @@ and the driver's other machines (Crush Roller, Ms. Pac-Man Champion Edition, Pon
   that can't repeat one), save states and Restart do nothing, and a game won't open, with the line
   "Our arcade emulator ran into a problem. Closing the app and opening it again fixes it."
   `tests/libretro_panic.rs` plants a panic in each entry point (test builds only) and checks it.
+
+### Shared memory (27 December 2026)
+
+`src/shared.rs`: the app can read a game's working memory, so achievements and memory search work.
+- `retro_get_memory_data(SYSTEM_RAM)` is a copy at a fixed address, refreshed after every frame,
+  load, Restart and loaded state. A byte the app changes in it goes into the board before the next
+  frame, which is how the engine's own memory cheats reach the game.
+- The bytes are numbered as FinalBurn Neo's libretro core numbers them, because RetroAchievements'
+  arcade sets are written against that core. The layouts were measured by running our own Z80
+  program on it and looking for the bytes; its source was not read. Unlisted places read 0.
+
+| Board | Size | Offset = board address |
+|---|---|---|
+| Pac-Man's | 1815h | 0400 = 4C00-4FFF, 1000 = 5060-506F, 1010 = 4400-47FF, 1410 = 4000-43FF |
+| Galaxian's | 1840h | 0000 = work RAM, 1000 = video RAM, 1400 = object RAM, 1800 = its even bytes again (Frogger's with the halves swapped) |
+| Konami's, King & Balloon | 1C40h | as Galaxian's, then the sound Z80's 1 KB at 1840 |
+| Donkey Kong's | 2314h | 0000 = 6000-6BFF (Jr. 6000-6FFF), 1000 = 7000-73FF, 1B00 = 7400-77FF |
+
+Not measured: `pengojpm` (it wouldn't load there), and where King & Balloon's and Frogger's sound
+memory sits. No achievement has been unlocked in a real arcade game yet; that needs the phone.
+Proof: `tests/shared_memory.rs`, and the size check in the engine's `arcade_frontend.rs`.
 
 ### How I4 is proved
 

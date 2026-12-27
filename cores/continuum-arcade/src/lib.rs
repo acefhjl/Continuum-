@@ -6,7 +6,8 @@
 //! `namco_wsg` (Namco's three-voice waveform sound) and `pacman` (Namco's Pac-Man board); and the
 //! libretro core around them: `zip` (reading a set's zip, and through `sevenz` its 7z), `sets` (the sets it knows, and how a zip
 //! is recognised as one), `board` (what every board does for the core), `options` (the DIP
-//! switches as settings) and `libretro` (the entry points).
+//! switches as settings), `shared` (the game's memory, for achievements and memory search) and
+//! `libretro` (the entry points).
 
 pub mod ay8910;
 pub mod board;
@@ -26,5 +27,6 @@ pub mod radarscp;
 mod set_list;
 pub mod sets;
 pub mod sevenz;
+pub mod shared;
 pub mod z80;
 pub mod zip;

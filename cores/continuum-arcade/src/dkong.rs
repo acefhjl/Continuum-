@@ -155,6 +155,9 @@ pub struct Roms {
     pub radar: Vec<u8>,
 }
 
+/// How much memory the board shares with the app (see `shared`).
+pub const SHARED_SIZE: usize = 0x2314;
+
 /// The input ports, as the program reads them: the sticks and buttons (IN0 player 1, IN1
 /// player 2), IN2 (service, starts, coin; bit 6 reads the 8035 on Donkey Kong's board) and the
 /// DIP switches. Everything is active high.
@@ -1105,6 +1108,16 @@ impl Dkong {
     /// Braze's 128-byte battery-backed EEPROM; original boards have no persistent memory.
     pub fn save_ram(&mut self) -> Option<&mut [u8]> {
         self.hw.variant.is_braze().then_some(self.hw.eeprom.data.as_mut_slice())
+    }
+
+    /// The board's memories where the app looks for them (see `shared`).
+    pub fn memory(&mut self) -> Vec<(usize, &mut [u8])> {
+        let hw = &mut self.hw;
+        vec![
+            (0x0000, hw.ram.as_mut_slice()),
+            (0x1000, hw.sprite_ram.as_mut_slice()),
+            (0x1B00, hw.vram.as_mut_slice()),
+        ]
     }
 
     /// The 8035's machine cycles since power-on.

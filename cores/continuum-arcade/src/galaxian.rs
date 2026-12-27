@@ -1917,6 +1917,39 @@ impl Galaxian {
         }
     }
 
+    /// How much memory the board shares with the app (see `shared`): the boards with a second Z80
+    /// have its 1 KB on the end.
+    pub fn shared_size(&self) -> usize {
+        match self.hw.variant {
+            Variant::Konami(_) | Variant::KingBalloon => 0x1C40,
+            _ => 0x1840,
+        }
+    }
+
+    /// The board's memories where the app looks for them.
+    pub fn memory(&mut self) -> Vec<(usize, &mut [u8])> {
+        let hw = &mut self.hw;
+        let mut m = vec![
+            (0x0000, hw.ram.as_mut_slice()),
+            (0x1000, hw.vram.as_mut_slice()),
+            (0x1400, hw.objram.as_mut_slice()),
+        ];
+        if let Some(k) = hw.konami.as_mut() {
+            m.push((0x1840, k.ram()));
+        }
+        m
+    }
+
+    /// The columns' scrolls again at 1800h, as they reach the picture (Frogger's board crosses
+    /// their halves).
+    pub fn scroll_copies(&self, shared: &mut [u8]) {
+        let crossed = self.hw.variant.konami() == Some(Konami::Frogger);
+        for (i, s) in shared[0x1800..0x1820].iter_mut().enumerate() {
+            let v = self.hw.objram[2 * i];
+            *s = if crossed { v.rotate_left(4) } else { v };
+        }
+    }
+
     /// A save state: the Z80 and the board, bincode.
     pub fn save_state(&self) -> Vec<u8> {
         bincode::serialize(&(&self.cpu, &self.hw)).expect("a board state always serialises")

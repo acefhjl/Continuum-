@@ -204,6 +204,9 @@ impl Default for Ports {
     }
 }
 
+/// How much memory the board shares with the app (see `shared`).
+pub const SHARED_SIZE: usize = 0x1815;
+
 /// Everything ROM-derived, rebuilt on load and never saved.
 struct Rom {
     /// The Z80's view of the program, 64 KB.
@@ -1308,6 +1311,17 @@ impl Pacman {
                 }
             }
         }
+    }
+
+    /// The board's memories where the app looks for them (see `shared`).
+    pub fn memory(&mut self) -> Vec<(usize, &mut [u8])> {
+        let hw = &mut self.hw;
+        vec![
+            (0x0400, hw.ram.as_mut_slice()),
+            (0x1000, hw.sprite_xy.as_mut_slice()),
+            (0x1010, hw.cram.as_mut_slice()),
+            (0x1410, hw.vram.as_mut_slice()),
+        ]
     }
 
     /// A save state: the Z80 and the board, bincode.

@@ -22,6 +22,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use crate::board::{Controls, FourWay, Image, Machine, Switches};
 use crate::options;
 use crate::sets::{self, Archive, Refusal, SetSpec};
+use crate::shared::Shared;
 use crate::zip::Zip;
 
 #[repr(C)]
@@ -114,6 +115,8 @@ struct Core {
     set: &'static SetSpec,
     image: Image,
     machine: Box<dyn Machine>,
+    /// The game's memory as the app sees it.
+    shared: Shared,
     switches: Switches,
     sticks: [FourWay; 2],
     /// The last frame's sound, both channels.
@@ -558,7 +561,7 @@ unsafe fn load_game(game: *const RetroGameInfo) -> bool {
     } else {
         std::slice::from_raw_parts((*game).data as *const u8, (*game).size).to_vec()
     };
-    let (set, image, machine) = match open(bytes, &path) {
+    let (set, image, mut machine) = match open(bytes, &path) {
         Ok(opened) => opened,
         Err(line) => {
             // The last line logged: the one the app shows.
@@ -579,6 +582,7 @@ unsafe fn load_game(game: *const RetroGameInfo) -> bool {
     let core = Core {
         set,
         image,
+        shared: Shared::new(machine.as_mut()),
         machine,
         switches,
         sticks: [FourWay::default(); 2],
@@ -627,6 +631,7 @@ pub extern "C" fn retro_reset() {
                         fresh[..n].copy_from_slice(&saved[..n]);
                     }
                     core.machine = machine;
+                    core.shared.refresh(core.machine.as_mut());
                     core.sticks = [FourWay::default(); 2];
                 }
             }
@@ -690,7 +695,9 @@ unsafe fn run_frame() {
         None => Controls::default(),
     };
     planted("retro_run: board");
+    core.shared.apply(core.machine.as_mut());
     core.machine.run_frame(&controls, &core.switches);
+    core.shared.refresh(core.machine.as_mut());
     if let Some(video) = video {
         let (pixels, w, h) = core.machine.picture();
         LAST_W.store(w as u32, Ordering::Relaxed);
@@ -736,7 +743,9 @@ fn restore(core: &mut Core, data: &[u8]) -> Result<(), String> {
     let len = u32::from_le_bytes(rest.get(..4).ok_or("a cut-off save state")?.try_into().unwrap_or([0; 4]));
     let end = usize::try_from(len).ok().and_then(|n| n.checked_add(4)).ok_or("a cut-off save state")?;
     let board = rest.get(4..end).ok_or("a cut-off save state")?;
-    core.machine.load_state(board)
+    core.machine.load_state(board)?;
+    core.shared.refresh(core.machine.as_mut());
+    Ok(())
 }
 
 #[no_mangle]
@@ -751,8 +760,9 @@ pub extern "C" fn retro_serialize_size() -> usize {
 #[no_mangle]
 pub unsafe extern "C" fn retro_serialize(data: *mut c_void, size: usize) -> bool {
     guarded("retro_serialize", true, || false, || unsafe {
-        let Ok(slot) = CORE.lock() else { return false };
-        let Some(core) = slot.as_ref() else { return false };
+        let Ok(mut slot) = CORE.lock() else { return false };
+        let Some(core) = slot.as_mut() else { return false };
+        core.shared.apply(core.machine.as_mut());
         let state = snapshot(core);
         if data.is_null() || state.len() > size {
             return false;
@@ -793,25 +803,28 @@ pub extern "C" fn retro_cheat_set(_index: u32, _enabled: bool, _code: *const c_c
     guarded("retro_cheat_set", false, || (), || ())
 }
 
+/// libretro's memory ids: the battery save, and the game's working memory.
+const MEMORY_SAVE_RAM: u32 = 0;
+const MEMORY_SYSTEM_RAM: u32 = 2;
+
+/// The loaded game's memory of this kind: where it starts and how long it is, if it has any.
+fn memory(id: u32) -> Option<(*mut c_void, usize)> {
+    let mut slot = CORE.lock().ok()?;
+    let core = slot.as_mut()?;
+    let bytes = match id {
+        MEMORY_SAVE_RAM => core.machine.save_ram()?,
+        MEMORY_SYSTEM_RAM => core.shared.bytes(),
+        _ => return None,
+    };
+    Some((bytes.as_mut_ptr().cast(), bytes.len()))
+}
+
 #[no_mangle]
 pub extern "C" fn retro_get_memory_data(id: u32) -> *mut c_void {
-    guarded("retro_get_memory_data", false, std::ptr::null_mut, || {
-        if id != 0 {
-            return std::ptr::null_mut();
-        }
-        CORE.lock()
-            .ok()
-            .and_then(|mut slot| slot.as_mut().and_then(|core| core.machine.save_ram()).map(|bytes| bytes.as_mut_ptr().cast()))
-            .unwrap_or(std::ptr::null_mut())
-    })
+    guarded("retro_get_memory_data", false, std::ptr::null_mut, || memory(id).map_or(std::ptr::null_mut(), |(p, _)| p))
 }
 
 #[no_mangle]
 pub extern "C" fn retro_get_memory_size(id: u32) -> usize {
-    guarded("retro_get_memory_size", false, || 0, || {
-        if id != 0 {
-            return 0;
-        }
-        CORE.lock().ok().and_then(|mut slot| slot.as_mut().and_then(|core| core.machine.save_ram()).map(|bytes| bytes.len())).unwrap_or(0)
-    })
+    guarded("retro_get_memory_size", false, || 0, || memory(id).map_or(0, |(_, n)| n))
 }
