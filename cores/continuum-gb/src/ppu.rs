@@ -129,6 +129,10 @@ pub struct Ppu {
     /// state (gb.rs), because it was added after that layout was.
     #[serde(skip)]
     pub(crate) clock: Clock,
+    /// Objects were tall on the first of the two dots the scan has for one. (Not saved: no state
+    /// is taken in between.)
+    #[serde(skip)]
+    scan_tall: bool,
     /// What the STAT interrupt goes by (stat.rs). Carried after that layout too.
     #[serde(skip)]
     pub(crate) asks: Asks,
@@ -173,7 +177,7 @@ pub(crate) struct Clock {
     wx_166: bool,
     /// The background fetch the window's start on this line put aside.
     held: Option<fifo::Held>,
-    /// Objects of this line's scan looked at so far.
+    /// Steps of this line's object scan done so far, two for each object.
     scanned: u8,
     /// The last Y and X the scan read, which it goes on using while OAM is being copied to.
     scan_y: u8,
@@ -359,6 +363,7 @@ impl Default for Ppu {
             landed: Landed::default(),
             clock: Clock::default(),
             asks: Asks::default(),
+            scan_tall: false,
             shade: blank_bytes(),
             source: blank_bytes(),
             obj_pal: vec![0xFF; 64],
@@ -687,8 +692,9 @@ impl Ppu {
         self.oam[usize::from(at)]
     }
 
-    /// The object scan, brought up to this dot: an object every two dots from dot 4 (a Color; 5 in
-    /// double speed) or 6 (a Game Boy). Nothing can tell it is not done object by object, as long as it is up to
+    /// The object scan, brought up to this dot. An object takes two dots, from dot 6: its Y and X
+    /// are read on the first, and how tall objects are on the second - or, on a Color, on either,
+    /// tall winning. Nothing can tell it is not done object by object, as long as it is up to
     /// date before anything it reads changes.
     fn scan(&mut self) {
         self.scan_to(self.dot);
@@ -698,23 +704,23 @@ impl Ppu {
         if !self.on() || self.ly >= 144 || self.first_line || self.dot < 5 {
             return;
         }
-        let from = match (self.cgb_hardware, self.clock.double) {
-            (true, false) => 4,
-            (true, true) => 5,
-            _ => 6,
-        };
-        let upto = ((dot + 1).saturating_sub(from) / 2).min(40) as u8;
+        let upto = dot.saturating_sub(5).min(80) as u8;
         // A Color's scan sees LCDC as the drawer does, which in double speed is a dot early.
         let tall = if self.cgb_hardware { self.lcdc_seen() } else { self.lcdc } & 0x04 != 0;
         let limit = if self.no_sprite_limit { 40 } else { 10 };
         while self.clock.scanned < upto {
-            let i = self.clock.scanned;
+            let i = self.clock.scanned / 2;
             self.clock.scanned += 1;
             let dma = self.clock.dma;
-            if !dma.on() || dma.held {
-                self.clock.scan_y = self.oam_bus(i * 4);
-                self.clock.scan_x = self.oam_bus(i * 4 + 1);
+            if self.clock.scanned & 1 != 0 {
+                if !dma.moving() || dma.held {
+                    self.clock.scan_y = self.oam_bus(i * 4);
+                    self.clock.scan_x = self.oam_bus(i * 4 + 1);
+                }
+                self.scan_tall = self.cgb_hardware && tall;
+                continue;
             }
+            let tall = tall || self.scan_tall;
             // A copy held still by HALT keeps the scan out altogether, but for a CGB E's.
             if dma.on() && dma.held && self.cgb_rev != CgbRev::E {
                 continue;
@@ -899,7 +905,6 @@ impl Ppu {
             }
             match dot {
                 0 => {
-                    c.oam_w = colour && !double;
                     c.next = 2;
                     // A Color at its single speed compares WY with the new line on dot 3 only.
                     if !colour || double {
@@ -912,12 +917,12 @@ impl Ppu {
                     if colour && self.ly != 0 {
                         c.ly = self.ly & (self.ly - 1);
                     }
-                    c.oam_w = colour;
                     c.next = 3;
                 }
                 3 => {
                     c.ly = self.ly;
                     c.next = 4;
+                    c.oam_w = colour;
                     c.oam_r = !double || (colour && self.cgb_rev != CgbRev::C);
                     c.cmp = if self.ly == 0 { 0 } else { -1 };
                     if self.ly != 0 || !colour {
@@ -961,7 +966,12 @@ impl Ppu {
                     self.scan_to(MODE_3 + 1);
                     self.mode = 3;
                     let c = &mut self.clock;
-                    (c.oam_r, c.oam_w, c.vram_r, c.vram_w) = (true, true, true, true);
+                    // A Color's CPU keeps video memory for another dot or two.
+                    (c.oam_r, c.oam_w, c.vram_r, c.vram_w) = (true, true, !colour, !colour);
+                    c.next = if double { 85 } else { 86 };
+                }
+                85 | 86 if !self.first_line => {
+                    (c.vram_r, c.vram_w) = (true, true);
                     c.next = 87;
                 }
                 86 => {

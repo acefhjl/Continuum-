@@ -780,6 +780,10 @@ impl Bus {
         }
         self.tell_ppu_dma();
         self.ppu.clock.dma.fresh = true;
+        #[cfg(feature = "trace")]
+        if self.dma_pos == 0 || !self.dma_active {
+            eprintln!("ODMA ly {} dot {} {:02X} {:02X} {:02X}", self.ppu.ly, self.ppu.dot, self.dma_pos, self.ppu.oam[0], self.ppu.oam[1]);
+        }
         if !self.dma_active {
             self.ppu.dma_over_in_scan();
         }
