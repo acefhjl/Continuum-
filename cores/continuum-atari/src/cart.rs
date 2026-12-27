@@ -96,7 +96,7 @@ pub struct Info {
     pub pal: Option<bool>,
     /// Controller types from the header (0 none, 1 joystick, 2 light gun, 3 paddle, 4 trak-ball,
     /// 5 2600 joystick, 6 2600 driving, 7 2600 keypad, 8 ST mouse, 9 Amiga mouse, 10 AtariVox or
-    /// SaveKey, 11 SNES2Atari).
+    /// SaveKey, 11 SNES2Atari, 12 Mega7800).
     pub controllers: [u8; 2],
     /// 1: the High Score Cartridge, 2: a SaveKey/AtariVox.
     pub save_device: u8,

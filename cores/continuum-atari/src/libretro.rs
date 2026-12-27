@@ -1,16 +1,22 @@
 //! cAtari as a libretro core: what the app calls. The 7800's picture (320 dots wide, 224 lines on
 //! NTSC and 260 on PAL, or every line MARIA draws with "Whole picture" on), its sound at 48 kHz,
-//! two controllers (ProLine joysticks, the light gun, paddles), the console's switches, save states,
-//! and its memory for cheats and achievements.
+//! two controllers (ProLine joysticks, the light gun, paddles, and those in controllers.rs), the
+//! console's switches, save states, cheat codes, and its memory for achievements.
 //!
 //! The pad works as ProSystem's does, so the app's 7800 touch layout fits: B is button 1 (the left
 //! fire button), A is button 2, X is the console's Reset, Select is Select, Start is Pause, and L
 //! and R are the left and right difficulty switches.
+//!
+//! With a SNES or Mega Drive pad in the first port those buttons are the pad's own, so the
+//! console's switches move: L2 is Select, R2 is Reset and L3 is Pause. The difficulty switches are
+//! then only in the settings.
 
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::Mutex;
 
 use crate::cart::Cart;
+use crate::cheats::Cheats;
+use crate::controllers::{mega, Pad, SNES_BUTTONS};
 use crate::machine::{Atari7800, PortKind, Region};
 use crate::options::{Hsc, Port, Settings, SlowIo, XmWhen};
 
@@ -95,10 +101,12 @@ const MEMDESC_SYSTEM_RAM: u64 = 1 << 2;
 const MEMDESC_SAVE_RAM: u64 = 1 << 3;
 
 const DEVICE_JOYPAD: u32 = 1;
+const DEVICE_MOUSE: u32 = 2;
 const DEVICE_LIGHTGUN: u32 = 4;
 const DEVICE_ANALOG: u32 = 5;
 const DEVICE_POINTER: u32 = 6;
 const JOY_B: u32 = 0;
+const JOY_Y: u32 = 1;
 const JOY_SELECT: u32 = 2;
 const JOY_START: u32 = 3;
 const JOY_UP: u32 = 4;
@@ -109,10 +117,14 @@ const JOY_A: u32 = 8;
 const JOY_X: u32 = 9;
 const JOY_L: u32 = 10;
 const JOY_R: u32 = 11;
+const JOY_L2: u32 = 12;
+const JOY_R2: u32 = 13;
+const JOY_L3: u32 = 14;
 const MEMORY_SAVE_RAM: u32 = 0;
 const MEMORY_SYSTEM_RAM: u32 = 2;
 
-/// Save states start with this, then the version, then the machine.
+/// Save states start with this, then the machine, then the controllers in `Sys::pads` (states
+/// from before those end with the machine).
 const STATE_MAGIC: &[u8; 8] = b"CATARI01";
 
 struct Callbacks {
@@ -125,6 +137,13 @@ struct Callbacks {
 
 static CB: Mutex<Callbacks> = Mutex::new(Callbacks { env: None, video: None, audio_batch: None, poll: None, input: None });
 static CORE: Mutex<Option<Core>> = Mutex::new(None);
+/// The cheat codes switched on, by the app's number for each.
+static CHEATS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn cheats_now() -> Cheats {
+    let codes = CHEATS.lock().map(|c| c.clone()).unwrap_or_default();
+    Cheats::from_codes(codes.iter().map(String::as_str))
+}
 
 struct Core {
     m: Box<Atari7800>,
@@ -146,6 +165,10 @@ struct Core {
     audio: Vec<i16>,
     /// Where the light gun points, in the picture's dots and lines.
     aim: Option<(i32, i32)>,
+    /// Where a finger dragging on the picture was last frame, in the picture's dots and lines.
+    drag: Option<(f32, f32)>,
+    /// What each port's trak-ball, mouse or wheel has still to roll: less than a step.
+    left_over: [(f32, f32); 2],
 }
 
 impl Core {
@@ -336,9 +359,23 @@ fn port_kind(p: Port, cart: &Cart, port: usize) -> PortKind {
         Port::Paddles => PortKind::Paddles,
         Port::SaveKey if port == 1 => PortKind::SaveKey,
         Port::SaveKey => PortKind::Joystick,
+        Port::TrakBall => PortKind::TrakBall,
+        Port::Driving => PortKind::Driving,
+        Port::Keypad => PortKind::Keypad,
+        Port::StMouse => PortKind::StMouse,
+        Port::AmigaMouse => PortKind::AmigaMouse,
+        Port::Snes => PortKind::Snes,
+        Port::Mega7800 => PortKind::Mega7800,
         Port::Auto => match cart.info.controllers[port] {
             2 if port == 0 => PortKind::LightGun,
             3 => PortKind::Paddles,
+            4 => PortKind::TrakBall,
+            6 => PortKind::Driving,
+            7 => PortKind::Keypad,
+            8 => PortKind::StMouse,
+            9 => PortKind::AmigaMouse,
+            11 => PortKind::Snes,
+            12 => PortKind::Mega7800,
             10 if port == 1 => PortKind::SaveKey,
             _ if port == 1 && cart.info.save_device == 2 => PortKind::SaveKey,
             _ if port == 0 && cart.info.light_gun => PortKind::LightGun,
@@ -463,10 +500,13 @@ pub unsafe extern "C" fn retro_load_game(game: *const RetroGameInfo) -> bool {
         hp_out: [0.0; 2],
         audio: Vec::with_capacity(2048),
         aim: None,
+        drag: None,
+        left_over: [(0.0, 0.0); 2],
         s: s.clone(),
         at_start: s,
     };
     core.apply();
+    core.m.sys.cheats = cheats_now();
     if let Ok(mut c) = CORE.lock() {
         *c = Some(core);
         return true;
@@ -483,6 +523,9 @@ pub extern "C" fn retro_load_game_special(_t: u32, _info: *const RetroGameInfo, 
 pub extern "C" fn retro_unload_game() {
     if let Ok(mut c) = CORE.lock() {
         *c = None;
+    }
+    if let Ok(mut codes) = CHEATS.lock() {
+        codes.clear();
     }
 }
 
@@ -524,6 +567,7 @@ pub extern "C" fn retro_reset() {
             fresh.sys.riot.ram = std::mem::take(&mut m.sys.riot.ram);
             fresh.sys.riot.ram.iter_mut().for_each(|b| *b = 0);
             fresh.sys.cart.ram = std::mem::take(&mut m.sys.cart.ram);
+            fresh.sys.cheats = std::mem::take(&mut m.sys.cheats);
             **m = fresh;
             core.apply();
         }
@@ -562,10 +606,13 @@ unsafe fn read_controls(core: &mut Core, input: InputFn) {
         i.dirs[p as usize] = d;
         i.buttons[p as usize] = [pressed(input, p, JOY_B), pressed(input, p, JOY_A)];
     }
-    i.reset = pressed(input, 0, JOY_X);
-    i.select = pressed(input, 0, JOY_SELECT);
-    i.pause = pressed(input, 0, JOY_START);
-    let lr = [pressed(input, 0, JOY_L), pressed(input, 0, JOY_R)];
+    // A SNES or Mega Drive pad needs every button of the player's, so the switches move.
+    let own_buttons = matches!(core.m.sys.ports[0], PortKind::Snes | PortKind::Mega7800);
+    let [reset, select, pause] = if own_buttons { [JOY_R2, JOY_L2, JOY_L3] } else { [JOY_X, JOY_SELECT, JOY_START] };
+    i.reset = pressed(input, 0, reset);
+    i.select = pressed(input, 0, select);
+    i.pause = pressed(input, 0, pause);
+    let lr = [JOY_L, JOY_R].map(|id| !own_buttons && pressed(input, 0, id));
     for (k, &down) in lr.iter().enumerate() {
         if s.difficulty_hold {
             core.switches[k] = !down && s.difficulty_a[k];
@@ -587,6 +634,7 @@ unsafe fn read_controls(core: &mut Core, input: InputFn) {
             }
         }
     }
+    read_pads(core, input);
     // The light gun: the app's pointer (a touch on the picture), or a light gun device.
     if core.m.sys.ports[0] == PortKind::LightGun {
         let touch = input(0, DEVICE_POINTER, 0, 2) != 0;
@@ -611,6 +659,119 @@ unsafe fn read_controls(core: &mut Core, input: InputFn) {
             let clock = (dot as u32 + 190) % 454;
             (line, clock)
         });
+    }
+}
+
+/// The controllers in controllers.rs, read for one frame. The picture is touched with one finger:
+/// its drag rolls the first port that rolls, and its taps press either port's keypad.
+unsafe fn read_pads(core: &mut Core, input: InputFn) {
+    let h = core.lines_shown as f32;
+    let down = input(0, DEVICE_POINTER, 0, 2) != 0;
+    let at = |v: i16, size: f32| (f32::from(v) + 32_767.0) * size / 65_534.0;
+    let finger = down.then(|| (at(input(0, DEVICE_POINTER, 0, 0), 320.0), at(input(0, DEVICE_POINTER, 0, 1), h)));
+    let mut dragged = match (core.drag, finger) {
+        (Some(from), Some(to)) => (to.0 - from.0, to.1 - from.1),
+        _ => (0.0, 0.0),
+    };
+    core.drag = finger;
+    for p in 0..2usize {
+        let port = p as u32;
+        let held = |id: u32| pressed(input, port, id);
+        let dirs = core.m.sys.input.dirs[p];
+        match core.m.sys.ports[p] {
+            kind @ (PortKind::TrakBall | PortKind::Driving | PortKind::StMouse | PortKind::AmigaMouse) => {
+                // Steps a frame with the stick pushed all the way, and for a dot dragged. The
+                // driving controller has only 16 clicks to a turn.
+                let (full, dot) = if kind == PortKind::Driving { (0.5, 0.125) } else { (6.0, 1.0) };
+                let drag = std::mem::take(&mut dragged);
+                let axis = |id: u32, back: bool, on: bool, drag: f32| {
+                    let stick = f32::from(input(port, DEVICE_ANALOG, 0, id)) / 32_767.0;
+                    // The app's touch pad moves the stick too, so the D-pad counts on its own only.
+                    let push = if stick != 0.0 { stick } else { f32::from(on as i8 - back as i8) };
+                    let mouse = f32::from(input(port, DEVICE_MOUSE, 0, id));
+                    (push * full + (drag + mouse) * dot) * f32::from(core.s.roll_speed) / 100.0
+                };
+                let left = &mut core.left_over[p];
+                left.0 += axis(0, dirs[2], dirs[3], drag.0);
+                left.1 += axis(1, dirs[0], dirs[1], drag.1);
+                let steps = (left.0.trunc(), left.1.trunc());
+                *left = (left.0 - steps.0, left.1 - steps.1);
+                core.m.sys.roll(p, steps.0 as i32, steps.1 as i32);
+                let b = &mut core.m.sys.input.buttons[p];
+                b[0] |= input(port, DEVICE_MOUSE, 0, 2) != 0;
+                b[1] |= input(port, DEVICE_MOUSE, 0, 3) != 0;
+            }
+            PortKind::Keypad => {
+                let mut keys = 0u16;
+                // The D-pad is the ring of keys around 5, B the 5 in the middle.
+                let row = 1 + dirs[1] as i32 - dirs[0] as i32;
+                let col = 1 + dirs[3] as i32 - dirs[2] as i32;
+                if (row, col) != (1, 1) {
+                    keys |= 1 << (3 * row + col);
+                }
+                for (id, key) in [(JOY_B, 4), (JOY_Y, 9), (JOY_A, 10), (JOY_L2, 11)] {
+                    keys |= (held(id) as u16) << key;
+                }
+                if let (true, Some((x, y))) = (core.s.keypad_shown, finger) {
+                    for key in 0..12 {
+                        let (kx, ky) = key_rect(p, key / 3, key % 3, core.lines_shown as i32);
+                        let (dx, dy) = (x as i32 - kx, y as i32 - ky);
+                        if (0..KEY_W).contains(&dx) && (0..KEY_H).contains(&dy) {
+                            keys |= 1 << key;
+                        }
+                    }
+                }
+                core.m.sys.pads[p].keys = keys;
+            }
+            PortKind::Snes => {
+                core.m.sys.pads[p].buttons = (0..SNES_BUTTONS).fold(0, |b, id| b | (held(id) as u16) << id);
+            }
+            PortKind::Mega7800 => {
+                // Laid out as a Mega Drive pad is held: B and A are the two a 7800 stick has.
+                let map = [
+                    (JOY_B, mega::A), (JOY_A, mega::B), (JOY_X, mega::C), (JOY_Y, mega::X), (JOY_L, mega::Y),
+                    (JOY_R, mega::Z), (JOY_START, mega::START), (JOY_SELECT, mega::MODE),
+                ];
+                core.m.sys.pads[p].buttons = map.iter().fold(0, |b, &(id, m)| if held(id) { b | m } else { b });
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A keypad key's size on the picture.
+const KEY_W: i32 = 32;
+const KEY_H: i32 = 28;
+
+/// The top left corner of a keypad key on a picture `lines` high: the first port's keypad is in
+/// the bottom left corner, the second's in the bottom right.
+pub fn key_rect(port: usize, row: i32, col: i32, lines: i32) -> (i32, i32) {
+    let left = if port == 0 { 0 } else { 320 - 3 * KEY_W };
+    (left + col * KEY_W, lines - (4 - row) * KEY_H)
+}
+
+/// Draws a keypad half see-through, the keys held lighter.
+fn draw_keypad(px: &mut [u32], port: usize, keys: u16, lines: i32) {
+    // 3 by 5 dots, a row to an octal digit from the top.
+    const SHAPES: [u16; 12] = [
+        0o26227, 0o71747, 0o71717, 0o55711, 0o74717, 0o74757, 0o71122, 0o75757, 0o75717, // 1 to 9
+        0o05250, 0o75557, 0o57575, // * 0 #
+    ];
+    for key in 0..12i32 {
+        let (x0, y0) = key_rect(port, key / 3, key % 3, lines);
+        let held = keys >> key & 1 != 0;
+        for y in 1..KEY_H - 1 {
+            for x in 1..KEY_W - 1 {
+                // The figure, doubled, in the middle.
+                let (fx, fy) = ((x - 13).div_euclid(2), (y - 9).div_euclid(2));
+                let ink = (0..3).contains(&fx)
+                    && (0..5).contains(&fy)
+                    && SHAPES[key as usize] >> (3 * (4 - fy) + 2 - fx) & 1 != 0;
+                let paint: u32 = if ink { 0xFFFFFF } else if held { 0xA0A0A0 } else { 0x202020 };
+                let Some(o) = px.get_mut(((y0 + y) * 320 + x0 + x) as usize) else { continue };
+                *o = if ink { paint } else { ((*o >> 1) & 0x7F7F7F) + ((paint >> 1) & 0x7F7F7F) };
+            }
+        }
     }
 }
 
@@ -691,6 +852,13 @@ pub unsafe extern "C" fn retro_run() {
     if let (true, Some(at)) = (core.s.crosshair, core.aim) {
         draw_crosshair(&mut shown, w, h, at, core.s.crosshair_colour);
     }
+    if core.s.keypad_shown {
+        for p in 0..2 {
+            if core.m.sys.ports[p] == PortKind::Keypad {
+                draw_keypad(&mut shown, p, core.m.sys.pads[p].keys, core.lines_shown as i32);
+            }
+        }
+    }
     if let Some(video) = video {
         video(shown.as_ptr() as *const c_void, w as u32, h as u32, w * 4);
     }
@@ -735,7 +903,27 @@ pub unsafe extern "C" fn retro_run() {
 fn state_of(m: &Atari7800) -> Vec<u8> {
     let mut out = STATE_MAGIC.to_vec();
     out.extend(bincode::serialize(m).unwrap_or_default());
+    out.extend(bincode::serialize(&m.sys.pads).unwrap_or_default());
     out
+}
+
+/// The machine in a state's bytes, after the magic, and what follows it. Nothing read can be
+/// bigger than the state itself, however damaged its lengths are.
+fn machine_in(bytes: &[u8]) -> Option<(Atari7800, &[u8])> {
+    use bincode::Options;
+    let mut rest = bytes;
+    let m = bincode::DefaultOptions::new()
+        .with_fixint_encoding()
+        .with_limit(bytes.len() as u64)
+        .deserialize_from(&mut rest)
+        .ok()?;
+    Some((m, rest))
+}
+
+/// How many bytes of a state (as `retro_serialize` writes it) are the controllers' part.
+pub fn controllers_part(state: &[u8]) -> Option<usize> {
+    let len = u64::from_le_bytes(state.get(..8)?.try_into().ok()?) as usize;
+    machine_in(state.get(16..len.checked_add(8)?)?).map(|(_, rest)| rest.len())
 }
 
 #[no_mangle]
@@ -768,10 +956,11 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
     }
     let bytes = std::slice::from_raw_parts(data as *const u8, size);
     let len = u64::from_le_bytes(bytes[..8].try_into().unwrap()) as usize;
-    if len + 8 > size || len < 8 || &bytes[8..16] != STATE_MAGIC {
+    if len > size - 8 || len < 8 || &bytes[8..16] != STATE_MAGIC {
         return false;
     }
-    let Ok(mut new) = bincode::deserialize::<Atari7800>(&bytes[16..8 + len]) else { return false };
+    let Some((mut new, rest)) = machine_in(&bytes[16..8 + len]) else { return false };
+    new.sys.pads = bincode::deserialize::<[Pad; 2]>(rest).unwrap_or_default();
     let Ok(mut c) = CORE.lock() else { return false };
     let Some(core) = c.as_mut() else { return false };
     let m = &mut core.m;
@@ -795,15 +984,49 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
     new.sys.bios = m.sys.bios.take();
     new.sys.hsc_rom = m.sys.hsc_rom.take();
     new.sys.out = Vec::new();
+    new.sys.cheats = std::mem::take(&mut m.sys.cheats);
     **m = new;
     core.apply();
     true
 }
 
+fn install_cheats() {
+    if let Ok(mut c) = CORE.lock() {
+        if let Some(core) = c.as_mut() {
+            core.m.sys.cheats = cheats_now();
+        }
+    }
+}
+
 #[no_mangle]
-pub extern "C" fn retro_cheat_reset() {}
+pub extern "C" fn retro_cheat_reset() {
+    if let Ok(mut codes) = CHEATS.lock() {
+        codes.clear();
+    }
+    install_cheats();
+}
+
+/// A code switched on or off: `2085:09`, several joined with `+` (cheats.rs). Anything else is
+/// kept and does nothing.
+///
+/// # Safety
+/// `code` is null or a NUL-terminated string, as the libretro API passes it.
 #[no_mangle]
-pub extern "C" fn retro_cheat_set(_index: u32, _enabled: bool, _code: *const c_char) {}
+pub unsafe extern "C" fn retro_cheat_set(index: u32, enabled: bool, code: *const c_char) {
+    let text = if code.is_null() { String::new() } else { CStr::from_ptr(code).to_string_lossy().into_owned() };
+    if let Ok(mut codes) = CHEATS.lock() {
+        let i = index as usize;
+        if enabled {
+            if codes.len() <= i {
+                codes.resize(i + 1, String::new());
+            }
+            codes[i] = text;
+        } else if let Some(slot) = codes.get_mut(i) {
+            slot.clear();
+        }
+    }
+    install_cheats();
+}
 
 #[no_mangle]
 pub extern "C" fn retro_get_memory_data(id: u32) -> *mut c_void {

@@ -4,7 +4,9 @@
 #   - SingleStepTests' 6502 suite (MIT): one JSON file per opcode, 10,000 cases each, 256 files,
 #     every bus cycle of every case listed.
 #   - Klaus Dormann's 6502 functional test (GPL-3.0), the assembled image from his repository.
-# Without them tests/m6502_singlestep.rs and tests/m6502_functional.rs report SKIPPED and pass.
+#   - The BankSet Test Suite (ten cartridges) and the snes2atari test cartridge, from the 7800
+#     homebrew makers' wiki, 7800.8bitdev.org.
+# Without them tests/m6502_singlestep.rs, tests/m6502_functional.rs and tests/homebrew_tests.rs fail.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p test-suites && cd test-suites
@@ -50,4 +52,13 @@ if [ ! -d singlestep-6502 ] || [ "$(sst_sum singlestep-6502)" != "$SST_SUM" ]; t
   fi
   rm -rf singlestep-6502 && mv singlestep-6502.part singlestep-6502
 fi
+
+# The two homebrew sets are zips; only their .a78 cartridges are kept, side by side.
+WIKI=https://7800.8bitdev.org/images
+mkdir -p homebrew
+fetch $WIKI/b/b2/Bankset_Test_Suite_v1.zip homebrew/bankset.zip \
+  3d03c474c7437eefd8178089991e82720ed10478a48a864dc4a625846c63eec3
+fetch $WIKI/4/40/Snes2atari_test_rom.zip homebrew/snes2atari.zip \
+  c95c65d758a7c4149bb842d2fa5b2a501484b003a33b6666f7d11ed7cb920640
+for z in bankset snes2atari; do unzip -qjo "homebrew/$z.zip" '*.a78' -d homebrew; done
 ls

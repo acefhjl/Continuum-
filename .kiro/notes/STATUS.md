@@ -9,6 +9,15 @@
   "Infrared to a second phone"). Cheat codes like `14E0:63` work. A test inside the app's engine.
 - **Built, untested**: no phone, no real game with infrared. `docs/POKEMON_MINI_CORE.md`.
 
+**27 December 2026: cAtari's missing controllers and cheats. On master, in no install yet.**
+- New: trak-ball, driving controller, keypad (tap it on the picture), SNES pad, Mega Drive pad, ST and
+  Amiga mice, and typed cheat codes like `2085:09`.
+- The homebrew makers' BankSet test cartridges (ten) and SNES pad test cartridge come out right. The
+  processor tests now fail when their files are missing instead of passing.
+- **Not done:** the comparison with ProSystem on finished games (no game free to download was found),
+  and the Souper board and a POKEY at $0440 (no free test program).
+- **Untested on a phone.** Steps in TESTING.md, "Next install, not built yet: cAtari".
+
 **27 December 2026, the build after 262: cBoy's four phases. In build 263, handed over.**
 - The Advance picture is drawn dot by dot (Exact, the default) or a line at a time (Standard).
 - Gambatte 5,204 of 5,225 (5,126 before), AGE 66 of 67, SameSuite's sound 69 of 70.

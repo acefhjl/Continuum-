@@ -1,7 +1,7 @@
 //! Klaus Dormann's 6502 functional test (GPL-3.0, fetched by scripts/fetch-test-suites.sh, never
 //! committed): a 64 KB program that checks every documented instruction, addressing mode and flag,
 //! decimal mode included, and ends in a jump to itself. It ends at $3469 when everything passed;
-//! anywhere else names the check that failed (see the test's listing).
+//! anywhere else names the check that failed (see the test's listing). Without the file it fails.
 
 use continuum_atari::m6502::{Bus, M6502};
 use std::path::PathBuf;
@@ -20,10 +20,8 @@ impl Bus for Ram {
 #[test]
 fn klaus_dormanns_functional_test_passes() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test-suites/6502_functional_test.bin");
-    let Ok(image) = std::fs::read(&path) else {
-        eprintln!("SKIPPED: the functional test isn't here (scripts/fetch-test-suites.sh)");
-        return;
-    };
+    let image = std::fs::read(&path)
+        .expect("the functional test isn't here: run scripts/fetch-test-suites.sh once, then test again");
     assert_eq!(image.len(), 0x10000);
     let mut ram = Ram(image);
     let mut cpu = M6502::new();

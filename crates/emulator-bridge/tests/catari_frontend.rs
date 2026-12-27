@@ -4,7 +4,7 @@
 //!
 //! The game is cAtari's own test program (cores/continuum-atari/test-programs/zones.asm) in an
 //! .a78 header. Checked: the picture's size and that it draws, a save state that round-trips, the
-//! settings the engine reads off the core, and the RAM the core hands over.
+//! settings the engine reads off the core, the RAM the core hands over, and a typed cheat code.
 #![cfg(feature = "native-core")]
 
 use std::path::Path;
@@ -69,6 +69,11 @@ fn catari_through_the_frontend() {
     colours.sort_unstable();
     colours.dedup();
     assert!(colours.len() >= 5, "the test program's objects are drawn ({} colours)", colours.len());
+    // A typed code holds its byte in the console's memory ($2745 is $F45 of the 4 KB from $1800).
+    core.set_cheat(0, true, "2745:5A").unwrap();
+    core.run_frame(&input).unwrap();
+    assert_eq!(core.memory_region(2).unwrap()[0xF45], 0x5A);
+    core.reset_cheats().unwrap();
     let mut buf = vec![0u8; core.state_size()];
     let n = core.save_state(&mut buf).unwrap();
     core.load_state(&buf[..n]).unwrap();

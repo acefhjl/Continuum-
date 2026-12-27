@@ -17,6 +17,8 @@
 //! $3000-$3FFF) when the player has one.
 
 use crate::cart::Cart;
+use crate::cheats::Cheats;
+use crate::controllers::{mega, Pad};
 use crate::m6502::{Bus, M6502};
 use crate::maria::Maria;
 use crate::riot::Riot;
@@ -104,6 +106,16 @@ pub enum PortKind {
     Paddles,
     /// A SaveKey or AtariVox (port 2): 32 KB of EEPROM on the stick's left and right lines.
     SaveKey,
+    /// The rest are in controllers.rs. New ones go at the end: a save state stores the number.
+    TrakBall,
+    Driving,
+    Keypad,
+    StMouse,
+    AmigaMouse,
+    /// A SNES pad on a snes2atari adapter.
+    Snes,
+    /// A six-button Mega Drive pad on a Mega 7800 adapter.
+    Mega7800,
 }
 
 /// The controls, as the hardware sees them.
@@ -166,6 +178,12 @@ pub struct Sys {
     #[serde(skip)]
     pub hsc_rom: Option<Vec<u8>>,
     pub savekey: Option<SaveKey>,
+    /// The other controllers, one a port. Kept out of the machine's own state so older states
+    /// still load: the core stores them after it.
+    #[serde(skip)]
+    pub pads: [Pad; 2],
+    #[serde(skip)]
+    pub cheats: Cheats,
     savekey_at: usize,
     /// The XM expansion module, when the game asks for it: 128 KB of RAM, a POKEY, a YM2151 and
     /// the High Score Cartridge's saving (xm.rs).
@@ -278,6 +296,8 @@ impl Sys {
             battery: Vec::new(),
             hsc_rom: None,
             savekey: None,
+            pads: Default::default(),
+            cheats: Cheats::default(),
             savekey_at: 0,
             xm: None,
             ctrl_lock: false,
@@ -429,8 +449,29 @@ impl Sys {
         }
     }
 
-    /// The console's drive on port A changed: a SaveKey sees its two lines.
-    fn update_savekey(&mut self) {
+    /// Rolls or turns what is in `port` over the coming frame: steps right and down.
+    pub fn roll(&mut self, port: usize, x: i32, y: i32) {
+        let frame = LINE_CLOCKS * self.region.lines() as u64;
+        self.pads[port].x.roll(x, self.now, frame);
+        self.pads[port].y.roll(y, self.now, frame);
+    }
+
+    /// The four lines of port A the console drives on controller port `p`.
+    fn port_drive(&self, p: usize) -> u8 {
+        let drive = self.riot.pa_drive();
+        if p == 0 {
+            drive >> 4
+        } else {
+            drive & 0x0F
+        }
+    }
+
+    /// The console's drive on port A changed: whatever listens to it sees its lines.
+    fn update_ports(&mut self) {
+        for p in 0..2 {
+            let drive = self.port_drive(p);
+            self.pads[p].drive(drive);
+        }
         if let Some(k) = self.savekey.as_mut() {
             let drive = self.riot.pa_drive();
             let at = self.savekey_at;
@@ -707,7 +748,41 @@ impl Sys {
         dx * dx + dy * dy < 64
     }
 
+    /// INPT0-5 (`reg` $08-$0D) as the controllers in controllers.rs leave them, or None when
+    /// that register's port has another kind.
+    fn pad_input(&self, reg: u8) -> Option<bool> {
+        // Pins 9 and 5 of the first port, the same of the second, then each port's pin 6.
+        let (p, fire) = if reg < 0x0C { ((reg as usize - 8) / 2, false) } else { (reg as usize - 0x0C, true) };
+        let col = if fire { 2 } else { reg as u32 & 1 };
+        let pad = &self.pads[p];
+        let [button, second] = self.input.buttons[p];
+        let one_button = if p == 0 { self.p1_one_button } else { self.p2_one_button };
+        Some(match self.ports[p] {
+            PortKind::Keypad => !pad.keypad_column(self.port_drive(p), col),
+            PortKind::TrakBall | PortKind::Driving => fire && !button,
+            // The second button pulls both of the other lines low: programs read either one.
+            PortKind::StMouse | PortKind::AmigaMouse => !(if fire { button } else { second }),
+            // In two-button mode the console holds pin 6 at 5 volts, over the pad's data.
+            PortKind::Snes => fire && (!one_button || pad.snes_data()),
+            // Its A and B are the stick's left and right buttons.
+            PortKind::Mega7800 => {
+                let held = |b: u16| pad.buttons & b != 0;
+                match col {
+                    0 => held(mega::B),
+                    1 => held(mega::A),
+                    _ => !(one_button && held(mega::A | mega::B)),
+                }
+            }
+            _ => return None,
+        })
+    }
+
     fn tia_read(&self, offset: u8) -> u8 {
+        if let 0x08..=0x0D = offset & 0x0F {
+            if let Some(high) = self.pad_input(offset & 0x0F) {
+                return (high as u8) << 7;
+            }
+        }
         let b = &self.input.buttons;
         let paddles = |port: usize| self.ports[port] == PortKind::Paddles;
         let bit = |on: bool| (on as u8) << 7;
@@ -771,8 +846,19 @@ impl Sys {
         let mut v = 0xFF;
         for p in 0..2 {
             let shift = if p == 0 { 4 } else { 0 };
+            let (pad, now) = (&self.pads[p], self.now);
+            let lines = match self.ports[p] {
+                PortKind::TrakBall => pad.trakball_lines(now),
+                PortKind::StMouse => pad.st_mouse_lines(now),
+                PortKind::AmigaMouse => pad.amiga_mouse_lines(now),
+                PortKind::Driving => pad.driving_lines(now),
+                PortKind::Mega7800 => pad.mega_lines().unwrap_or(0x0F),
+                _ => 0x0F,
+            };
+            v &= !((!lines & 0x0F) << shift);
             match self.ports[p] {
-                PortKind::Joystick => {
+                PortKind::Mega7800 if pad.mega_lines().is_some() => {}
+                PortKind::Joystick | PortKind::Mega7800 => {
                     for (i, &on) in self.input.dirs[p].iter().enumerate() {
                         if on {
                             v &= !(1 << (shift + i));
@@ -802,6 +888,7 @@ impl Sys {
                         v &= !(0x04 << shift);
                     }
                 }
+                _ => {}
             }
         }
         v
@@ -826,6 +913,16 @@ impl Sys {
             v &= !0x80;
         }
         v
+    }
+
+    /// The cheat codes for the console's memory, written before a frame runs.
+    fn write_cheats(&mut self) {
+        for i in 0..self.cheats.ram.len() {
+            let c = self.cheats.ram[i];
+            if c.compare.is_none_or(|x| x == self.read_mem(c.addr)) {
+                self.write_mem(c.addr, c.value);
+            }
+        }
     }
 
     fn update_buttons_mode(&mut self) {
@@ -935,7 +1032,7 @@ impl Sys {
             a if Self::riot_io(a) => {
                 self.riot.write_io(a, v, self.now);
                 self.update_buttons_mode();
-                self.update_savekey();
+                self.update_ports();
             }
             _ => {}
         }
@@ -962,7 +1059,10 @@ impl Bus for Sys {
     fn read(&mut self, addr: u16) -> u8 {
         let len = self.cycle_len(addr);
         self.catch_up(len);
-        let v = self.read_mem(addr);
+        let mut v = self.read_mem(addr);
+        if addr >= 0x4000 && !self.cheats.rom.is_empty() {
+            v = self.cheats.read(addr, v);
+        }
         self.now += len;
         self.stretch_pokey(len);
         v
@@ -1028,6 +1128,7 @@ impl Atari7800 {
     /// Runs until the current frame is finished (the start of line 0).
     pub fn run_frame(&mut self) {
         self.sys.frame_done = false;
+        self.sys.write_cheats();
         while !self.sys.frame_done {
             self.cpu.step(&mut self.sys);
         }

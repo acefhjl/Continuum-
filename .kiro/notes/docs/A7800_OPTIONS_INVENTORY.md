@@ -21,10 +21,11 @@ the emulator's own computer screen). Read from each emulator's own code at the c
 
 ## In cAtari (27 October)
 
-29 settings (`cores/continuum-atari/src/options.rs`), in four groups: System (TV system, console
+31 settings (`cores/continuum-atari/src/options.rs`), in four groups: System (TV system, console
 start-up screen, High Score Cartridge, XM expansion module, slow chip access), Picture (colours, colour strength,
 brightness, whole picture, smooth flicker), Sound (volume, console sound, cartridge sound,
-expansion module sound, cartridge music, soften the sound and its strength, sample rate), Controls (controller 1 and 2, dual-stick games, the two
+expansion module sound, cartridge music, soften the sound and its strength, sample rate), Controls (controller 1 and 2, trak-ball, mouse and
+wheel speed, the keypad on the picture, dual-stick games, the two
 difficulty switches and how their buttons work, opposite directions, light gun crosshair, its colour,
 its aim both ways).
 
@@ -41,7 +42,7 @@ its aim both ways).
 | MAME, a7800 | High Score Cartridge (a cartridge slot) | done | `catari_hsc` (Auto: games whose header asks; Every game; Off), the player's own highscre.bin |
 | a7800 | Palette machines: NTSC Hot, Warm, Cool; PAL Cool, Warm, Hot | done | `catari_palette` (Atari, Cool, Warm, Hot, PAL console, black and white) with `catari_saturation` and `catari_brightness`; our own colour model, fitted to MAME's measured palettes |
 | a7800 | Developer mode | n/a | for writing 7800 programs on a computer |
-| a7800 | Controllers per port (joystick, light gun, paddles, others) | done | `catari_port1` (Auto, joystick, light gun, paddles), `catari_port2` (Auto, joystick, paddles, SaveKey/AtariVox); trak-ball, mice and keypads are 2600 or rare: gap |
+| a7800 | Controllers per port (joystick, light gun, paddles, others) | done | `catari_port1`, `catari_port2`: Auto, joystick, light gun (1), paddles, SaveKey/AtariVox (2), trak-ball, driving controller, keypad, SNES pad, Mega Drive pad, ST and Amiga mice; `catari_roll_speed`, `catari_keypad_shown` |
 | a7800 | XM expansion module | done | `catari_xm` (Auto, Every game, Off): 128 KB of RAM, its POKEY and its YM2151 FM chip (ours, matching MAME sample for sample), and its High Score saving |
 | BizHawk | Port 1 / Port 2 (unplugged, standard 2600 stick, ProLine, light gun) | done | the 2600 stick reads as a one-button ProLine on the 7800; "unplugged" is the app's |
 | JS7800 | Screen size, aspect ratio, full screen, filter | app | the app's picture size, shape and screen filters (cAtari reports the picture's shape) |
@@ -67,5 +68,5 @@ its aim both ways).
 
 ## Gaps, and why
 
-- Trak-ball, ST and Amiga mice, 2600 keypads and driving controllers in the header's controller list:
-  later; no 7800 game needs them, and the app's touch controls have no stand-in for them yet.
+- None of the other emulators' settings are missing. The AtariVox's speech isn't played, and 2600
+  cartridges aren't (the app has Stella for those).

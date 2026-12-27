@@ -6,6 +6,8 @@
 pub mod bupchip;
 pub mod cart;
 pub mod cart_list;
+pub mod cheats;
+pub mod controllers;
 pub mod coretone;
 pub mod m6502;
 pub mod machine;

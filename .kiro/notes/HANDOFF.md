@@ -11,6 +11,13 @@ Infrared between two phones, cheat codes, a test in the engine, and comparisons 
 PokeMini (`cores/continuum-mini/scripts/test-all.sh`). `docs/POKEMON_MINI_CORE.md` has how and what is
 unproved. The unofficial colour games are not done: the owner hasn't said whether he wants them.
 
+## cAtari's round (27 December 2026, after build 263's code)
+
+The owner asked for the five other cores to be worked on at the same time, each separately. This part
+is cAtari only: `docs/ATARI7800_CORE.md` has what was added, how the buttons reach the new
+controllers, and what is still unproven (Souper, POKEY at $0440, finished games against ProSystem).
+Pushed with `[skip ci]`, in no install. A new build needs a new yes.
+
 ## START HERE (27 December 2026, the build after 262): cBoy's four phases
 
 BUILD 263 (3d1270c) PASSED and was handed over; the owner tests it next (TESTING.md, first section).

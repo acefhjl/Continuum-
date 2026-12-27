@@ -1,6 +1,6 @@
 //! SingleStepTests' 6502 suite: 256 opcodes, 10,000 cases each, every bus cycle of every case
 //! compared (address, value, read or write), then the registers and memory afterwards. Fetch it
-//! with scripts/fetch-test-suites.sh; without it this test says SKIPPED and passes.
+//! with scripts/fetch-test-suites.sh; without it this test fails.
 //! CATARI_SST_OPS=a9,b1 runs only those opcodes; CATARI_SST_CASES=n only the first n of each.
 
 use continuum_atari::m6502::{Bus, M6502};
@@ -45,9 +45,10 @@ impl Bus for Ram {
     }
 }
 
-fn suite() -> Option<PathBuf> {
+fn suite() -> PathBuf {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test-suites/singlestep-6502/v1");
-    p.is_dir().then_some(p)
+    assert!(p.is_dir(), "SingleStepTests' 6502 suite isn't here: run scripts/fetch-test-suites.sh once, then test again");
+    p
 }
 
 fn is_jam(op: u8) -> bool {
@@ -56,10 +57,7 @@ fn is_jam(op: u8) -> bool {
 
 #[test]
 fn every_opcode_matches_singlesteptests_cycle_for_cycle() {
-    let Some(dir) = suite() else {
-        eprintln!("SKIPPED: SingleStepTests' 6502 suite isn't here (scripts/fetch-test-suites.sh)");
-        return;
-    };
+    let dir = suite();
     let only: Option<Vec<u8>> = std::env::var("CATARI_SST_OPS")
         .ok()
         .map(|s| s.split(',').map(|h| u8::from_str_radix(h.trim(), 16).unwrap()).collect());

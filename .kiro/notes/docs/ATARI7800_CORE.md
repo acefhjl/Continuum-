@@ -21,7 +21,9 @@ the Souper board (Rikki & Vikki) with its music player, a POKEY at $4000, $0440,
 (two at once on the dual boards), a Covox, a YM2151 on the cartridge, and the XM expansion module
 and XBoarD. With them: the High Score Cartridge (the
 player's own highscre.bin), the SaveKey/AtariVox, the two-button and one-button joysticks, the
-light gun games, paddles, Pause, Select, Reset and both difficulty switches, NTSC and PAL. Games
+light gun games, paddles, the trak-ball, the driving controller, keypads, the ST and Amiga mice, a
+SNES pad (snes2atari) or Mega Drive pad (Mega 7800) on its adapter, Pause, Select, Reset and both
+difficulty switches, NTSC and PAL, and cheat codes. Games
 start straight away; the player's own BIOS (ProSystem's file names) can play the Atari logo first.
 
 ## How it's built (`cores/continuum-atari/src/`)
@@ -53,17 +55,40 @@ start straight away; the player's own BIOS (ProSystem's file names) can play the
   CoreTone 1.2.2cz translated to Rust, under its zlib licence. It keeps the notice and is marked
   as altered, with the changes listed at its top (only the music part, and safe answers where the
   C would crash or hang). The app's open-source credits name it.
+- `controllers.rs`: every controller past the stick, the gun, the paddles and the SaveKey, as port
+  lines. Read as 7800basic, the Mega 7800's maker and the snes2atari's author read them. Anything
+  that rolls spreads a frame's steps over the frame, 100 at most, so a program can count them.
+- `cheats.rs`: `2085:09`, or `A123:EA:C6` with the byte that must be there, joined with `+`. Memory is
+  written before each frame; a cartridge address changes what the processor reads (never MARIA).
 - `savekey.rs`: the SaveKey's 24LC256 EEPROM, by the data sheet.
 - `palette.rs`: our own YIQ colour model, fitted to MAME's measured palettes (NTSC "Atari", PAL,
   and the warm-up stages Cool, Warm, Hot).
-- `libretro.rs`, `options.rs`: the core: 29 settings (`.kiro/notes/docs/A7800_OPTIONS_INVENTORY.md`),
+- `libretro.rs`, `options.rs`: the core: 31 settings (`.kiro/notes/docs/A7800_OPTIONS_INVENTORY.md`),
   save states, battery saves (the High Score Cartridge's RAM, then the SaveKey's 32 KB), memory for
-  achievements and cheats, the picture's shape.
+  achievements and cheats, the picture's shape. A state ends with the controllers' part, after the
+  machine, so older states (which end with the machine) still load. Its size is limited on reading.
+
+How the app's buttons reach the new controllers:
+- Trak-ball, mice, driving: drag on the picture, the stick, or the D-pad; B is the button, A a
+  mouse's second. "Trak-ball, mouse and wheel speed" scales them.
+- Keypad: drawn on the picture and tapped (a setting hides it), or the D-pad with its diagonals as 1
+  to 9 round 5, B 5, Y *, A 0, L2 #.
+- SNES pad: button for button. Mega Drive pad: B is A, A is B, X is C, Y is X, L is Y, R is Z, Select
+  is Mode. With either in port 1 the console's Select, Reset and Pause are L2, R2 and L3, and the
+  difficulty switches are only in the settings.
+- The 7800's touch pad draws no Y, L2, R2 or L3: they are extra (floating) buttons the player adds
+  (`FloatingButtons.swift`).
 
 ## What the tests prove (`cargo test --release` in the crate)
 
 - The 6502: all 2,560,000 SingleStepTests cases match cycle for cycle; Klaus Dormann's functional
-  test passes (`tests/m6502_*.rs`; `scripts/fetch-test-suites.sh` pins both).
+  test passes (`tests/m6502_*.rs`; `scripts/fetch-test-suites.sh` pins both). Without the files these
+  tests FAIL since 27 December 2026 (they used to say SKIPPED and pass).
+- The 7800 homebrew makers' own test cartridges (`tests/homebrew_tests.rs`, fetched by the same
+  script): the BankSet Test Suite, ten cartridges (48, 52 and 128 KB, RAM, POKEY at $4000 and $0800),
+  each showing what its README says; the snes2atari test finds the pad in either port and sees all
+  twelve buttons. ProSystem shows a blank picture on all ten BankSet ones, so it can't be compared.
+- The other controllers against their published drivers' own reads (`tests/controllers.rs`).
 - Against MAME 0.289's a7800, with our own test programs (`test-programs/*.asm`, assembled with dasm
   2.20.14.1 by `scripts/build-test-programs.sh`) and our own stand-in BIOS; references made by
   `tests/mame/make_refs.py`, only hashes committed:
@@ -135,8 +160,13 @@ start straight away; the player's own BIOS (ProSystem's file names) can play the
   cartridge's POKEY with the processor whose clock it runs on. MAME doesn't have them, so the tests
   against it run without. In 29 homebrew games they changed no more than when things happen.
 - The AtariVox's speech isn't played (no emulator does); its memory is the SaveKey's.
-- Not compared with another emulator: BankSet, Souper and POKEY at $0440/$0800 (MAME 0.289 has
-  none of them). The light gun and paddles have their core unit tests plus the FEAT-002 app-input
+- Not compared with anything: the Souper board and POKEY at $0440 (MAME 0.289 has neither, and no
+  free test program uses them), and any finished game against ProSystem: no 7800 game whose maker
+  clearly lets it be downloaded was found on 27 December 2026.
+- The 7800 homebrew wiki says M.I.A. stops at level 2 and Choplifter! glitches on emulators that
+  give 0 for the TIA's undriven bits instead of the last byte on the bus. cAtari gives 0. Not fixed.
+- The trak-ball, driving controller, keypad, mice and Mega Drive pad have been tried only with the
+  published drivers' reads, not with a finished game. The light gun and paddles have their core unit tests plus the FEAT-002 app-input
   probe: taps follow the exact drawn picture, bars do not fire, controls keep precedence, and the
   continuous D-pad position reaches the paddle axis. A real light-gun or paddle game is still a
   phone check.

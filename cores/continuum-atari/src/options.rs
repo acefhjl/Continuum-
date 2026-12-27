@@ -118,11 +118,22 @@ const SPECS: &[Spec] = &[
     (c"audio", c"catari_sound_rate", c"Sound sample rate", c"Changes apply at the next start.",
      &[(c"48000", c"48 kHz"), (c"44100", c"44.1 kHz"), (c"32000", c"32 kHz"), (c"22050", c"22 kHz")], c"48000"),
     (c"input", c"catari_port1", c"Controller 1",
-     c"Auto picks the light gun or paddles for the games made for them. Changes apply at the next start.",
-     &[(c"auto", c"Auto"), (c"joystick", c"Joystick"), (c"lightgun", c"Light gun"), (c"paddles", c"Paddles")], c"auto"),
+     c"Auto picks the controller a game was made for. Changes apply at the next start.",
+     &[(c"auto", c"Auto"), (c"joystick", c"Joystick"), (c"lightgun", c"Light gun"), (c"paddles", c"Paddles"),
+       (c"trakball", c"Trak-ball"), (c"driving", c"Driving controller"), (c"keypad", c"Keypad"),
+       (c"snes", c"SNES pad (adapter)"), (c"mega7800", c"Mega Drive pad (Mega 7800)"),
+       (c"stmouse", c"Atari ST mouse"), (c"amigamouse", c"Amiga mouse")], c"auto"),
     (c"input", c"catari_port2", c"Controller 2",
      c"Auto plugs a SaveKey in for the games that keep scores on one. Changes apply at the next start.",
-     &[(c"auto", c"Auto"), (c"joystick", c"Joystick"), (c"paddles", c"Paddles"), (c"savekey", c"SaveKey or AtariVox")], c"auto"),
+     &[(c"auto", c"Auto"), (c"joystick", c"Joystick"), (c"paddles", c"Paddles"), (c"savekey", c"SaveKey or AtariVox"),
+       (c"trakball", c"Trak-ball"), (c"driving", c"Driving controller"), (c"keypad", c"Keypad"),
+       (c"snes", c"SNES pad (adapter)"), (c"mega7800", c"Mega Drive pad (Mega 7800)"),
+       (c"stmouse", c"Atari ST mouse"), (c"amigamouse", c"Amiga mouse")], c"auto"),
+    (c"input", c"catari_roll_speed", c"Trak-ball, mouse and wheel speed",
+     c"Roll them with the stick, or by dragging on the picture.",
+     &[(c"100", c"100%"), (c"25", c"25%"), (c"50", c"50%"), (c"150", c"150%"), (c"200", c"200%"), (c"300", c"300%")], c"100"),
+    (c"input", c"catari_keypad_shown", c"Keypad on the picture",
+     c"Draws the keypad's keys on the picture, so you can tap them.", ON_OFF, c"on"),
     (c"input", c"catari_dual_stick", c"Dual-stick games",
      c"Puts player 2's stick on your right stick, for Robotron: 2084 and the like.", OFF_ON, c"off"),
     (c"input", c"catari_left_difficulty", c"Left difficulty switch", c"", AB, c"a"),
@@ -148,6 +159,13 @@ pub enum Port {
     LightGun,
     Paddles,
     SaveKey,
+    TrakBall,
+    Driving,
+    Keypad,
+    StMouse,
+    AmigaMouse,
+    Snes,
+    Mega7800,
 }
 
 /// When to plug the XM expansion module in.
@@ -195,6 +213,9 @@ pub struct Settings {
     pub lowpass_level: u8,
     pub sound_rate: u32,
     pub ports: [Port; 2],
+    /// How far the trak-ball, the mice and the driving controller go, in percent.
+    pub roll_speed: u16,
+    pub keypad_shown: bool,
     pub dual_stick: bool,
     pub difficulty_a: [bool; 2],
     pub difficulty_hold: bool,
@@ -226,6 +247,8 @@ impl Default for Settings {
             lowpass_level: 60,
             sound_rate: 48_000,
             ports: [Port::Auto; 2],
+            roll_speed: 100,
+            keypad_shown: true,
             dual_stick: false,
             difficulty_a: [true; 2],
             difficulty_hold: false,
@@ -298,6 +321,13 @@ pub fn parse(get: impl Fn(&CStr) -> Option<String>) -> Settings {
         Some("lightgun") => Port::LightGun,
         Some("paddles") => Port::Paddles,
         Some("savekey") => Port::SaveKey,
+        Some("trakball") => Port::TrakBall,
+        Some("driving") => Port::Driving,
+        Some("keypad") => Port::Keypad,
+        Some("stmouse") => Port::StMouse,
+        Some("amigamouse") => Port::AmigaMouse,
+        Some("snes") => Port::Snes,
+        Some("mega7800") => Port::Mega7800,
         _ => Port::Auto,
     };
     s.ports = [port(c"catari_port1"), port(c"catari_port2")];
@@ -307,6 +337,8 @@ pub fn parse(get: impl Fn(&CStr) -> Option<String>) -> Settings {
     if s.ports[0] == Port::SaveKey {
         s.ports[0] = Port::Auto;
     }
+    s.roll_speed = get(c"catari_roll_speed").and_then(|v| v.parse().ok()).unwrap_or(100).clamp(25, 300);
+    s.keypad_shown = on(c"catari_keypad_shown", true);
     s.dual_stick = on(c"catari_dual_stick", false);
     s.difficulty_a = [
         get(c"catari_left_difficulty").is_none_or(|v| v != "b"),

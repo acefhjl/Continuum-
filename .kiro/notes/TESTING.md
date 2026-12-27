@@ -31,6 +31,21 @@ Pick cMini first (Settings, Cores, Core for Pokémon Mini games).
    game's own two-player choice (Pokémon Zany Cards, Shock Tetris or Race mini have one). The two
    games find each other.
 
+## Next install, not built yet: cAtari (27 December 2026)
+
+Pick cAtari first (Settings, Cores, Core for Atari 7800 games).
+
+1. Open a 7800 game you know. It plays, looks and sounds as before.
+2. Load a cAtari save state from before this install. It carries on.
+3. ⋯, Core settings, Controls, Controller 1. The list has Trak-ball, Driving controller, Keypad, SNES
+   pad, Mega Drive pad and the two mice. Leave it on Auto for ordinary games.
+4. Set it to Keypad, close the game and open it again. Number keys show in the bottom left corner of
+   the picture and light up when tapped. "Keypad on the picture" hides them. Set it back to Auto.
+5. If you have a 7800 game made for a trak-ball: choose Trak-ball, open the game again and drag on the
+   picture. It rolls with your finger.
+6. Cheats: add a code for a 7800 game, written address:value like 2085:09. It works while it is on and
+   stops when you turn it off.
+
 ## Build 263 (27 December 2026): cBoy's four phases
 
 https://github.com/acefhjl/Continuum-/releases/download/build-263-3d1270c/Continuum-263.ipa

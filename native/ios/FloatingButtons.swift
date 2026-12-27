@@ -109,6 +109,8 @@ struct FloatingButton: Equatable, Identifiable, Sendable {
         for control in system.controls where !out.contains(control.slot) {
             out.append(control.slot)
         }
+        // cAtari's keypad, SNES pad and Mega Drive pad read these, and the 7800's pad draws none.
+        if system == .atari7800 { out += [.y, .l2, .r2, .l3] }
         for slot in [PadSlot.up, .down, .left, .right] where !out.contains(slot) {
             out.append(slot)
         }
