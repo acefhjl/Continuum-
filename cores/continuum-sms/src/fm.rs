@@ -11,8 +11,8 @@
 //!
 //! In the build since 26 October 2026: ports $F0/$F1/$F2 on a Japanese Master System (setting
 //! `cgear_fm`). Its checks: the wave tables, the pitch (437 Hz for F-number 288 in block 4, as
-//! Yamaha's formula gives), a built-in instrument's attack and release. NOT yet compared sample by
-//! sample with a recording of the real chip; the drums are the roughest part.
+//! Yamaha's formula gives), a built-in instrument's attack and release, the drums' waves and
+//! volumes. NOT yet compared sample by sample with a recording of the real chip.
 
 use serde::{Deserialize, Serialize};
 
@@ -164,21 +164,10 @@ impl Fm {
 
     pub fn write_data(&mut self, v: u8) {
         let a = self.addr;
+        let before = self.keys();
         match a {
             0x00..=0x07 => self.user[usize::from(a)] = v,
-            0x0E => {
-                let before = self.rhythm;
-                self.rhythm = v & 0x3F;
-                // Each drum bit is a key: a rising bit starts that drum.
-                for bit in 0..5 {
-                    let (on_before, on) = (before & (1 << bit) != 0, v & (1 << bit) != 0);
-                    if on && !on_before {
-                        self.drum_key(bit, true);
-                    } else if !on && on_before {
-                        self.drum_key(bit, false);
-                    }
-                }
-            }
+            0x0E => self.rhythm = v & 0x3F,
             0x10..=0x18 => {
                 let c = &mut self.ch[usize::from(a - 0x10)];
                 c.fnum = (c.fnum & 0x100) | u16::from(v);
@@ -189,17 +178,7 @@ impl Fm {
                 c.fnum = (c.fnum & 0xFF) | u16::from(v & 1) << 8;
                 c.block = (v >> 1) & 7;
                 c.sustain = v & 0x20 != 0;
-                let key = v & 0x10 != 0;
-                if key != c.key {
-                    c.key = key;
-                    for op in c.ops.iter_mut() {
-                        if key {
-                            op.eg = Eg::Damp;
-                        } else if op.eg != Eg::Off {
-                            op.eg = Eg::Release;
-                        }
-                    }
-                }
+                c.key = v & 0x10 != 0;
             }
             0x30..=0x38 => {
                 let c = &mut self.ch[usize::from(a - 0x30)];
@@ -208,30 +187,67 @@ impl Fm {
             }
             _ => {}
         }
-    }
-
-    /// Drum keys: bit 4 bass drum, 3 snare, 2 tom, 1 top cymbal, 0 hi-hat.
-    fn drum_key(&mut self, bit: u8, on: bool) {
-        let (ch, op) = match bit {
-            4 => (6, 2),
-            3 => (7, 1),
-            2 => (8, 0),
-            1 => (8, 1),
-            _ => (7, 0),
-        };
-        let targets: &[usize] = if op == 2 { &[0, 1] } else { std::slice::from_ref(&[0usize, 1][op]) };
-        for &o in targets {
-            let x = &mut self.ch[ch].ops[o];
-            if on {
-                x.eg = Eg::Damp;
-            } else if x.eg != Eg::Off {
-                x.eg = Eg::Release;
+        let after = self.keys();
+        for (n, c) in self.ch.iter_mut().enumerate() {
+            for (o, op) in c.ops.iter_mut().enumerate() {
+                match (before[n][o], after[n][o]) {
+                    (false, true) => op.eg = Eg::Damp,
+                    (true, false) if op.eg != Eg::Off => op.eg = Eg::Release,
+                    _ => {}
+                }
             }
         }
     }
 
+    fn rhythm_on(&self) -> bool {
+        self.rhythm & 0x20 != 0
+    }
+
+    /// Which operators are keyed: a channel's key does both of its, and in rhythm mode register
+    /// $0E's low bits do the drums' as well (4 bass drum, 3 snare, 2 tom, 1 top cymbal, 0 hi-hat).
+    fn keys(&self) -> [[bool; 2]; 9] {
+        const DRUM_BITS: [[u8; 2]; 3] = [[0x10, 0x10], [0x01, 0x08], [0x04, 0x02]];
+        let mut keys = self.ch.map(|c| [c.key; 2]);
+        if self.rhythm_on() {
+            for (k, bits) in keys[6..].iter_mut().zip(DRUM_BITS) {
+                for o in 0..2 {
+                    k[o] |= self.rhythm & bits[o] != 0;
+                }
+            }
+        }
+        keys
+    }
+
+    /// One step of the measured 23-bit noise register, polynomial x^23 + x^9 + x^8 + x + 1.
+    /// Returns its bit out.
+    fn step_noise(&mut self) -> bool {
+        if self.noise & 1 != 0 {
+            self.noise ^= 0x800302;
+        }
+        self.noise >>= 1;
+        self.noise & 1 != 0
+    }
+
+    /// Where in the wave the hi-hat, snare and cymbal are, which is not where their operators'
+    /// own phases are: those are only taken apart for bits (from the OPL family's rhythm mode,
+    /// which this chip shares). `noise`: the noise as the hi-hat and as the snare see it.
+    fn drum_phase(&self, n: usize, o: usize, own: u32, noise: [bool; 2]) -> u32 {
+        let bit = |phase: u32, b: u32| phase >> b & 1 != 0;
+        let hat = self.ch[7].ops[0].phase >> 9;
+        let cymbal = self.ch[8].ops[1].phase >> 9;
+        // Bits 2, 3 and 7 of the hi-hat's and 3 and 5 of the cymbal's make a square wave with
+        // no clear pitch, the ring of metal.
+        let metal = (bit(hat, 2) != bit(hat, 7)) || (bit(hat, 3) != bit(cymbal, 5)) || (bit(cymbal, 3) != bit(cymbal, 5));
+        match (n, o) {
+            (7, 0) => u32::from(metal) << 9 | if metal != noise[0] { 0xD0 } else { 0x34 },
+            (7, 1) => u32::from(bit(hat, 8)) << 9 | u32::from(bit(hat, 8) != noise[1]) << 8,
+            (8, 1) => u32::from(metal) << 9 | 0x100,
+            _ => own,
+        }
+    }
+
     fn patch(&self, ch: usize) -> [u8; 8] {
-        if self.rhythm & 0x20 != 0 && ch >= 6 {
+        if self.rhythm_on() && ch >= 6 {
             return ROM[16 + ch - 6];
         }
         match self.ch[ch].inst {
@@ -332,11 +348,20 @@ impl Fm {
     fn sample(&mut self) -> i32 {
         self.am_phase = (self.am_phase + 1) % 13_440;
         self.pm_phase = (self.pm_phase + 1) & 0x1fff;
-        // The measured 23-bit LFSR, polynomial x^23 + x^9 + x^8 + x + 1.
-        if self.noise & 1 != 0 {
-            self.noise ^= 0x800302;
+        let rhythm = self.rhythm_on();
+        let mut noise = [false; 2];
+        if rhythm {
+            // The noise moves on for each of the chip's 18 operators, so a sample is 18 steps on
+            // from the last, and the snare comes three operators after the hi-hat.
+            for slot in 0..18 {
+                let bit = self.step_noise();
+                match slot {
+                    13 => noise[0] = bit,
+                    16 => noise[1] = bit,
+                    _ => {}
+                }
+            }
         }
-        self.noise >>= 1;
         let am_step = self.am_phase / 64;
         let am_raw = if am_step < 7 {
             0
@@ -360,8 +385,9 @@ impl Fm {
         ];
         let pm_step = ((self.pm_phase >> 10) & 7) as usize;
         let mut mix = 0i32;
-        let rhythm = self.rhythm & 0x20 != 0;
         for n in 0..9 {
+            // The hi-hat, snare, tom and cymbal are one operator each, playing on their own.
+            let single = rhythm && n >= 7;
             let p = self.patch(n);
             let c = self.ch[n];
             let block = u32::from(c.block);
@@ -376,7 +402,13 @@ impl Fm {
                 let sl = p[6 + o] >> 4;
                 let rr_patch = p[6 + o] & 15;
                 let release_rate = if c.ops[o].eg == Eg::Release {
-                    if c.sustain { 5 } else if eg_type { rr_patch } else { 7 }
+                    if rhythm && n == 6 && o == 0 {
+                        // The bass drum's modulator holds where it was when the key went up.
+                        0
+                    } else if single && o == 0 {
+                        // The hi-hat and tom always have their own rate.
+                        if c.sustain { 5 } else { rr_patch }
+                    } else if c.sustain { 5 } else if eg_type { rr_patch } else { 7 }
                 } else {
                     rr_patch
                 };
@@ -397,13 +429,20 @@ impl Fm {
                     let k = 16 * block as i32 - BASE[usize::from(c.fnum >> 5) & 15];
                     if ksl_bits == 0 || k <= 0 { 0 } else { (k as u32) >> (3 - ksl_bits) }
                 };
-                let level = if o == 0 { u32::from(p[2] & 0x3F) * 2 } else { u32::from(c.vol) * 8 };
+                // The hi-hat's and tom's volumes are where a melody's instrument number goes.
+                let level = match o {
+                    0 if single => u32::from(c.inst) * 8,
+                    0 => u32::from(p[2] & 0x3F) * 2,
+                    _ => u32::from(c.vol) * 8,
+                };
                 let env = op.env as u32 + level + ksl_att + if am_on { am } else { 0 };
                 // 3/8 dB is 0.0623 of a factor of two: 16 of the tables' 1/256 steps.
                 let att = env.min(255) * 16;
                 let half = if o == 0 { p[3] & 0x08 != 0 } else { p[3] & 0x10 != 0 };
                 let phase10 = op.phase >> 9;
-                let modulated = if o == 0 {
+                let modulated = if single {
+                    self.drum_phase(n, o, phase10, noise)
+                } else if o == 0 {
                     let fb = p[3] & 7;
                     let fbm = if fb == 0 { 0 } else { (op.out[0] + op.out[1]) >> (9 - fb) };
                     phase10.wrapping_add(fbm as u32)
@@ -415,14 +454,11 @@ impl Fm {
                 x.out = [x.out[1], v];
                 outs[o] = v;
             }
-            let v = if rhythm && n >= 6 {
-                // The drums use the operators as their own voices.
-                let noise = if self.noise & 1 != 0 { 1 } else { -1 };
-                match n {
-                    6 => outs[1] * 2,
-                    7 => (outs[0].abs() * noise) + outs[1] * 2,
-                    _ => outs[0] * 2 + (outs[1].abs() * noise),
-                }
+            // The drums come out twice in each of the chip's samples, the melody once.
+            let v = if single {
+                (outs[0] + outs[1]) * 2
+            } else if rhythm && n == 6 {
+                outs[1] * 2
             } else {
                 outs[1]
             };
@@ -526,6 +562,103 @@ mod tests {
         assert!(still > 0 && still < loud, "dying away: {still} of {loud}");
         let out = play(&mut fm, 60);
         assert!(out[out.len() - 2000..].iter().all(|v| v.abs() < 50), "silent once released");
+    }
+
+    /// The chip in rhythm mode, tuned as Yamaha's manual says for the drums, all at full volume.
+    fn drums() -> Fm {
+        let mut fm = Fm { enabled: true, ..Fm::default() };
+        for (r, v) in [(0x16, 0x20), (0x17, 0x50), (0x18, 0xC0), (0x26, 0x05), (0x27, 0x05), (0x28, 0x01), (0x36, 0), (0x37, 0), (0x38, 0), (0x0E, 0x20)] {
+            reg(&mut fm, r, v);
+        }
+        fm
+    }
+
+    fn reg(fm: &mut Fm, r: u8, v: u8) {
+        fm.write_addr(r);
+        fm.write_data(v);
+    }
+
+    /// Strikes the drums in `bits`, and gives `n` of the chip's samples from shortly after (once
+    /// the key-on has run its course).
+    fn strike(fm: &mut Fm, bits: u8, n: usize) -> Vec<i32> {
+        reg(fm, 0x0E, 0x20 | bits);
+        for _ in 0..600 {
+            fm.sample();
+        }
+        (0..n).map(|_| fm.sample()).collect()
+    }
+
+    fn peak(s: &[i32]) -> i32 {
+        s.iter().map(|v| v.abs()).max().unwrap()
+    }
+
+    const HAT: u8 = 1;
+    const CYMBAL: u8 = 2;
+    const TOM: u8 = 4;
+    const SNARE: u8 = 8;
+    const BASS: u8 = 16;
+
+    #[test]
+    fn each_drum_has_its_own_volume() {
+        // $36 low: bass drum; $37 high: hi-hat, low: snare; $38 high: tom, low: cymbal.
+        for (drum, r, high) in [(BASS, 0x36, false), (HAT, 0x37, true), (SNARE, 0x37, false), (TOM, 0x38, true), (CYMBAL, 0x38, false)] {
+            let loud = peak(&strike(&mut drums(), drum, 400));
+            assert!(loud > 100, "drum {drum} plays: {loud}");
+            // Four steps of 3 dB is a quarter as loud; the other half of the register is
+            // the other drum's.
+            let at = |v: u8| {
+                let mut fm = drums();
+                reg(&mut fm, r, v);
+                peak(&strike(&mut fm, drum, 400))
+            };
+            let (own, other) = if high { (0x40, 0x0F) } else { (0x04, 0xF0) };
+            let ratio = f64::from(at(own)) / f64::from(loud);
+            assert!((0.22..0.29).contains(&ratio), "drum {drum}: {ratio}");
+            assert_eq!(at(other), loud, "drum {drum} and its neighbour's volume");
+        }
+    }
+
+    #[test]
+    fn the_cymbal_is_a_square_wave_and_the_snare_a_square_wave_broken_up_by_noise() {
+        // The cymbal's phase is always a quarter or three quarters round the sine: its full
+        // height, one way or the other.
+        let s = strike(&mut drums(), CYMBAL, 200);
+        assert!(s.windows(2).all(|w| (w[0].abs() - w[1].abs()).abs() * 10 < w[0].abs()), "only the envelope changes its height");
+        assert!(s.iter().any(|v| *v > 0) && s.iter().any(|v| *v < 0));
+        // The snare's is that or the start of its half: its full height or next to nothing.
+        let s = strike(&mut drums(), SNARE, 200);
+        let top = peak(&s);
+        let (high, low) = (s.iter().filter(|v| v.abs() * 10 > top * 6).count(), s.iter().filter(|v| v.abs() * 10 < top).count());
+        assert_eq!(high + low, 200);
+        assert!((60..140).contains(&high), "about as often one as the other: {high}");
+    }
+
+    #[test]
+    fn the_hi_hat_hisses() {
+        // A phase of $34 or $D0 (and the same in the other half): two heights, picked by the noise.
+        let s = strike(&mut drums(), HAT, 400);
+        let top = peak(&s);
+        let part = |lo: i32, hi: i32| s.iter().filter(|v| (lo..hi).contains(&(v.abs() * 100 / top))).count();
+        assert!(part(20, 45) > 100 && part(70, 101) > 100, "{} {}", part(20, 45), part(70, 101));
+        assert!(s.windows(2).filter(|w| w[0].abs() != w[1].abs()).count() > 100, "and it changes from one to the next");
+    }
+
+    #[test]
+    fn drums_struck_together_sound_as_they_do_apart() {
+        let (tom, cymbal) = (strike(&mut drums(), TOM, 300), strike(&mut drums(), CYMBAL, 300));
+        let both = strike(&mut drums(), TOM | CYMBAL, 300);
+        assert!((0..300).all(|i| both[i] == tom[i] + cymbal[i]));
+    }
+
+    #[test]
+    fn a_drum_is_also_played_by_its_channels_key_and_stops_with_rhythm_mode() {
+        let mut fm = drums();
+        reg(&mut fm, 0x27, 0x15);
+        assert!(peak(&strike(&mut fm, 0, 400)) > 100, "channel 8's key strikes the hi-hat and snare");
+        let mut fm = drums();
+        strike(&mut fm, TOM, 10);
+        reg(&mut fm, 0x0E, 0x04);
+        assert!(fm.ch[8].ops[0].eg == Eg::Release, "the drum bits only count in rhythm mode");
     }
 
     #[test]
