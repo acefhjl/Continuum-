@@ -7,7 +7,8 @@ Paste this to start a new chat:
 
 ## START HERE (27 December 2026): achievements, Steady sound, cBoy's STAT, and the build after 261
 
-The owner asked for this round and for one build at the end of it. It is on master.
+The owner asked for this round and for one build at the end of it. BUILD 262 (54b5878) PASSED and was handed
+over; the owner tests it next (TESTING.md, first section). A new build needs a new yes.
 
 - **Achievements** (`Bridge::achievements_complete_request`): rcheevos tries every watched address once,
   as the set loads, and gives up for good on what reads as nothing. The engine only pointed it at the

@@ -1,13 +1,16 @@
 # What to test, and what to tell me
 
-Last updated 27 December 2026. The newest install is the build after 261; its
+Last updated 27 December 2026. The newest install is build 262, handed over; its
 steps are the first section below, and build 261's still stand where it doesn't repeat them. (Written 14 November, history: the build after 246
 was the cBoy-timing build, 79 of Alyosha's 133 Advance timing tests inside it, and every link-port, halt and Game Boy test still passing.)
 Every older section is history. Do not ask the 192 passes again.
 No discs, no swapping discs, no second phone, no online, until they say otherwise. The TV check
 is still open.
 
-## The build after 261 (27 December 2026): achievements, Steady sound, cBoy's picture timing
+## Build 262 (26 December 2026, evening): achievements, Steady sound, cBoy's picture timing
+
+https://github.com/acefhjl/Continuum-/releases/download/build-262-54b5878/Continuum-262.ipa
+Commit 54b5878. Checked: 0.8.0 build 262, 41 emulators, the JIT helper, the new cBoy inside.
 
 Pick cBoy first (Settings, Cores).
 

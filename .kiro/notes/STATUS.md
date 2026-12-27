@@ -1,6 +1,6 @@
 # What is finished, and what is not
 
-**27 December 2026: achievements, Steady sound and cBoy's picture timing. In the build after 261.**
+**27 December 2026: achievements, Steady sound and cBoy's picture timing. In build 262, handed over.**
 - Achievements can unlock. In the app none ever could, on any emulator. Tested through the app's own
   calls for GB, GBC and GBA.
 - Steady sound no longer causes gaps. In a simulated phone: 0 gaps a minute, 26 before.
