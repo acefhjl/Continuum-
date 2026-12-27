@@ -78,8 +78,8 @@
   compiled on a test machine to compare; none of it is in the app). Ten instruments and the snare were
   a little off before, and some high notes were silent.
 - SG-1000: the lowest note plays. Speech in games is as loud as it should be against the music.
-- New settings: "Picture memory speed" (off unless picked: 9 of 65 free games, none of them tried on a
-  console by their makers, lose bits of picture with it) and "Master System colours" (measured levels,
+- New settings: "Picture memory speed" (off unless picked: 10 of 65 free games, none said to be tried on a
+  console, lose bits of picture with it) and "Master System colours" (measured levels,
   on). Sprites moved while the picture is drawn are seen when the console sees them.
 - 89 free programs compared with Genesis Plus GX: what still differs is its line-at-a-time drawing, or
   a game a picture ahead or behind.
