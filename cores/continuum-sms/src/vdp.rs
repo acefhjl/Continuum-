@@ -151,6 +151,31 @@ pub struct Vdp {
     /// The one waiting. Saved after the rest of the state (sms.rs).
     #[serde(skip)]
     pub waiting: Option<Request>,
+    /// The sprites found so far for the next line. Saved the same way.
+    #[serde(skip)]
+    pub look: Option<Look>,
+}
+
+/// The search for the next line's sprites, which mode 4 makes while it draws this one: two
+/// sprites' heights at a time, sixteen of them before the picture starts and six in each four
+/// columns of tiles (the slots `SLOTS_MODE4` leaves out). So a game that moves its sprites while
+/// the picture is drawn is seen a line later, or for some of them only.
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Look {
+    /// The next line's V counter.
+    vc: u8,
+    /// Sprites looked at, 64 once the search is over.
+    done: u8,
+    /// Each one's number, and how far down it the line is.
+    found: Vec<(u8, u8)>,
+}
+
+/// The cycle of the line at which sprites `n * 2` and `n * 2 + 1` are looked at.
+const fn look_cycle(n: u8) -> u32 {
+    let n = n as i32;
+    // In pixels from the first of the picture.
+    let at = if n < 8 { 2 * n - 28 } else { (n - 8) / 3 * 32 + (n - 8) % 3 * 8 - 2 };
+    (FIRST_PIXEL as i32 + at * 2 / 3) as u32
 }
 
 /// Something the game asked of the picture memory while the chip was busy drawing. The chip has
@@ -233,6 +258,7 @@ impl Default for Vdp {
             beam: None,
             slots: false,
             waiting: None,
+            look: None,
         }
     }
 }
@@ -567,6 +593,7 @@ impl Vdp {
             let vc = self.v_counter_of(line);
             self.sprite_line(vc);
         }
+        self.look_for_next(line);
         if self.borders > 0 {
             let n = usize::from(self.lines());
             if self.border_rows.len() != n {
@@ -652,11 +679,47 @@ impl Vdp {
     /// is done on the way there, in its turn.
     pub fn draw_up_to(&mut self, cycle: u32) {
         if let Some(r) = self.waiting.filter(|r| r.due <= cycle) {
+            self.look_to(r.due);
             self.draw_to(r.due);
             self.waiting = None;
             self.serve(r);
         }
+        self.look_to(cycle);
         self.draw_to(cycle);
+    }
+
+    /// Goes on with the search for the next line's sprites as far as it gets by `cycle`.
+    fn look_to(&mut self, cycle: u32) {
+        let Some(mut look) = self.look.take() else { return };
+        let tall = self.height() > 192;
+        let sat = usize::from(self.regs[5] & 0x7E) << 7;
+        let rows = (if self.regs[1] & 0x02 != 0 { 16 } else { 8 }) << (self.regs[1] & 0x01);
+        while look.done < 64 && look_cycle(look.done / 2) <= cycle {
+            let y = self.vram[sat + usize::from(look.done)];
+            if y == 0xD0 && !tall {
+                look.done = 64;
+                break;
+            }
+            let down = look.vc.wrapping_sub(y.wrapping_add(1));
+            if down < rows {
+                if look.found.len() == 8 && self.sprite_limit {
+                    look.done = 64;
+                    break;
+                }
+                look.found.push((look.done, down));
+            }
+            look.done += 1;
+        }
+        self.look = Some(look);
+    }
+
+    /// Starts the search for the line after `line`.
+    fn look_for_next(&mut self, line: u16) {
+        let mut found = self.look.take().map(|l| l.found).unwrap_or_default();
+        found.clear();
+        if !self.tms && self.regs[0] & 0x04 != 0 {
+            self.look = Some(Look { vc: self.v_counter_of((line + 1) % self.lines()), done: 0, found });
+        }
     }
 
     fn draw_to(&mut self, cycle: u32) {
@@ -762,29 +825,21 @@ impl Vdp {
     /// colour (16-31) and whether a sprite is there; a collision is noted with the cycle of the
     /// line at which the beam reaches it, six H counts past the pixel (FluBBa's VDP test).
     fn sprite_line(&mut self, vc: u8) -> ([u8; WIDTH], [bool; WIDTH]) {
-        let tall = self.height() > 192;
+        if !self.look.as_ref().is_some_and(|l| l.vc == vc && l.done == 64) {
+            // No search was made for this line (the mode has just come on).
+            self.look = Some(Look { vc, ..Look::default() });
+            self.look_to(u32::MAX);
+        }
+        let look = self.look.take().unwrap_or_default();
         let sat = usize::from(self.regs[5] & 0x7E) << 7;
         let size = if self.regs[1] & 0x02 != 0 { 16 } else { 8 };
         let zoom = if self.regs[1] & 0x01 != 0 { 2 } else { 1 };
         let mut spr = [0u8; WIDTH];
         let mut taken = [false; WIDTH];
-        let mut found = 0;
         let mut first_hit: Option<usize> = None;
-        for n in 0..64 {
-            let y = self.vram[sat + n];
-            if y == 0xD0 && !tall {
-                break;
-            }
-            let dy = i32::from(vc.wrapping_sub(y.wrapping_add(1)));
-            if dy >= size * zoom {
-                continue;
-            }
-            if found == 8 && self.sprite_limit {
-                break;
-            }
-            found += 1;
+        for (i, (n, dy)) in look.found.iter().map(|(n, dy)| (usize::from(*n), i32::from(*dy))).enumerate() {
             // The first model stretches only the first four sideways (all of them down).
-            let wide = if self.sms1 && found > 4 { 1 } else { zoom };
+            let wide = if self.sms1 && i > 3 { 1 } else { zoom };
             // The first model's table address and tile numbers are masked by registers 5 and 6.
             let table = if self.sms1 && self.regs[5] & 1 == 0 { sat } else { sat + 0x80 };
             let tiles = if self.sms1 { self.regs[6] << 6 | 0x3F } else { 0xFF };
@@ -827,6 +882,7 @@ impl Vdp {
             });
             self.col_at = Some(at.map_or(0, |c| c + 1));
         }
+        self.look = Some(look);
         (spr, taken)
     }
 
@@ -1123,6 +1179,27 @@ mod tests {
         line(&mut v, 0);
         assert_eq!((px(&v, 0, 0), px(&v, 8, 0)), (v.colour(16), 0xFF0000), "the left column masked");
         assert_eq!(v.status & 0x60, 0x60, "nine on one line: overflow; overlapping: collision");
+    }
+
+    #[test]
+    fn a_sprite_moved_while_a_line_is_drawn_is_seen_on_the_next_only_if_not_yet_looked_at() {
+        // Sprite 0 is looked at before the line's picture starts, sprite 40 half way along it.
+        assert!(look_cycle(0) < FIRST_PIXEL && look_cycle(20) == 108 && look_cycle(31) == 182);
+        for (n, seen) in [(0usize, false), (40, true)] {
+            let mut v = dotted();
+            v.cram[16 + 3] = 0x30;
+            v.vram[0x3F00..0x3F40].fill(200);
+            v.vram[0x3F80 + n * 2] = 100;
+            v.vram[0x3F81 + n * 2] = 1;
+            v.start_line(9);
+            v.draw_up_to(60);
+            v.vram[0x3F00 + n] = 9; // on line 10
+            v.start_line(10);
+            v.draw_up_to(LINE_CYCLES);
+            assert_eq!(px(&v, 100, 10) == 0x0000FF, seen, "sprite {n}");
+            // By the line after, both are (its second row, which is empty here).
+            assert_eq!(v.look.as_ref().unwrap().found, [(n as u8, 1)]);
+        }
     }
 
     #[test]

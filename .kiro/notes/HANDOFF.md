@@ -12,6 +12,17 @@ console's own timing and cleaner sound (`cmini_timing`, PokeMini's to go back to
 `docs/POKEMON_MINI_CORE.md` has how and what is unproved. Pushed with `[skip ci]`; a new build needs a
 new yes.
 
+## cGear's round (27 December 2026, on master, in no install yet)
+
+- `fm.rs` is the YM2413 as its photographs show it, 18 operators a sample; `FM_SCRIPT` in its tests
+  writes samples out to compare with another model, `PINNED` holds four runs. One or two samples differ
+  as the drums are switched on or off.
+- `vdp.rs`: `Request` and `SLOTS_*` (when the chip takes a write, `cgear_vram_slots`, off by default),
+  `Look` (the search for the next line's sprites), `Levels` (`cgear_colours`).
+- `Bus::io_cycle`: OUTI and the like reach their port later than OUT (n),A.
+- `psg.rs`: a channel is at its volume or at nothing, and steady levels are taken off (10 Hz).
+- States: everything new is in `Extra2` (sms.rs), after `Extra`. Old states load.
+
 ## cAtari's round (27 December 2026, after build 263's code)
 
 The owner asked for the five other cores to be worked on at the same time, each separately. This part

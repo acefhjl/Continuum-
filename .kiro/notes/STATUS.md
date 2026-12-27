@@ -74,7 +74,18 @@
   their contents and run at 50 Hz, others by "(Europe)" in the file's name.
 - 28 more Korean collections, and cartridge memory at $C000. Made-up cartridges only: none of the
   real ones was here to try.
-- **Left**: the FM drums have not been compared with a real chip or a model of one.
+- The FM chip matches Nuked-OPLL, a model made from photographs of the chip, sample for sample (it was
+  compiled on a test machine to compare; none of it is in the app). Ten instruments and the snare were
+  a little off before, and some high notes were silent.
+- SG-1000: the lowest note plays. Speech in games is as loud as it should be against the music.
+- New settings: "Picture memory speed" (off unless picked: 9 of 65 free games, none of them tried on a
+  console by their makers, lose bits of picture with it) and "Master System colours" (measured levels,
+  on). Sprites moved while the picture is drawn are seen when the console sees them.
+- 89 free programs compared with Genesis Plus GX: what still differs is its line-at-a-time drawing, or
+  a game a picture ahead or behind.
+- **Left**: `Those Final Seconds`, `Petris`, `Xtrex`, `Zillion intro` and `Hamburgers En Route to
+  Switzerland 2`, which differed in the report, could not be downloaded again. No Game Gear colours
+  were measured by anyone. **Untested on a phone.**
 
 **25 December 2026, evening Eastern: the other cores' accuracy round. On master, in no install yet.**
 - **cGear:** the Game Gear baseball games keep their saves, 123 oddly wired cartridges are known by

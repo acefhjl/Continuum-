@@ -12,13 +12,11 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Volume of each attenuation step, 2 dB apart, as a fraction of full scale.
+/// Volume of each attenuation step, 2 dB apart, as a fraction of full scale (worked out once).
 fn level(att: u8) -> f32 {
-    if att >= 15 {
-        0.0
-    } else {
-        10f32.powf(-0.1 * f32::from(att))
-    }
+    static LEVELS: std::sync::LazyLock<[f32; 16]> =
+        std::sync::LazyLock::new(|| std::array::from_fn(|att| if att == 15 { 0.0 } else { 10f32.powf(-0.1 * att as f32) }));
+    LEVELS[usize::from(att & 15)]
 }
 
 /// What the console's output takes for a steady level, Hz: below anything the chip can play.

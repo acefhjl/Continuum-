@@ -13,10 +13,15 @@ Pick cGear first (Settings, Cores).
 
 1. An SG-1000 game with explosions or gunfire. The bangs sound like noise, not a buzz or a tone.
 2. A Japanese Master System game with FM music (Core settings, "FM sound chip" on if it isn't). The
-   drums sound like drums: a hiss for the hi-hat, a crash for the cymbal.
+   instruments and drums sound right: a hiss for the hi-hat, a crash for the cymbal, no missing notes.
 3. A European Master System game. It runs a little slower than an American one, as on a European
    console. If you would rather have it faster: ⋯, Core settings, "Refresh rate", 60 Hz.
 4. Load a cGear save state from before this install. It carries on.
+5. A game that speaks. The voice is about twice as loud against the music as before.
+6. ⋯, Core settings, "Master System colours": Real against Even steps. Real is a touch lighter in the
+   dark colours.
+7. Optional: "Picture memory speed" on Real. Shop games look the same; a few homemade ones lose bits of
+   their picture, as they would on the console. Put it back to No limit.
 
 ## Next install, not built yet: cMini (27 December 2026)
 

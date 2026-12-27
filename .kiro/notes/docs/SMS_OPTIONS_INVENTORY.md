@@ -36,6 +36,9 @@ _smstype, _smsmapper, _ggghost, _sprlim; smsplus_hardware, _region, _hide_left_b
 - Channel-by-channel volume for the SN76489 and each YM2413 channel (Genesis Plus GX has it), the FM chip
   on or off per game, stereo for the Game Gear.
 - Game Gear LCD ghosting and colours as the screen showed them, Master System colours as a TV showed them.
+  Done for the Master System: `cgear_colours` (Real, as measured on each model, or Even steps).
+- `cgear_vram_slots`, "Picture memory speed" (No limit, Real): writes that come too fast while the
+  picture is drawn are lost, as on the console.
 - Light phaser and paddle on the touch screen, the Game Gear Start button on the pad, rapid fire.
 - Two consoles on one phone and the Game Gear cable to a second phone, the way cBoy does both.
 
