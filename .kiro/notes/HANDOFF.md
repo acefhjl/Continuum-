@@ -5,6 +5,12 @@ Paste this to start a new chat:
 > Continue Continuum (repo 2c2bhdhw9z-cell/Continuum-). Read `.kiro/steering/owner-rules.md`,
 > then `.kiro/notes/HANDOFF.md`, then carry on.
 
+## Build 264 (dd4df25, 27 December 2026) PASSED and was handed over
+
+It has all five other cores' rounds below (where they say "in no install yet", they are in 264 now). The owner tests
+it next: TESTING.md, the "Build 264" sections. A new build needs a new yes. A change to an own core other than cBoy
+doesn't start a build by itself: `ios.yml` was started by hand (workflow_dispatch on master).
+
 ## cArcade: Galaga, Dig Dug, Xevious, Pengo, Jr. Pac-Man (27 December 2026, on master, in no install yet)
 
 - `src/galaga.rs`, `namco_io.rs`, `namco_54xx.rs`; how it works, what proves it and what doesn't:
@@ -19,7 +25,6 @@ Paste this to start a new chat:
 - The Pac-Man board's 41 relatives: `src/pacman_family.rs`, `sn76496.rs`, tests `pacman_family_board.rs` and
   `pacman_family_mame.rs` (`CARCADE_ONLY=pengo,alibaba` runs some); `docs/ARCADE_CORE.md`, "How the Pac-Man
   board's relatives are proved". That finishes item A1 of `tasks/arcade-2.json`.
-- When it ships, add Radar Scope, Galaga, Dig Dug, Xevious, Pengo and Jr. Pac-Man to the README's arcade lines.
 
 ## cMini (27 December 2026, on master, in no install yet)
 

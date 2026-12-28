@@ -1,13 +1,16 @@
 # What to test, and what to tell me
 
-Last updated 27 December 2026. The newest install is build 263, handed over; its
-steps are the first section below, and builds 262's and 261's still stand where it doesn't repeat them. (Written 14 November, history: the build after 246
+Last updated 27 December 2026. The newest install is build 264, handed over; its
+steps are the first five sections below, one for each core, and builds 263's, 262's and 261's still stand where they don't repeat them. (Written 14 November, history: the build after 246
 was the cBoy-timing build, 79 of Alyosha's 133 Advance timing tests inside it, and every link-port, halt and Game Boy test still passing.)
 Every older section is history. Do not ask the 192 passes again.
 No discs, no swapping discs, no second phone, no online, until they say otherwise. The TV check
 is still open.
 
-## Next install, not built yet: GameCube (27 December 2026)
+Build 264: https://github.com/acefhjl/Continuum-/releases/download/build-264-dd4df25/Continuum-264.ipa
+Commit dd4df25. Checked: 0.8.0 build 264, 41 emulators, all five new cores inside.
+
+## Build 264: GameCube (27 December 2026)
 
 GameCube has to be showing (Settings, About, tap Version 7 times).
 
@@ -23,7 +26,7 @@ GameCube has to be showing (Settings, About, tap Version 7 times).
 7. If you use achievements: a GameCube game signs in and shows its list.
 8. Load a GameCube save state from before this install. It carries on.
 
-## Next install, not built yet: arcade (27 December 2026)
+## Build 264: arcade (27 December 2026)
 
 Only with arcade games you have. The zip keeps its own name, like galaga.zip.
 
@@ -36,7 +39,7 @@ Only with arcade games you have. The zip keeps its own name, like galaga.zip.
 6. Open Pengo, Jr. Pac-Man, Ali Baba or The Glob if you have one. It plays with sound, and a coin and START begin
    a game.
 
-## Next install, not built yet: cGear (27 December 2026)
+## Build 264: cGear (27 December 2026)
 
 Pick cGear first (Settings, Cores).
 
@@ -52,7 +55,7 @@ Pick cGear first (Settings, Cores).
 7. Optional: "Picture memory speed" on Real. Shop games look the same; a few homemade ones lose bits of
    their picture, as they would on the console. Put it back to No limit.
 
-## Next install, not built yet: cMini (27 December 2026)
+## Build 264: cMini (27 December 2026)
 
 Pick cMini first (Settings, Cores, Core for Pokémon Mini games).
 
@@ -72,7 +75,7 @@ Pick cMini first (Settings, Cores, Core for Pokémon Mini games).
    wrong or stops, set ⋯, Core settings, "Timing" to PokeMini, close it and open it again, and tell
    me which game.
 
-## Next install, not built yet: cAtari (27 December 2026)
+## Build 264: cAtari (27 December 2026)
 
 Pick cAtari first (Settings, Cores, Core for Atari 7800 games).
 
