@@ -21,6 +21,23 @@ It has all five other cores' rounds below (where they say "in no install yet", t
 it next: TESTING.md, the "Build 264" sections. A new build needs a new yes. A change to an own core other than cBoy
 doesn't start a build by itself: `ios.yml` was started by hand (workflow_dispatch on master).
 
+## GameCube: cheat codes, and the two rough instructions (1 January 2027, on master, in no install yet)
+
+- Cheat codes: `cores/continuum-gc/src/cheats/`. Gecko (`gecko.rs`, every kind, C2/C4/C6 hooks and C0 programs
+  included), Action Replay, printed or plain (`action_replay.rs`), and `80123456:63` (`80123456?05:63` only while it
+  holds 05). They run once per picture, before it. Words changed in the program are remembered and put back when a code
+  goes off (also inside save states, after everything older versions read, so states work both ways).
+- Telling the two kinds apart when only numbers are typed: `gecko::reads_as_gecko`. Checked on about 2,900 published
+  codes. `AR:` or `GECKO:` in front decides for it. Many Action Replay codes are plain writes, the same in both.
+- Gecko is checked against the console's own code handler, run on our processor: 20,000 random codes, the same
+  memory after each. Needs the handler's file (5.0's `Data/Sys/codehandler.bin` in Debian's `dolphin-emu` source):
+  `CGC_CODEHANDLER=<file> cargo test --release --lib gecko_codes_do -- --include-ignored`
+- Limits: Action Replay's master codes are skipped (not needed here). All Gecko codes that are on share about 740 lines.
+  **No shop game has been tried.**
+- `fres`, `frsqrte` and the paired ones: `src/cpu/estimate.rs`, the console's measured steps, the same in all three
+  engines. The JIT compiles them (unicorn tests; not run under qemu or on a phone this time).
+- `tests/gpu.rs` takes more than 5 minutes here on SwiftShader with 4 processors: give it time.
+
 ## cArcade: Galaga, Dig Dug, Xevious, Pengo, Jr. Pac-Man (27 December 2026, on master, in no install yet)
 
 - `src/galaga.rs`, `namco_io.rs`, `namco_54xx.rs`; how it works, what proves it and what doesn't:
@@ -255,7 +272,7 @@ Scope to the README's arcade line. Next in `tasks/arcade-2.json`: B1.
   passed) and `ordinary_values_stay_native`. Also run them as real ARM code:
   `cargo test --target aarch64-unknown-linux-gnu --lib -- jit` with qemu-aarch64 as the runner. That
   found LLVM joining fnmadd's sign change into one instruction (wrong zero sign, `negate_sum`).
-- Left: `fres`/`frsqrte` give the exact value, not the chip's table; rounding modes other than nearest
+- Left: rounding modes other than nearest
   only in fctiw; register allocation in the JIT (every instruction still loads and stores its
   registers). Nothing here has run on a phone or with a shop game.
 

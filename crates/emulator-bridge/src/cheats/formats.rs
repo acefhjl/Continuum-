@@ -79,8 +79,12 @@ pub fn code_support(core_id: &str) -> CodeSupport {
         }
         "prboom" => reads("DOOM's own cheat words, like iddqd or idkfa"),
         "virtualjaguar" => reads(""),
+        // cores/continuum-gc/src/cheats
+        "continuum_gc" => {
+            reads("Gecko or Action Replay codes, or a raw address:value like 80123456:63")
+        }
         "azahar" | "flycast" | "stella2023" | "mednafen_pce" | "mednafen_vb" | "puae"
-        | "vice_x64sc" | "handy" | "a5200" | "pokemini" | "yabause" | "continuum_gc"
+        | "vice_x64sc" | "handy" | "a5200" | "pokemini" | "yabause"
         | "continuum_symbian" => IGNORES,
         _ => reads(""),
     }
@@ -305,7 +309,6 @@ mod tests {
             "stella2023",
             "pokemini",
             "yabause",
-            "continuum_gc",
             "continuum_symbian",
         ] {
             assert!(!code_support(core).reads_typed_codes, "{core}");
@@ -325,6 +328,7 @@ mod tests {
         assert!(code_support("continuum_mini").kinds.contains("14E0:63"));
         assert!(code_support("continuum_atari").kinds.contains("2085:09"));
         assert!(code_support("continuum_arcade").kinds.contains("4E14:05"));
+        assert!(code_support("continuum_gc").kinds.contains("Gecko"));
         assert!(code_support("pcsx_rearmed").kinds.contains("GameShark"));
         assert!(code_support("melonds").kinds.contains("Action Replay"));
         assert!(code_support("ppsspp").kinds.contains("CWCheat"));

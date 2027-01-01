@@ -123,6 +123,17 @@ fn continuum_gc_settings_through_the_frontend() {
         core.run_frame(&input).unwrap();
     }
     assert_ne!(pixel(&core, 6, 4), white, "and goes again");
+    // Typed codes, as the app hands them over: one of each kind, held until they are switched off.
+    let byte = |core: &NativeLibretroCore, at: usize| core.memory_region(2).unwrap()[at];
+    core.set_cheat(0, true, "80123456:63").unwrap();
+    core.set_cheat(1, true, "04123460 0000005A 28123460 00000000 04123464 00000001 E0000000 80008000").unwrap();
+    core.set_cheat(2, true, "AR:00123468 00000077").unwrap();
+    core.run_frame(&input).unwrap();
+    assert_eq!([0x12_3456, 0x12_3463, 0x12_3467, 0x12_3468].map(|at| byte(&core, at)), [0x63, 0x5A, 1, 0x77]);
+    core.reset_cheats().unwrap();
+    core.set_cheat(0, true, "80123456:64").unwrap();
+    core.run_frame(&input).unwrap();
+    assert_eq!(byte(&core, 0x12_3456), 0x64, "the changed code is the one that runs");
     drop(core);
     for port in 0..4 {
         assert!(emulator_bridge::input::rumble::RUMBLE.reading(port).is_idle(), "player {} motor stopped on unload", port + 1);

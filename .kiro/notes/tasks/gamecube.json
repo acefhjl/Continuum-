@@ -46,7 +46,7 @@
    "id": "G4",
    "done": false,
    "title": "Correct plain interpreter of the Gekko/Broadway CPU (PowerPC 750 plus paired singles), MMU/BATs, exceptions, timers, proved by test programs",
-   "progress": "Plain interpreter written (src/cpu/: mod.rs registers/SPRs/exceptions/memory, interp.rs integer/branch/load-store/system, fpu.rs FP and paired singles, mmu.rs BATs + hashed page table). 26 CPU tests pass. Known gaps (fpu.rs header): fres/frsqrte exact instead of the hardware estimate tables, rounding modes only in fctiw, approximate XX/OX/UX flags, FP-enabled exceptions not raised. Next: check against a public PowerPC test suite and against Dolphin as yardstick (owner allowed, test machine only). Speed on the x86 sandbox: ~179 MIPS (examples/speed.rs)."
+   "progress": "Plain interpreter written (src/cpu/: mod.rs registers/SPRs/exceptions/memory, interp.rs integer/branch/load-store/system, fpu.rs FP and paired singles, mmu.rs BATs + hashed page table). 26 CPU tests pass. Known gaps (fpu.rs header): rounding modes only in fctiw, approximate XX/OX/UX flags, FP-enabled exceptions not raised. Next: check against a public PowerPC test suite and against Dolphin as yardstick (owner allowed, test machine only). Speed on the x86 sandbox: ~179 MIPS (examples/speed.rs)."
   },
   {
    "id": "G5",

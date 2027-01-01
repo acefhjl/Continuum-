@@ -159,6 +159,8 @@ struct Core {
     wider_view: bool,
     /// `MEMORY_DISC_IDENTITY`, worked out the first time the engine asks.
     identity: Option<Vec<u8>>,
+    /// The cheat codes the frontend has given, by its number for each; empty where one is off.
+    codes: Vec<String>,
 }
 
 // ---------------------------------------------------------------------- the graphics chip
@@ -558,6 +560,7 @@ impl Core {
             wide: false,
             wider_view: false,
             identity: None,
+            codes: Vec::new(),
         }
     }
 
@@ -1037,6 +1040,9 @@ pub extern "C" fn retro_run() {
     let t = std::time::Instant::now();
     core.machine.run_one_field();
     let ran = t.elapsed();
+    for line in core.machine.cheats.log.drain(..) {
+        log_line(&line);
+    }
     if let Some(set) = rumble {
         for (port, pad) in core.machine.hw.si.pads.iter().enumerate() {
             let strength = if pad.connected && pad.rumble { u16::MAX } else { 0 };
@@ -1158,10 +1164,35 @@ pub unsafe extern "C" fn retro_unserialize(data: *const c_void, size: usize) -> 
     core.machine.load_state(&bytes[8..8 + len]).is_ok()
 }
 
+/// The most codes a frontend can number: a stray number can't ask for more memory than this.
+const MAX_CODES: usize = 4096;
+
 #[no_mangle]
-pub extern "C" fn retro_cheat_reset() {}
+pub extern "C" fn retro_cheat_reset() {
+    if let Some(c) = core().as_mut() {
+        c.codes.clear();
+        c.machine.cheats.set([]);
+    }
+}
+
+/// A code switched on or off: a Gecko or Action Replay code, or `80123456:63` (cheats/mod.rs).
+///
+/// # Safety
+/// `code` must be null or a NUL-terminated string.
 #[no_mangle]
-pub extern "C" fn retro_cheat_set(_index: u32, _enabled: bool, _code: *const c_char) {}
+pub unsafe extern "C" fn retro_cheat_set(index: u32, enabled: bool, code: *const c_char) {
+    let index = index as usize;
+    let mut guard = core();
+    let Some(c) = guard.as_mut() else { return };
+    if index >= MAX_CODES {
+        return;
+    }
+    if c.codes.len() <= index {
+        c.codes.resize(index + 1, String::new());
+    }
+    c.codes[index] = if enabled && !code.is_null() { CStr::from_ptr(code).to_string_lossy().into_owned() } else { String::new() };
+    c.machine.cheats.set(c.codes.iter().map(String::as_str));
+}
 #[no_mangle]
 pub extern "C" fn retro_get_region() -> u32 {
     0

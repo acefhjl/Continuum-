@@ -215,6 +215,19 @@ fn loads_runs_and_saves_through_the_libretro_calls() {
     READOUT_CHANGED.store(true, Ordering::SeqCst);
     retro_run();
     assert_ne!(CORNER.load(Ordering::SeqCst), 0x00FF_FFFF, "gone again");
+    // Typed codes: one that is on holds its byte, one that is off or switched off does nothing.
+    let code = |index, on, text: &str| unsafe { retro_cheat_set(index, on, CString::new(text).unwrap().as_ptr()) };
+    code(0, true, "80123456:63");
+    code(1, false, "80123457:63");
+    retro_run();
+    assert_eq!(word(0x12_3454), [0, 0, 0x63, 0]);
+    unsafe { std::ptr::write((mem1 + 0x12_3454) as *mut [u8; 4], [0; 4]) };
+    retro_run();
+    assert_eq!(word(0x12_3454), [0, 0, 0x63, 0], "held");
+    retro_cheat_reset();
+    unsafe { std::ptr::write((mem1 + 0x12_3454) as *mut [u8; 4], [0; 4]) };
+    retro_run();
+    assert_eq!(word(0x12_3454), [0; 4], "switched off");
     let size = retro_serialize_size();
     // A GameCube's states leave out the Wii's 64 MB of MEM2.
     assert!(size < 64 << 20, "GameCube state room {size}");

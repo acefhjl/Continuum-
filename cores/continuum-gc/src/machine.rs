@@ -30,6 +30,8 @@ pub struct Machine {
     pub hw: Hw,
     /// The fast interpreter's block cache; None runs the plain interpreter.
     pub fast: Option<cpu::fast::FastCpu>,
+    /// The cheat codes switched on.
+    pub cheats: crate::cheats::Cheats,
     /// CPU cycles since the last video line.
     line_cycles: u64,
     pub cpu_hz: u64,
@@ -67,6 +69,8 @@ struct State {
 /// 6: the audio interface's sample counter counts from the CPU's clock; 7: independent command
 /// state for memory-card slots A and B).
 pub const STATE_MAGIC: &[u8; 4] = b"CGC7";
+/// What the cheat codes changed in the program, at the end of a state that has any.
+const CHEATS_MAGIC: &[u8] = b"CHTS";
 
 impl Machine {
     pub fn new(console: Console) -> Self {
@@ -75,6 +79,7 @@ impl Machine {
             cpu: Cpu::new(if wii { cpu::PVR_BROADWAY } else { cpu::PVR_GEKKO }),
             hw: Hw::new(wii),
             fast: Some(cpu::fast::FastCpu::new()),
+            cheats: Default::default(),
             line_cycles: 0,
             cpu_hz: if wii { WII_CPU_HZ } else { GC_CPU_HZ },
             apploader_log: Vec::new(),
@@ -454,6 +459,7 @@ impl Machine {
     /// and the sound came out a third short (owner's iPhone, builds 227 and 228: 32031 sound
     /// frames a second for 48000 Hz; the app filled the rest with silence).
     pub fn run_one_field(&mut self) {
+        self.line_cycles += self.cheats.run(&mut self.cpu, &mut self.hw);
         self.run_field(self.cpu_hz / 30);
     }
 
@@ -535,6 +541,11 @@ impl Machine {
         };
         let mut out = STATE_MAGIC.to_vec();
         out.extend(bincode::serialize(&s).expect("state serialises"));
+        // After everything else, where a version without cheat codes doesn't look.
+        if let Some(changed) = self.cheats.save() {
+            out.extend_from_slice(CHEATS_MAGIC);
+            out.extend(changed);
+        }
         out
     }
 
@@ -545,7 +556,8 @@ impl Machine {
             }
             return Err("not a save state from this emulator".into());
         }
-        let s: State = bincode::deserialize(&data[4..]).map_err(|e| e.to_string())?;
+        let mut rest = &data[4..];
+        let s: State = bincode::deserialize_from(&mut rest).map_err(|e| e.to_string())?;
         if s.mem1.len() != self.hw.mem1.len() || s.mem2.len() != self.hw.mem2.len() {
             return Err("a save state from the other console".into());
         }
@@ -577,6 +589,7 @@ impl Machine {
             self.hw.gx.attach_gpu(g);
         }
         self.hw.gather = s.gather;
+        self.cheats.load(rest.strip_prefix(CHEATS_MAGIC));
         self.line_cycles = s.line_cycles;
         self.hw.vi_line_start = self.cpu.cycles.saturating_sub(self.line_cycles);
         Ok(())

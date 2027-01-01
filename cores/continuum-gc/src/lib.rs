@@ -7,6 +7,7 @@
 #![allow(clippy::needless_range_loop, clippy::field_reassign_with_default)]
 
 pub mod bus;
+pub mod cheats;
 pub mod cpu;
 pub mod disc;
 pub mod dol;

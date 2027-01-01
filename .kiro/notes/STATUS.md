@@ -5,6 +5,13 @@
   Picture and sound match MAME on our own test programs. **No real copy of any of them has been run.**
   `docs/ARCADE_CORE.md`, "Time Pilot, Pooyan, Bomb Jack and 1942".
 
+**1 January 2027: GameCube takes cheat codes, and two rough instructions match the console. On master, in no install yet.**
+- Typed codes work in GameCube games: Gecko, Action Replay (printed with dashes, or plain numbers) and
+  `80123456:63`. Gecko codes were compared with the console's own cheat program on 20,000 random codes.
+- The processor's two "about one over this" instructions, and the paired ones, give the console's
+  rough answer instead of the exact one. Games that lean on it can behave a little differently.
+- **Built, untested**: no shop game, no phone.
+
 **27 December 2026: cArcade plays Galaga, Dig Dug, Xevious, Pengo and Jr. Pac-Man. On master, in no install yet.**
 - 41 more on boards like Pac-Man's: Pengo, Jr. Pac-Man, Ali Baba, The Glob, Jump Shot, Van-Van Car and
   others; 349 in all. **No real copy of any of them has been run.** `docs/ARCADE_CORE.md`, "The Pac-Man

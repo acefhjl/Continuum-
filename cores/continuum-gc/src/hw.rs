@@ -515,6 +515,14 @@ impl Hw {
         }
     }
 
+    /// Whether the 32-byte line at `pa` holds cached code: the program ran it.
+    pub fn holds_code(&self, pa: u32) -> bool {
+        Self::code_bit(pa >> 12).is_some_and(|b| {
+            let l = b * 128 + ((pa & 0xFFF) >> 5) as usize;
+            self.code_lines[l / 64] & (1 << (l % 64)) != 0
+        })
+    }
+
     /// `pa .. pa + len` was written. Only code in the 32-byte lines written is dropped: a store
     /// to data that shares a page with code no longer throws away (and makes the JIT compile
     /// again) every block in that 4 KB page. On the owner's iPhone (build 230) Animal Crossing

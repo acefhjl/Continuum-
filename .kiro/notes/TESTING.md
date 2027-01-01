@@ -18,6 +18,20 @@ Only with arcade games you have. The zip keeps its own name, like timeplt.zip or
 2. In 1942, button 1 shoots and button 2 rolls.
 3. ⋯, Core settings. The game's own switches are there, like lives and difficulty.
 
+## Next install, not build 264: GameCube cheat codes (1 January 2027)
+
+GameCube has to be showing (Settings, About, tap Version 7 times).
+
+1. Open a GameCube game you know and play a few minutes. It plays as before. If something moves or looks
+   different, tell me the game and the spot.
+2. Find a code made for your copy of the game (same country, same version): Gecko or Action Replay.
+3. ⋯, Cheats, add it, with all its lines. Switch it on. It does what it says within a second or so. Some only
+   take hold in the next level, or after the game is opened again.
+4. Switch it off. What it held can change again. Things it already gave you, like lives, stay.
+5. With a code on, make a save state, play on, load it. The game carries on and the code still works.
+6. If a code does nothing and it's an Action Replay one, put AR: in front of it and try again. Tell me the code
+   and the game either way.
+
 ## Build 264: GameCube (27 December 2026)
 
 GameCube has to be showing (Settings, About, tap Version 7 times).
