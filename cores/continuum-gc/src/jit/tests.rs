@@ -161,6 +161,7 @@ fn jit_blocks_match_the_interpreter() {
         fallback: backend.fallback(),
         mem_limit: (crate::hw::MEM1_SIZE - 7) as u64,
         table: table.as_mut_ptr() as u64,
+        steps: crate::cpu::estimate::STEPS.as_ptr() as u64,
     };
 
     let blocks: usize = std::env::var("CGC_JIT_BLOCKS").ok().and_then(|v| v.parse().ok()).unwrap_or(20_000);
@@ -364,6 +365,7 @@ fn ordinary_values_stay_native() {
         fallback: backend.fallback(),
         mem_limit: (crate::hw::MEM1_SIZE - 7) as u64,
         table: table.as_mut_ptr() as u64,
+        steps: crate::cpu::estimate::STEPS.as_ptr() as u64,
     };
     // Registers: r3 = an address in the window, r4 = a small offset, r5 to r8 numbers; f1 to
     // f3 ordinary numbers; the result goes to r9 or f4.

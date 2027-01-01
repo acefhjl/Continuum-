@@ -148,7 +148,7 @@ impl Jit {
         Jit {
             backend,
             used: 0,
-            ctx: Box::new(JitCtx { mem1: 0, code_pages: 0, fallback: 0, mem_limit: 0, table: 0 }),
+            ctx: Box::new(JitCtx { mem1: 0, code_pages: 0, fallback: 0, mem_limit: 0, table: 0, steps: crate::cpu::estimate::STEPS.as_ptr() as u64 }),
             entries: HashMap::new(),
             mapping: Mapping::default(),
             table: vec![[TABLE_EMPTY, 0]; TABLE_SIZE],

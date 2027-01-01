@@ -14,6 +14,7 @@
 use crate::bus::Bus;
 use serde::{Deserialize, Serialize};
 
+pub(crate) mod estimate;
 mod fpu;
 pub use fpu::{double_to_single, round_single, single_to_double};
 pub mod fast;

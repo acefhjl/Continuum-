@@ -11,9 +11,10 @@
 //!   narrower than a double's).
 //! - fctiw/fctiwz leave 0xFFF80000 in the upper word.
 //!
-//! Known gaps, to close against the yardstick: `fres`/`frsqrte`/`ps_res`/`ps_rsqrte` return the
-//! exact value, where hardware returns a table estimate; rounding modes other than
-//! round-to-nearest are used by fctiw only; the inexact/overflow/underflow flags are approximate;
+//! - `fres`, `frsqrte` and the paired ones give the chip's rough answers (estimate.rs).
+//!
+//! Known gaps, to close against the yardstick: rounding modes other than round-to-nearest are
+//! used by fctiw only; the inexact/overflow/underflow flags are approximate;
 //! FP-enabled exceptions (MSR FE0/FE1) are not raised.
 
 use super::interp::{ra, rb, rc, rd};
@@ -44,6 +45,7 @@ const VXSOFT: u32 = 1 << 10;
 const VXSQRT: u32 = 1 << 9;
 const VXCVI: u32 = 1 << 8;
 const VE: u32 = 1 << 7;
+const ZE: u32 = 1 << 4;
 const NI: u32 = 1 << 2;
 const VX_ALL: u32 = VXSNAN | VXISI | VXIDI | VXZDZ | VXIMZ | VXVC | VXSOFT | VXSQRT | VXCVI;
 
@@ -540,9 +542,15 @@ impl Cpu {
                 let sel = |x: u64, yes: u64, no: u64| if !is_nan(x) && (f64::from_bits(x) >= 0.0) { yes } else { no };
                 Some((sel(a0, c0, b0), sel(a1, c1, b1)))
             }
-            24 => Some((self.estimate_recip(b0, true), self.estimate_recip(b1, true))),
+            24 => {
+                let (r0, r1) = (self.estimate_recip(b0), self.estimate_recip(b1));
+                r0.zip(r1)
+            }
             25 => two(self, Op::Mul, (a0, 0, c0), (a1, 0, c1)),
-            26 => Some((self.estimate_rsqrt(b0, true), self.estimate_rsqrt(b1, true))),
+            26 => {
+                let (r0, r1) = (self.estimate_rsqrt(b0, true), self.estimate_rsqrt(b1, true));
+                r0.zip(r1)
+            }
             28 => two(self, Op::Madd { sub: true, neg: false }, (a0, b0, c0), (a1, b1, c1)),
             29 => two(self, Op::Madd { sub: false, neg: false }, (a0, b0, c0), (a1, b1, c1)),
             30 => two(self, Op::Madd { sub: true, neg: true }, (a0, b0, c0), (a1, b1, c1)),
@@ -574,45 +582,49 @@ impl Cpu {
         self.rec_cr1(i);
     }
 
-    fn estimate_recip(&mut self, b: u64, single: bool) -> u64 {
-        if is_snan(b) {
-            self.fpscr_exc(VXSNAN);
-        }
+    /// fres and one half of ps_res. None: an exception whose enable bit is set (the target is
+    /// left alone).
+    fn estimate_recip(&mut self, b: u64) -> Option<u64> {
         if is_nan(b) {
-            return b | QUIET_BIT;
+            return self.estimate_nan(b).map(round_single);
         }
         if is_zero(b) {
             self.fpscr_exc(ZX);
+            return (self.fpscr & ZE == 0).then_some(b | 0x7FF0_0000_0000_0000);
         }
-        let r = (1.0 / f64::from_bits(b)).to_bits();
-        if single {
-            round_single(r)
-        } else {
-            r
-        }
+        Some(estimate::reciprocal(b))
     }
 
-    fn estimate_rsqrt(&mut self, b: u64, single: bool) -> u64 {
+    /// frsqrte, and one half of ps_rsqrte (`single`). None as for `estimate_recip`.
+    fn estimate_rsqrt(&mut self, b: u64, single: bool) -> Option<u64> {
+        let r = if is_nan(b) {
+            self.estimate_nan(b)?
+        } else if is_zero(b) {
+            self.fpscr_exc(ZX);
+            if self.fpscr & ZE != 0 {
+                return None;
+            }
+            b | 0x7FF0_0000_0000_0000
+        } else if b >> 63 != 0 {
+            self.fpscr_exc(VXSQRT);
+            if self.fpscr & VE != 0 {
+                return None;
+            }
+            QNAN
+        } else {
+            estimate::root(b)
+        };
+        Some(if single { round_single(r) } else { r })
+    }
+
+    fn estimate_nan(&mut self, b: u64) -> Option<u64> {
         if is_snan(b) {
             self.fpscr_exc(VXSNAN);
+            if self.fpscr & VE != 0 {
+                return None;
+            }
         }
-        if is_nan(b) {
-            return b | QUIET_BIT;
-        }
-        if is_zero(b) {
-            self.fpscr_exc(ZX);
-            return (b & (1 << 63)) | 0x7FF0_0000_0000_0000;
-        }
-        if b >> 63 != 0 {
-            self.fpscr_exc(VXSQRT);
-            return QNAN;
-        }
-        let r = (1.0 / f64::from_bits(b).sqrt()).to_bits();
-        if single {
-            round_single(r)
-        } else {
-            r
-        }
+        Some(b | QUIET_BIT)
     }
 
     pub(crate) fn fcmp(&mut self, i: u32, a: u64, b: u64, ordered: bool) {
@@ -651,7 +663,7 @@ impl Cpu {
             18 => self.farith(Op::Div, fa, fb, 0, true),
             20 => self.farith(Op::Sub, fa, fb, 0, true),
             21 => self.farith(Op::Add, fa, fb, 0, true),
-            24 => Some(self.estimate_recip(fb, true)),
+            24 => self.estimate_recip(fb),
             25 => self.farith(Op::Mul, fa, 0, fc, true),
             28 => self.farith(Op::Madd { sub: true, neg: false }, fa, fb, fc, true),
             29 => self.farith(Op::Madd { sub: false, neg: false }, fa, fb, fc, true),
@@ -681,7 +693,7 @@ impl Cpu {
             21 => self.farith(Op::Add, fa, fb, 0, false),
             23 => Some(if !is_nan(fa) && f64::from_bits(fa) >= 0.0 { fc } else { fb }),
             25 => self.farith(Op::Mul, fa, 0, fc, false),
-            26 => Some(self.estimate_rsqrt(fb, false)),
+            26 => self.estimate_rsqrt(fb, false),
             28 => self.farith(Op::Madd { sub: true, neg: false }, fa, fb, fc, false),
             29 => self.farith(Op::Madd { sub: false, neg: false }, fa, fb, fc, false),
             30 => self.farith(Op::Madd { sub: true, neg: true }, fa, fb, fc, false),

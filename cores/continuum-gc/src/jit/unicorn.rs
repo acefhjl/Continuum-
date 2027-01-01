@@ -127,6 +127,10 @@ impl Backend for UnicornBackend {
         // SAFETY: as above.
         self.ctx[3] = unsafe { (*ctx).mem_limit };
         self.ctx[4] = TABLE;
+        // The estimates' steps, in the same page.
+        const STEPS: usize = 64;
+        self.ctx[5] = CTX + 8 * STEPS as u64;
+        self.ctx[STEPS..STEPS + 64].copy_from_slice(&crate::cpu::estimate::STEPS);
         self.uc.get_data_mut().cpu = cpu;
         let regs = [(RegisterARM64::X0, CPU), (RegisterARM64::X1, hw as u64), (RegisterARM64::X2, CTX), (RegisterARM64::X3, budget), (RegisterARM64::SP, STACK + STACK_SIZE as u64), (RegisterARM64::X30, RETURN)];
         for (r, v) in regs {

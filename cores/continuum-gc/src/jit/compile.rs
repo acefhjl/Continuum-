@@ -19,7 +19,7 @@
 
 use super::a64::{Asm, Cond, Shift, R, ZR};
 use crate::cpu::fast_ops::{ends_block, Op};
-use crate::cpu::Cpu;
+use crate::cpu::{estimate, Cpu};
 use std::mem::offset_of;
 
 /// What generated code needs that is not in the CPU or the hardware.
@@ -37,6 +37,8 @@ pub struct JitCtx {
     /// bctr): `TABLE_SIZE` entries of (address, code address to jump to), indexed by
     /// address bits 2 up; an address that is not there returns to the runtime.
     pub table: u64,
+    /// The steps of the rough reciprocals (`cpu::estimate::STEPS`).
+    pub steps: u64,
 }
 
 /// Entries in the indirect-branch table.
@@ -1319,28 +1321,64 @@ fn fp_other_native(c: &mut Ctx, ins: &Inst, count: u32) {
                 c.a.csel(true, r, 3, 2, Cond::Ge);
             }
         }
-        FpOther::Reciprocal | FpOther::RootReciprocal => {
+        FpOther::Reciprocal => {
+            // As estimate::reciprocal, for an exponent its table covers.
             for h in 0..halves {
-                half(c, 1, b, h);
+                let r = if h == 0 { 7 } else { 8 };
+                c.a.ldr_x_any(1, CPU, if h == 0 { ps0(b) } else { ps1(b) }, 16);
+                c.a.ubfx(true, 9, 1, 52, 11);
+                c.a.sub_imm(false, 10, 9, estimate::RECIPROCAL_FROM as u32);
+                c.a.cmp_imm(false, 10, (estimate::RECIPROCAL_END - estimate::RECIPROCAL_FROM) as u32);
+                slow.add(c, Slow::Cond(Cond::Hs));
+                // x10 = the new exponent, with the sign above it.
+                c.a.mov_imm(false, 10, 0x7FD);
+                c.a.sub(false, 10, 10, 9);
+                c.a.lsr_imm(true, 12, 1, 63);
+                c.a.bfi(false, 10, 12, 11, 1);
+                // x11 = start - (slope * along + 1) / 2.
+                c.a.ubfx(true, 11, 1, 47, 5);
+                estimate_step(c, 0);
+                c.a.ubfx(true, 13, 1, 37, 10);
+                c.a.mul(false, 12, 12, 13);
+                c.a.add_imm(false, 12, 12, 1);
+                c.a.lsr_imm(false, 12, 12, 1);
+                c.a.sub(false, 11, 11, 12);
+                c.a.lsl_imm(true, r, 11, 29);
+                c.a.bfi(true, r, 10, 52, 12);
+            }
+            c.ldr(4, off_fpscr());
+            class = true;
+        }
+        FpOther::RootReciprocal => {
+            // As estimate::root, for an ordinary number above zero.
+            for h in 0..halves {
+                let r = if h == 0 { 7 } else { 8 };
+                c.a.ldr_x_any(1, CPU, if h == 0 { ps0(b) } else { ps1(b) }, 16);
+                c.a.cmp_imm(true, 1, 0);
+                slow.add(c, Slow::Cond(Cond::Le));
                 fin_check(c, 1, &mut slow);
-                if what == FpOther::Reciprocal {
-                    c.a.lsl_imm(true, 9, 1, 1);
-                    slow.add(c, Slow::Zero9);
-                } else {
-                    c.a.cmp_imm(true, 1, 0);
-                    slow.add(c, Slow::Cond(Cond::Le));
-                    c.a.fsqrt_d(1, 1);
-                }
-                c.a.mov_imm(true, 11, 1.0f64.to_bits());
-                c.a.fmov_d_x(0, 11);
-                c.a.fdiv_d(0, 0, 1);
-                if i >> 26 != 63 {
+                slow.add(c, Slow::Zero9);
+                // w10 = the new exponent.
+                c.a.mov_imm(false, 10, 0xBFC);
+                c.a.sub(false, 10, 10, 9);
+                c.a.lsr_imm(false, 10, 10, 1);
+                // The step: the fraction's top four bits, and 16 more for an even exponent.
+                c.a.ubfx(true, 11, 1, 48, 5);
+                c.a.mov_imm(false, 12, 16);
+                c.a.eor(false, 11, 11, 12);
+                estimate_step(c, estimate::ROOT as u32);
+                c.a.ubfx(true, 13, 1, 37, 11);
+                c.a.mul(false, 12, 12, 13);
+                c.a.sub(false, 11, 11, 12);
+                c.a.lsl_imm(true, r, 11, 26);
+                c.a.bfi(true, r, 10, 52, 11);
+                if paired {
+                    c.a.fmov_d_x(0, r);
                     c.a.fcvt_s_d(0, 0);
                     c.a.fcvt_d_s(0, 0);
+                    c.a.fmov_x_d(r, 0);
+                    fin_check(c, r, &mut slow);
                 }
-                let r = if h == 0 { 7 } else { 8 };
-                c.a.fmov_x_d(r, 0);
-                fin_check(c, r, &mut slow);
             }
             c.ldr(4, off_fpscr());
             class = true;
@@ -1365,6 +1403,16 @@ fn fp_other_native(c: &mut Ctx, ins: &Inst, count: u32) {
         fp_cr1(c);
     }
     slow.finish(c, ins, count);
+}
+
+/// Step w11 of the rough reciprocals, counted from step `first`: w11 = its start, w12 = its slope.
+fn estimate_step(c: &mut Ctx, first: u32) {
+    c.a.ldr_x(12, CTX, offset_of!(JitCtx, steps) as u32);
+    if first != 0 {
+        c.a.add_imm(false, 11, 11, first);
+    }
+    c.a.ldr_x_reg_lsl3(11, 12, 11);
+    c.a.lsr_imm(true, 12, 11, 32);
 }
 
 /// FPSCR[NI] (in w4): a denormal in x0, whose exponent is in x9, becomes a signed zero.

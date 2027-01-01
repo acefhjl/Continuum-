@@ -394,6 +394,74 @@ fn single_results_round_and_fill_both_halves() {
     assert_eq!(f64::from_bits(c.ps1[4]), 2.0);
 }
 
+/// fres (59) and frsqrte (63) of `b`, as raw bits.
+fn estimates(b: f64) -> (u64, u64) {
+    let c = with_fprs(&[b], &[fa(59, 4, 0, 1, 0, 24), fa(63, 5, 0, 1, 0, 26)]);
+    (c.ps0[4], c.ps0[5])
+}
+
+#[test]
+fn reciprocal_estimates_are_the_consoles_rough_ones() {
+    // Worked out by hand from the console's measured tables: never quite 1 for 1.
+    assert_eq!(estimates(1.0), (0x3FEF_FF00_0000_0000, 0x3FEF_FE80_0000_0000));
+    // Half way through the first step of each table, and an odd exponent for the root.
+    // fres: 0x7FF800 - (0x3E1 * 512 + 1) / 2; frsqrte: 0x3FFA000 - 0x7A4 * 1024.
+    let (r, q) = estimates(1.0 + 1.0 / 64.0);
+    assert_eq!(r, (0x3FEu64 << 52) | ((0x7F_F800 - (0x3E1 * 512 + 1) / 2) << 29));
+    assert_eq!(q, (0x3FEu64 << 52) | ((0x3FF_A000 - 0x7A4 * 512) << 26));
+    assert_eq!(estimates(2.0).1, (0x3FEu64 << 52) | (0x1A7_E800 << 26));
+    assert_eq!(estimates(-4.0).0, 0xBFCF_FF00_0000_0000);
+    // The paired ones: both halves, the root rounded to single.
+    let c = with_fprs(&[1.0, 2.0], &[fa(4, 3, 1, 2, 0, 0) | (528 << 1), fa(4, 4, 0, 3, 0, 24), fa(4, 5, 0, 3, 0, 26)]);
+    assert_eq!((c.ps0[4], c.ps1[4]), (0x3FEF_FF00_0000_0000, 0x3FDF_FF00_0000_0000));
+    assert_eq!((c.ps0[5], c.ps1[5]), (0x3FEF_FE80_0000_0000, ((0x3FEu64 << 52) | (0x1A7_E800 << 26))));
+}
+
+#[test]
+fn reciprocal_estimates_at_the_edges() {
+    let big = f32::MAX as f64;
+    assert_eq!(estimates(f64::INFINITY), (0, 0));
+    assert_eq!(f64::from_bits(estimates(f64::NEG_INFINITY).0).to_bits(), (-0.0f64).to_bits());
+    // Too small for a single's reciprocal: the largest single; too large: zero.
+    assert_eq!(f64::from_bits(estimates(2f64.powi(-129)).0), big);
+    assert_eq!(f64::from_bits(estimates(-f64::from_bits(1)).0), -big);
+    assert_eq!(estimates(2f64.powi(126)).0, 0);
+    assert!(f64::from_bits(estimates(2f64.powi(125)).0) > 0.0);
+    // The root of a denormal: normalised first.
+    let tiny = f64::from_bits(1); // 2^-1074
+    let r = f64::from_bits(estimates(tiny).1) * 2f64.powi(-537);
+    assert!((r - 1.0).abs() < 1.0 / 4096.0, "{r}");
+    // Zero, and the root of a negative number.
+    assert_eq!(estimates(0.0), (f64::INFINITY.to_bits(), f64::INFINITY.to_bits()));
+    assert_eq!(estimates(-0.0), (f64::NEG_INFINITY.to_bits(), f64::NEG_INFINITY.to_bits()));
+    assert_eq!(estimates(-1.0).1, 0x7FF8_0000_0000_0000);
+}
+
+/// The manual promises one part in 4096, and a real table has no jumps between its steps.
+#[test]
+fn reciprocal_estimates_keep_the_manuals_promise() {
+    let values: Vec<f64> = (0..4096).map(|k| 1.0 + k as f64 * 3.0 / 4096.0).collect();
+    let mut exact = 0;
+    for part in values.chunks(4) {
+        for &v in part {
+            let (r, q) = estimates(v);
+            let (r, q) = (f64::from_bits(r) * v, f64::from_bits(q) * v.sqrt());
+            assert!((r - 1.0).abs() < 1.0 / 4096.0, "fres {v}: {r}");
+            assert!((q - 1.0).abs() < 1.0 / 4096.0, "frsqrte {v}: {q}");
+            exact += (r == 1.0) as u32 + (q == 1.0) as u32;
+        }
+    }
+    assert!(exact < 100, "{exact} exact answers");
+}
+
+#[test]
+fn an_estimate_whose_exception_is_enabled_leaves_its_register() {
+    // mtfsb1 27 (ZE) then fres of zero; mtfsb1 24 (VE) then frsqrte of -1.
+    let on = |bit: u32| fx(bit, 0, 0, 38);
+    let c = with_fprs(&[0.0, 7.0, -1.0], &[on(27), fa(59, 2, 0, 1, 0, 24), on(24), fa(63, 2, 0, 3, 0, 26)]);
+    assert_eq!(fpr(&c, 2), 7.0);
+}
+
 #[test]
 fn nan_and_invalid_rules() {
     let inf = f64::INFINITY;
