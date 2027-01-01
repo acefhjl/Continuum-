@@ -1,4 +1,4 @@
-//! What Galaga's and Xevious's boards do with the 54xx's three noise outputs: each 4-bit output goes
+//! What Galaga's, Bosconian's and Xevious's boards do with the 54xx's three noise outputs: each 4-bit output goes
 //! through a resistor ladder (47, 22, 10 and 4.7 kohm) into an op-amp band-pass filter of its own, a bright, a
 //! middle and a deep one, and a last op-amp adds the three.
 //!
@@ -27,6 +27,7 @@ const MIX_FEEDBACK: f64 = 3.3e3;
 const COUPLING: f64 = 0.1e-6 * 100e3;
 /// Volts to a 16-bit sample, as MAME scales it.
 const GAIN: f64 = 40_800.0;
+const BOSCO_GAIN: f64 = 462_000.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Filter {
@@ -98,6 +99,24 @@ impl Explosions {
 
     /// One 48 kHz sample, 16-bit scale.
     pub fn sample(&mut self, shapes: &Shapes) -> f64 {
+        let mix = self.mix(shapes);
+        self.coupled(mix, shapes) * GAIN
+    }
+
+    /// The same on Bosconian's board, where the voice (`speech`, in volts) joins the explosions in a mixer of
+    /// three resistors: 10 kohm from each, and the 1 kohm volume control to ground.
+    pub fn sample_with(&mut self, speech: f64, shapes: &Shapes) -> f64 {
+        let mix = (self.mix(shapes) + speech) / 12.0;
+        self.coupled(mix, shapes) * BOSCO_GAIN
+    }
+
+    fn coupled(&mut self, mix: f64, shapes: &Shapes) -> f64 {
+        self.coupling += (mix - self.coupling) * shapes.1;
+        mix - self.coupling
+    }
+
+    /// The three filters' outputs, added by the last op-amp.
+    fn mix(&mut self, shapes: &Shapes) -> f64 {
         let conductance: f64 = LADDER.iter().map(|r| 1.0 / r).sum();
         let mut mix = 0.0;
         for (n, f) in self.filters.iter_mut().enumerate() {
@@ -112,8 +131,7 @@ impl Explosions {
             f.y = [y, f.y[0]];
             mix -= y * MIX_FEEDBACK / FILTERS[n].4;
         }
-        self.coupling += (mix - self.coupling) * shapes.1;
-        (mix - self.coupling) * GAIN
+        mix
     }
 }
 

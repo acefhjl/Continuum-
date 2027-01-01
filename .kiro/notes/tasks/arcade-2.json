@@ -80,6 +80,13 @@
       "result": "1 January 2027: Time Pilot's board (6 sets, Power Surge with them) and Pooyan's (3) are in (src/z80_pair.rs, z80_pair_sound.rs), matching MAME 0.289 on our programs."
     },
     {
+      "id": "C4",
+      "done": true,
+      "title": "Bosconian",
+      "detail": "Galaga's board with its own picture, a second 06xx and the 52xx's speech.",
+      "result": "1 January 2027: Bosconian is in (6 sets; src/galaga.rs, namco_52xx.rs), matching MAME 0.289 on our programs but for the stars' colours, where MAME slips. The speech stand-in has not been heard on the real game."
+    },
+    {
       "id": "C2",
       "done": true,
       "title": "1942",

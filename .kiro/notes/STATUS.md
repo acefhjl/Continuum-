@@ -1,5 +1,10 @@
 # What is finished, and what is not
 
+**1 January 2027: cArcade plays Bosconian, with its voice. On master, in no install yet.**
+- 6 versions, 374 sets in all. Picture and sound match MAME on our own test programs. **No real copy has been
+  run.** Most copies lack the speech chip's own file, and then a stand-in of ours says the phrases: **nobody has
+  heard it on the real game yet.** `docs/ARCADE_CORE.md`, "Bosconian".
+
 **1 January 2027: cArcade plays Time Pilot, Power Surge, Pooyan, Bomb Jack and 1942. On master, in no install yet.**
 - 19 sets with their clones, 368 in all, with their cabinet switches, achievements' memory and cheat codes.
   Picture and sound match MAME on our own test programs. **No real copy of any of them has been run.**

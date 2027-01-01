@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
 """cArcade's own programs for the helper chips of the Galaga-family test boards (GPL-3.0-only), written for
-Fujitsu's MB88 and assembled here into 51xx.bin, 53xx.bin, 50xx.bin and 54xx.bin. They share nothing with
+Fujitsu's MB88 and assembled here into 51xx.bin, 53xx.bin, 50xx.bin, 54xx.bin and 52xx.bin. They share nothing with
 Namco's programs but the pins: each does just enough to show that everything wired to its chip works.
 
-    test-programs/galaga/helpers.py        (writes the four files beside itself)
+    test-programs/galaga/helpers.py        (writes the five files beside itself)
 
 51xx  A write resets the answer. Then the bytes read are: the first two input ports, the other two, and the
       count of VBLANKs its TC pin has seen; then round again.
 53xx  Reads: the first bank of switches, the second, then its mode pins; then round again.
 50xx  Remembers the last command and how many there have been. Reads: the command, the count, round again.
 54xx  1n, 2n and 5n make output 0, 1 or 2 a square wave of height n, each about right for its filter.
+52xx  A command n plays the sample ROMs from page n on, round and round: of the first ROM, or from 8 on the second.
+      A nibble at each pulse of its TC pin, the low half of a byte first. 0 picks no ROM.
 """
 from pathlib import Path
 
@@ -335,3 +337,105 @@ out:
     rti
 """)
 a.done("54xx.bin")
+
+# Nibbles 8 to 11 are the address, lowest first, 12 which half of the byte is next.
+a = Asm(0x400)
+a.code("jpl start")
+a.code("jpl irq")
+a.org(0x40)
+a.code("""
+start:
+    lxi 0
+    li 0
+    lyi 8
+    st
+    lyi 9
+    st
+    lyi 10
+    st
+    lyi 12
+    st
+    li 15
+    lyi 11
+    st
+    tatl
+    en 0x44
+address:
+    lyi 8
+    l
+    lyi 2
+    outr
+    lyi 9
+    l
+    lyi 3
+    outr
+    lyi 10
+    l
+    clrc
+    outo
+    lyi 11
+    l
+    setc
+    outo
+wait:
+    ttla
+    ci 0
+    jpl wait
+    li 15
+    tatl
+    lyi 12
+    icm
+    nop
+    tbit 0
+    jpl second
+    lyi 0
+    inr
+    outp
+    jpl wait
+second:
+    lyi 1
+    inr
+    outp
+    lyi 8
+    icm
+    jpl address
+    icy
+    nop
+    icm
+    jpl address
+    icy
+    nop
+    icm
+    nop
+    jpl address
+irq:
+    xa 0
+    xy 0
+    lyi 8
+    li 0
+    st
+    lyi 9
+    st
+    lyi 10
+    ink
+    st
+    ci 0
+    jpl some
+    li 7
+    jpl pick
+some:
+    ink
+    tba 3
+    jpl first
+    li 13
+    jpl pick
+first:
+    li 14
+pick:
+    lyi 11
+    st
+    xy 0
+    xa 0
+    rti
+""")
+a.done("52xx.bin")

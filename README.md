@@ -67,7 +67,7 @@ A few things to know:
 - 3DS games have to be decrypted, and there can be a short stutter after a scene change.
 - 32X games don't need a BIOS.
 - Arcade games are zip sets, like pacman.zip. Continuum's own arcade emulator plays Pac-Man and
-  Ms. Pac-Man, Pengo and Jr. Pac-Man, Galaxian and Moon Cresta, Galaga, Dig Dug and Xevious,
+  Ms. Pac-Man, Pengo and Jr. Pac-Man, Galaxian and Moon Cresta, Galaga, Bosconian, Dig Dug and Xevious,
   Konami's Scramble, Super Cobra, Frogger and Amidar, and Donkey Kong, Donkey Kong Jr. and Radar
   Scope, Time Pilot, Pooyan, Bomb Jack and 1942, plus their clones. Other arcade games stay in your library until
   it can play them.

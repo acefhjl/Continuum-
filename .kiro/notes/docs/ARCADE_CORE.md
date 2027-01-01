@@ -1,6 +1,6 @@
 # cArcade: Continuum's own arcade emulator
 
-**Since 1 January 2027 it plays 368 sets.** Below, where it stood earlier; "What it plays" is up to date.
+**Since 1 January 2027 it plays 374 sets.** Below, where it stood earlier; "What it plays" is up to date.
 
 **Where it stood (27 October 2026): the second round is under way** (`tasks/arcade-2.json`:
 more games on the boards it has and .7z files, then Galaga, Dig Dug and Xevious, then 1942, Time
@@ -26,7 +26,7 @@ to one line: "Arcade games aren't playable right now. We're building our own arc
 
 ## What it plays
 
-All 349 sets, generated from `cores/continuum-arcade/src/set_list.rs` (its `name` and `title`
+All 374 sets, generated from `cores/continuum-arcade/src/set_list.rs` (its `name` and `title`
 fields), grouped by board, the parents and best-known games first and each clone after its
 parent. A split clone's zip needs its parent's zip next to it ("How a game is recognised").
 
@@ -269,7 +269,30 @@ filters are within 5% in level, 0.5% in pitch, and 0.98 alike in spectrum. `test
 the references; `tests/galaga_board.rs` checks them everywhere.
 
 **Not proved:** no real Galaga, Dig Dug or Xevious has run on it, with the real helper programs or
-with the stand-ins. Left out: Bosconian (a speech chip and its own picture) and `battles`.
+with the stand-ins. Left out: `battles`.
+
+### Bosconian (6 sets, 1 January 2027)
+
+`bosco` (version 5), `bosco3`, `bosco1`, `bosco1o`, and Midway's `boscomd` and `boscomdo`. The stick goes eight ways
+and there is one button. The picture is wide, 288 x 224, with the radar down its right side.
+
+The board is Galaga's three Z80s and sound with more around them, so it is in `src/galaga.rs` too: a playfield
+that scrolls both ways under a fixed radar strip, six sprites, twelve dots for shots and the radar's ships, and
+stars that drift at 64 speeds. The second Z80 has a 06xx of its own with another 50xx and the 52xx on it.
+`src/namco_52xx.rs` is the 52xx, which speaks, and the voice's filters.
+
+**Proof.** Four more runs of our own programs (`btiles`, `bstars`, `bio`, `bsound`) match MAME 0.289 on all 886
+frames, and the voice, explosions, sound chip and their mix are within the same bounds as Galaga's. One thing is
+ours on purpose: **the stars' colours**. MAME takes them four places too early in its palette on this board alone (its star code
+counts from where the other boards' stars start), so the stars have other colours there. Ours are what the
+star chip's resistors give, as on Galaga, and the test moves ours over before it compares them.
+
+**Not proved:** no real Bosconian has run on it. The 52xx's program (`52xx.bin`, in `namco52.zip`) is used when it's
+there. Most copies lack it, and then our stand-in speaks: it plays each of the five phrases from where older
+emulators said they lie in the game's speech ROMs, at the 4,000 samples a second they used. Nobody has heard that here:
+if the voice comes out cut, garbled or at the wrong pitch, look at `PHRASES` and `CYCLES_PER_SAMPLE`.
+Achievements: FinalBurn Neo shares no memory for this game, so there's no numbering to follow and the
+memory search sees it in the board's own order.
 
 ### Time Pilot, Pooyan, Bomb Jack and 1942 (19 sets, 1 January 2027)
 
@@ -443,7 +466,7 @@ states round-trip mid-run. See "The 8035" and "The Donkey Kong boards in the app
 
 1. **More games on the boards we have.** Done for the Pac-Man driver, 27 December 2026 (what's still out and
    why is under "How the Pac-Man board's relatives are proved"), and 7z files.
-2. **Namco's Galaga, Dig Dug and Xevious.** Done, 27 December 2026 ("What it plays").
+2. **Namco's Galaga, Dig Dug and Xevious.** Done, 27 December 2026, and Bosconian, 1 January 2027 ("What it plays").
 3. **More Z80 boards with the AY-3-8910:** Time Pilot, Pooyan, Bomb Jack and 1942. Done, 1 January 2027
    ("What it plays").
 4. **The Motorola 68000, then Capcom's CPS-1 and the Neo Geo.** This is the next big step, not a
@@ -516,8 +539,8 @@ states round-trip mid-run. See "The 8035" and "The Donkey Kong boards in the app
 | `ay8910.rs` | The AY-3-8910, two of them on Konami's sound board (written and proven, see below) |
 | `galaxian_sound.rs` | Galaxian's and Moon Cresta's analogue sound, approximated (written, see below) |
 | `dkong.rs` | Nintendo's Donkey Kong board |
-| `galaga.rs` | Namco's Galaga, Dig Dug and Xevious boards |
-| `namco_io.rs`, `mb88.rs`, `namco_54xx.rs` | Those boards' input controller and helper chips, the processor in them, and the explosions' filters |
+| `galaga.rs` | Namco's Galaga, Bosconian, Dig Dug and Xevious boards |
+| `namco_io.rs`, `mb88.rs`, `namco_54xx.rs`, `namco_52xx.rs` | Those boards' input controller and helper chips, the processor in them, the explosions' filters, and Bosconian's voice |
 | `z80_pair.rs`, `z80_pair_sound.rs` | Time Pilot, Power Surge, Pooyan, Bomb Jack and 1942, and their sound boards |
 | `mcs48.rs` | The Intel 8035 that plays Donkey Kong's music into a DAC (written and proven, see below) |
 | `dkong_sound.rs` | Donkey Kong's analogue sound effects, approximated |
@@ -547,7 +570,7 @@ Arcade games are zips named after the game (`pacman.zip`), holding the board's R
    which MAME also runs (with a warning). The log names the chips that differ.
 6. **Otherwise it refuses with one plain sentence**, never a crash. For a game it doesn't know:
    "Our arcade emulator can't play this one yet. Right now it plays Pac-Man, Ms. Pac-Man, Jr. Pac-Man,
-   Pengo, Galaga, Dig Dug, Xevious, Galaxian, Scramble, Frogger, Amidar, Jump Bug, Donkey Kong, Donkey Kong Jr.,
+   Pengo, Galaga, Bosconian, Dig Dug, Xevious, Galaxian, Scramble, Frogger, Amidar, Jump Bug, Donkey Kong, Donkey Kong Jr.,
    Radar Scope, Time Pilot, Power Surge, Pooyan, Bomb Jack, 1942 and games on the same boards." The sentence is built from the boards that are switched on. For a split
    clone with no parent: "This one needs mspacman.zip next to it." For a missing or bad chip:
    "This copy of Pac-Man is missing a piece. A complete copy of pacman.zip fixes it."

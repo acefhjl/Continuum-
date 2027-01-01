@@ -17,6 +17,8 @@ Only with arcade games you have. The zip keeps its own name, like timeplt.zip or
 1. Open Time Pilot, Pooyan, Bomb Jack or 1942. It plays with sound. COIN, then START, begins a game.
 2. In 1942, button 1 shoots and button 2 rolls.
 3. ⋯, Core settings. The game's own switches are there, like lives and difficulty.
+4. Open Bosconian (bosco.zip). It plays with sound, with the radar on the right. Listen to the voice as a game
+   starts: tell me if it's clear, or cut off, garbled, too fast or too slow.
 
 ## Next install, not build 264: GameCube cheat codes (1 January 2027)
 

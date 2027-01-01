@@ -1,10 +1,10 @@
 //! What the tests of Namco's three-Z80 boards share: cArcade's own test programs (test-programs/galaga)
-//! laid out as MAME's galaga, digdug and xevious sets, the inputs each run presses, running a program on
+//! laid out as MAME's galaga, bosco, digdug and xevious sets, the inputs each run presses, running a program on
 //! cArcade's board and on MAME, and the reference files MAME's runs left in tests/references/galaga.
 //!
 //! No set here holds anything of Namco's: the tiles, sprites, maps and PROMs are pseudo-random numbers
 //! (`junk`), and the helper chips run programs of our own (test-programs/galaga/helpers.py) in place of the
-//! 51xx's, 53xx's, 50xx's and 54xx's.
+//! 51xx's, 53xx's, 50xx's, 54xx's and 52xx's.
 //!
 //! A frame is VBLANK to VBLANK, as `Galaga::run_frame` runs it: our frame n is MAME's snapshot at frame
 //! notifier n - 1.
@@ -20,8 +20,6 @@ use continuum_arcade::namco_io::Kind;
 
 use crate::measure::{self, Measure};
 
-pub const W: usize = galaga::WIDTH;
-pub const H: usize = galaga::HEIGHT;
 pub const SAMPLES: usize = galaga::SAMPLES_PER_FRAME;
 
 pub fn crate_dir() -> PathBuf {
@@ -80,6 +78,7 @@ fn case(name: &'static str, set: &'static str, frames: u32) -> Case {
         "gatsbee" => (Variant::Gatsbee, Ports { in0: 0xFF, in1: 0xFF, dsw_a: 0xF7, dsw_b: 0x97 }),
         "digdug" => (Variant::DigDug, Ports { in0: 0xFF, in1: 0xFF, dsw_a: 0x99, dsw_b: 0x24 }),
         "xevious" => (Variant::Xevious, Ports { in0: 0xFF, in1: 0xFF, dsw_a: 0xFF, dsw_b: 0xFF }),
+        "bosco" => (Variant::Bosco, Ports { in0: 0xFF, in1: 0xFF, dsw_a: 0xF7, dsw_b: 0xA7 }),
         other => panic!("no board for {other}"),
     };
     Case { name, program: name, set, variant, frames, events: Vec::new(), ports, sound: Vec::new() }
@@ -115,7 +114,13 @@ pub fn cases() -> Vec<Case> {
         (57, Dip(DswB, 0x0C, 0x04)),
         (66, Release(In0, 0x01)),
     ];
-    let eight = (0..8).map(|n| (n * 32 + 10, n * 32 + 30)).collect();
+    let bosco = vec![
+        (21, Press(In0, 0x24)),
+        (30, Press(In1, 0x15)),
+        (39, Release(In0, 0x04)),
+        (48, Press(In0, 0x81)),
+    ];
+    let eight: Vec<(u32, u32)> = (0..8).map(|n| (n * 32 + 10, n * 32 + 30)).collect();
     vec![
         case("gtiles", "galaga", 90),
         Case { program: "gtiles", ..case("gbank", "gatsbee", 130) },
@@ -123,11 +128,15 @@ pub fn cases() -> Vec<Case> {
         case("gstars", "galaga", 260),
         Case { events: switches, ..case("gcpus", "galaga", 330) },
         Case { events: presses, ..case("gio", "galaga", 120) },
-        Case { sound: eight, ..case("gsound", "galaga", 256) },
+        Case { sound: eight.clone(), ..case("gsound", "galaga", 256) },
         case("ddvideo", "digdug", 200),
         Case { events: dug, ..case("ddio", "digdug", 420) },
         case("xvideo", "xevious", 300),
         Case { events: xevious, ..case("xvio", "xevious", 130) },
+        case("btiles", "bosco", 200),
+        case("bstars", "bosco", 270),
+        Case { events: bosco, ..case("bio", "bosco", 160) },
+        Case { sound: eight, ..case("bsound", "bosco", 256) },
     ]
 }
 
@@ -166,6 +175,19 @@ pub fn waves() -> Vec<u8> {
         w[96 + i] = (15 - i / 2) as u8;
     }
     w
+}
+
+/// Bosconian's palette PROM, its last colour black.
+fn bosco_palette() -> Vec<u8> {
+    let mut p = junk(3, 0x20);
+    p[31] = 0;
+    p
+}
+
+/// Bosconian's sample ROMs: a sine a kilobyte, each lower than the last.
+fn speech() -> Vec<u8> {
+    let level = |i: usize| (7.5 + 7.5 * (i as f64 / (8 + 3 * (i >> 11)) as f64 * std::f64::consts::TAU).sin()).round() as u8;
+    (0..0x3000).map(|at| level(2 * at) | level(2 * at + 1) << 4).collect()
 }
 
 /// One region of a set: MAME's file names and sizes, in order, and the bytes they hold together.
@@ -220,6 +242,20 @@ fn regions(case: &Case) -> Vec<Region> {
             ),
             r(&[("prom-1.1d", 0x100), ("prom-2.5c", 0x100)], sound()),
         ],
+        "bosco" => vec![
+            r(&[("bos5_1.3p", 0x1000), ("bos5_2.3m", 0x1000), ("bos5_3.2m", 0x1000), ("bos5_4.2l", 0x1000)], part(0, 0x4000)),
+            r(&[("bos5_5.3f", 0x1000), ("bos5_6.3j", 0x1000)], part(1, 0x2000)),
+            r(&[("bos1_7.2c", 0x1000)], part(2, 0x1000)),
+            r(&[("bos1_14.5d", 0x1000)], junk(1, 0x1000)),
+            r(&[("bos1_13.5e", 0x1000)], junk(2, 0x1000)),
+            r(&[("bos1-4.2r", 0x100)], junk(8, 0x100)),
+            r(&[("bos1_9.5n", 0x1000), ("bos1_10.5m", 0x1000), ("bos1_11.5k", 0x1000)], speech()),
+            r(
+                &[("bos1-6.6b", 0x20), ("bos1-5.4m", 0x100), ("bos1-3.2d", 0x20), ("bos1-7.7h", 0x20)],
+                [bosco_palette(), table(4, 0x100, 15, 4), vec![0; 0x40]].concat(),
+            ),
+            r(&[("bos1-1.1d", 0x100), ("bos1-2.5c", 0x100)], sound()),
+        ],
         "digdug" => vec![
             r(&[("dd1a.1", 0x1000), ("dd1a.2", 0x1000), ("dd1a.3", 0x1000), ("dd1a.4", 0x1000)], part(0, 0x4000)),
             r(&[("dd1a.5", 0x1000), ("dd1a.6", 0x1000)], part(1, 0x2000)),
@@ -273,9 +309,9 @@ fn regions(case: &Case) -> Vec<Region> {
 /// Our own programs for the helper chips.
 pub fn helpers(variant: Variant) -> Vec<(Kind, Vec<u8>)> {
     variant
-        .helpers()
-        .iter()
-        .map(|&(_, kind)| {
+        .helper_kinds()
+        .into_iter()
+        .map(|kind| {
             let name = kind.file().0;
             (kind, program_file(name))
         })
@@ -309,10 +345,14 @@ pub fn roms(case: &Case) -> Roms {
         gfx: [next(), next(), next(), next()],
         proms: next(),
         wave: next(),
+        speech: Vec::new(),
         helpers: helpers(case.variant),
     };
     if case.set == "gatsbee" {
         roms.gfx[3].clear();
+    }
+    if case.set == "bosco" {
+        roms.speech = std::mem::take(&mut roms.gfx[3]);
     }
     roms
 }
@@ -351,6 +391,22 @@ fn peek() -> Option<(u16, u16)> {
     Some((u16::from_str_radix(at, 16).ok()?, u16::from_str_radix(len, 16).ok()?))
 }
 
+/// A picture of ours as MAME has it. On Bosconian's board MAME takes the stars' colours four places too early in
+/// its palette (src/galaga.rs says why), so bstars, which shows nothing but stars, is compared with that done to
+/// ours as well.
+pub fn as_mame(case: &Case, v: &[u32]) -> Vec<u32> {
+    if case.name != "bstars" {
+        return v.to_vec();
+    }
+    let (stars, colours) = (galaga::star_pens(), galaga::palette(&bosco_palette()));
+    let shown = |p: u32| match stars.iter().position(|&s| s == p).expect("a star's colour") {
+        i @ 0..=3 => colours[31 - i],
+        i => stars[i - 4],
+    };
+    // A star of colour 0 is as black as the sky, and `bosco_palette` has the colour MAME gives it black too.
+    v.iter().map(|&p| if p == 0 { 0 } else { shown(p) }).collect()
+}
+
 pub fn run_ours(case: &Case) -> Run {
     let mut b = Galaga::new(case.variant, &roms(case)).expect("the test set loads");
     let mut ports = case.ports;
@@ -363,7 +419,7 @@ pub fn run_ours(case: &Case) -> Run {
         }
         b.set_ports(ports);
         b.run_frame();
-        out.video.push(b.video().to_vec());
+        out.video.push(as_mame(case, b.video()));
         out.audio.extend_from_slice(b.audio());
         if let Some((at, len)) = peek() {
             out.peeks.push((at..at + len).map(|a| format!("{:02x}", b.peek(a))).collect::<Vec<_>>().join(" "));
@@ -478,17 +534,17 @@ pub fn run_mame(mame: &Path, case: &Case) -> Run {
     assert_eq!(wav[22], 1, "the sound is mono");
     let audio = wav[data..].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect();
     let video =
-        (0..case.frames as usize).map(|k| read_png(&work.join("snap").join(format!("f{k:05}.png")))).collect();
+        (0..case.frames as usize).map(|k| read_png(&work.join("snap").join(format!("f{k:05}.png")), case)).collect();
     let peeks = fs::read_to_string(work.join("peeks.txt")).unwrap_or_default().lines().map(String::from).collect();
     Run { video, audio, peeks }
 }
 
-pub fn read_png(p: &Path) -> Vec<u32> {
+pub fn read_png(p: &Path, case: &Case) -> Vec<u32> {
     let file = fs::File::open(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
     let mut reader = png::Decoder::new(file).read_info().unwrap();
     let mut buf = vec![0; reader.output_buffer_size()];
     let info = reader.next_frame(&mut buf).unwrap();
-    assert_eq!((info.width, info.height), (W as u32, H as u32), "{}", p.display());
+    assert_eq!((info.width as usize, info.height as usize), case.variant.size(), "{}", p.display());
     let bpp = info.color_type.samples();
     buf[..info.buffer_size()]
         .chunks_exact(bpp)
@@ -496,8 +552,9 @@ pub fn read_png(p: &Path) -> Vec<u32> {
         .collect()
 }
 
-pub fn write_png(p: &Path, v: &[u32]) {
-    let mut enc = png::Encoder::new(fs::File::create(p).unwrap(), W as u32, H as u32);
+pub fn write_png(p: &Path, v: &[u32], case: &Case) {
+    let (w, h) = case.variant.size();
+    let mut enc = png::Encoder::new(fs::File::create(p).unwrap(), w as u32, h as u32);
     enc.set_color(png::ColorType::Rgb);
     enc.set_depth(png::BitDepth::Eight);
     let data: Vec<u8> = v.iter().flat_map(|&p| [(p >> 16) as u8, (p >> 8) as u8, p as u8]).collect();
@@ -511,16 +568,16 @@ pub fn first_difference(case: &Case, ours: &Run, theirs: &Run) -> Option<String>
     let (o, t) = (&ours.video[i], &theirs.video[i]);
     let n = o.iter().zip(t).filter(|(a, b)| a != b).count();
     let p = o.iter().zip(t).position(|(a, b)| a != b).unwrap();
-    write_png(&run_dir(case).join("ours.png"), o);
-    write_png(&run_dir(case).join("mame.png"), t);
+    write_png(&run_dir(case).join("ours.png"), o, case);
+    write_png(&run_dir(case).join("mame.png"), t, case);
     Some(format!(
         "{}: {} of {} pictures differ; the first, frame {}: {n} pixels, the first at ({}, {}): ours {:06x}, MAME {:06x}",
         case.name,
         bad.len(),
         case.frames,
         i + 1,
-        p % W,
-        p / W,
+        p % case.variant.size().0,
+        p / case.variant.size().0,
         o[p],
         t[p]
     ))
@@ -555,10 +612,10 @@ impl Reference {
     pub fn render(&self, case: &Case, version: &str) -> String {
         let mut s = format!(
             "# {}: MAME {version} running set {} with cArcade's test program {}, {} frames.\n\
-             # video: each frame's picture, FNV-1a 64 of 224 x 288 0x00RRGGBB little-endian u32s.\n\
+             # video: each frame's picture, FNV-1a 64 of {} x {} 0x00RRGGBB little-endian u32s.\n\
              # sound: a stretch of frames, then its RMS, its strongest frequency in Hz, and its energy in\n\
              # twelfth-octave and in octave bands from 40 Hz (tests/measure).\n",
-            case.name, case.set, case.program, case.frames
+            case.name, case.set, case.program, case.frames, case.variant.size().0, case.variant.size().1
         );
         for (i, h) in self.video.iter().enumerate() {
             s += &format!("video {} {h:016x}\n", i + 1);

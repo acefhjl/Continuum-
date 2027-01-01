@@ -236,12 +236,12 @@ DKONG_SET_REGIONS = {
 # Namco's three-Z80 boards (src/galaga.rs): (machine, init) in the GAME() lines of MAME's galaga.cpp ->
 # our board variant, and whether two of its ROMs are wired crosswise (two Xevious bootlegs). MAME
 # marks the bootlegs without Namco's chips as imperfect in sound because it plays them with those
-# chips' own behaviour (or without the explosions), as cArcade does. Left out: Bosconian (its speech
-# chip and its own picture), Battles (set 1), whose fourth Z80 does the helper chips' work.
+# chips' own behaviour (or without the explosions), as cArcade does. Left out: Battles (set 1), whose fourth Z80 does the helper chips' work.
 NAMCO_MACHINES = {
     ("galaga", "init_galaga"): ("NVariant::Galaga", False),
     ("gatsbee", "init_galaga"): ("NVariant::Gatsbee", False),
     ("galagab", "init_galaga"): ("NVariant::Gallag", False),
+    ("bosco", "empty_init"): ("NVariant::Bosco", False),
     ("digdug", "empty_init"): ("NVariant::DigDug", False),
     ("dzigzag", "empty_init"): ("NVariant::DigDug", False),
     ("xevious", "init_xevious"): ("NVariant::Xevious", False),
@@ -253,6 +253,7 @@ NAMCO_REGIONS = {
     "NVariant::Galaga": {"maincpu": 0x4000, "sub": 0x1000, "sub2": 0x1000, "gfx1": 0x1000, "gfx2": 0x2000, "proms": 0x220, "namco": 0x100},
     "NVariant::Gatsbee": {"maincpu": 0x4000, "sub": 0x1000, "sub2": 0x1000, "gfx1": 0x2000, "gfx2": 0x2000, "proms": 0x220, "namco": 0x100},
     "NVariant::Gallag": {"maincpu": 0x4000, "sub": 0x1000, "sub2": 0x1000, "gfx1": 0x1000, "gfx2": 0x2000, "proms": 0x220, "namco": 0x100},
+    "NVariant::Bosco": {"maincpu": 0x4000, "sub": 0x2000, "sub2": 0x1000, "gfx1": 0x1000, "gfx2": 0x1000, "gfx3": 0x100, "proms": 0x120, "namco": 0x100, "52xx": 0x3000},
     "NVariant::DigDug": {"maincpu": 0x4000, "sub": 0x2000, "sub2": 0x1000, "gfx1": 0x800, "gfx2": 0x4000, "gfx3": 0x1000, "gfx4": 0x1000, "proms": 0x220, "namco": 0x100},
     "NVariant::Xevious": {"maincpu": 0x4000, "sub": 0x2000, "sub2": 0x1000, "gfx1": 0x1000, "gfx2": 0x2000, "gfx3": 0x7000, "gfx4": 0x4000, "proms": 0xb00, "namco": 0x100},
 }
@@ -279,7 +280,7 @@ PAIR_BOARDS = {
 # How a switch is worded for players: MAME's name -> our label, or None to leave it at the factory
 # setting and not offer it (service and test switches, unknown ones).
 SWITCH_WORDS = {
-    "Lives": "Lives", "Bonus Life": "Extra life", "Coinage": "Coins", "Coin A": "Coins (left)",
+    "Lives": "Lives", "Bonus Life": "Extra life", "Bonus Fighter": "Extra life", "Coinage": "Coins", "Coin A": "Coins (left)",
     "Coin B": "Coins (right)", "Cabinet": "Cabinet", "Difficulty": "Difficulty",
     "Demo Sounds": "Sound in demo", "Free Play": "Free play", "Allow Continue": "Continue",
     "Game Time": "Time", "Language": "Language", "Players": "Players", "Flags Award Bonus Life": "Flags give a life", "2 Credits Game": "2 credits start",
@@ -810,13 +811,14 @@ def namco_sets(src_dir, mame, machines, out, families):
     for name, mach_fn, init, cls, rot, flags, inp in galaxian_games(text):
         variant, crossed = NAMCO_MACHINES.get((mach_fn, init), (None, False))
         bad = [b for b in GALAXIAN_BAD_FLAGS if b in flags.replace("IMPERFECT_SOUND", "")]
-        if variant is None or bad or rot != "ROT90":
+        if variant is None or bad or rot != ("ROT0" if variant == "NVariant::Bosco" else "ROT90"):
             continue
         mach = machines.get(name)
         if mach is None or name not in blocks:
             print(f"  skipped {name}: not in this MAME")
             continue
-        regions, roms = parse_block(name, blocks[name])
+        # (A logic chip on Midway's video board was never dumped. Nothing reads it.)
+        regions, roms = parse_block(name, blocks[name], skip_nodump=variant == "NVariant::Bosco")
         sizes = {r["tag"]: r["size"] for r in regions}
         wanted = NAMCO_REGIONS[variant]
         if any(sizes.get(t, 0) < n for t, n in wanted.items()):

@@ -160,7 +160,7 @@ impl Image {
             Image::Pacman(..) => (pacman::WIDTH, pacman::HEIGHT),
             Image::Galaxian(..) => (galaxian::WIDTH, GALAXIAN_HEIGHT),
             Image::Dkong(..) => (dkong::WIDTH, dkong::HEIGHT),
-            Image::Galaga(..) => (galaga::WIDTH, galaga::HEIGHT),
+            Image::Galaga(v, ..) => v.size(),
             Image::Pair(..) => (z80_pair::WIDTH, z80_pair::HEIGHT),
         }
     }
@@ -349,7 +349,7 @@ impl Machine for DkongBoard {
     }
 }
 
-/// Galaga, Dig Dug or Xevious in its cabinet: the controls go to IN0 and IN1, which the 51xx reads (all active
+/// Galaga, Bosconian, Dig Dug or Xevious in its cabinet: the controls go to IN0 and IN1, which the 51xx reads (all active
 /// low), the switches to DSWA and DSWB, where Xevious has its bomb buttons too.
 pub struct GalagaBoard {
     pub board: Galaga,
@@ -371,7 +371,8 @@ impl Machine for GalagaBoard {
     }
 
     fn picture(&self) -> (&[u32], usize, usize) {
-        (self.board.video(), galaga::WIDTH, galaga::HEIGHT)
+        let (width, height) = self.board.variant().size();
+        (self.board.video(), width, height)
     }
 
     fn sound(&self) -> &[i16] {
@@ -626,13 +627,14 @@ mod tests {
             assert_eq!((p.in0, p.in1, p.in2, p.dsw0), (0x0A, 0x18, 0x44, 0x80), "{name}");
             assert!(dk.four_way, "{name}");
         }
-        // Galaga, Dig Dug and Xevious: the sticks in IN0, the buttons, starts and coins in IN1, all active
+        // Galaga, Bosconian, Dig Dug and Xevious: the sticks in IN0, the buttons, starts and coins in IN1, all active
         // low; Xevious's bombs are in with its switches.
         let mut c = Controls::default();
         c.players[0] = Player { left: true, buttons: [true, true, false, false, false, false], coin: true, ..Player::default() };
         c.players[1] = Player { right: true, start: true, ..Player::default() };
         for (name, want) in [
             ("galaga", (0xD7, 0xE6, 0xF7, 0x97)),
+            ("bosco", (0xD7, 0xE6, 0xF7, 0xA7)),
             ("digdug", (0xD7, 0xE6, 0x99, 0x24)),
             ("xevious", (0xD7, 0xE6, 0xFF, 0xFE)),
         ] {

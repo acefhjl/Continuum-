@@ -406,7 +406,7 @@ fn a_game_it_cant_play_is_one_plain_sentence() {
         assert!(!load(&p), "{name} loaded");
         last_log_line()
     };
-    let plays = "Our arcade emulator can\u{2019}t play this one yet. Right now it plays Pac-Man, Ms. Pac-Man, Jr. Pac-Man, Pengo, Galaga, Dig Dug, Xevious, Galaxian, Scramble, Frogger, Amidar, Jump Bug, Donkey Kong, Donkey Kong Jr., Radar Scope, Time Pilot, Power Surge, Pooyan, Bomb Jack, 1942 and games on the same boards.";
+    let plays = "Our arcade emulator can\u{2019}t play this one yet. Right now it plays Pac-Man, Ms. Pac-Man, Jr. Pac-Man, Pengo, Galaga, Bosconian, Dig Dug, Xevious, Galaxian, Scramble, Frogger, Amidar, Jump Bug, Donkey Kong, Donkey Kong Jr., Radar Scope, Time Pilot, Power Surge, Pooyan, Bomb Jack, 1942 and games on the same boards.";
     assert_eq!(refuse("sf2.zip", &[("sf2_30a.bin".into(), vec![1; 4096])]), plays);
     assert_eq!(refuse("my game.zip", &[]), plays);
     let mut short = files(&case("video"));
@@ -719,7 +719,7 @@ fn the_donkey_kong_boards_play_through_the_entry_points() {
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
-/// The Galaga, Dig Dug and Xevious test programs through the entry points, each zipped as its MAME set with
+/// The Galaga, Bosconian, Dig Dug and Xevious test programs through the entry points, each zipped as its MAME set with
 /// the helper chips' programs inside or in their own zips beside it: every frame is MAME's, the sound is the
 /// board's on both channels, and Dig Dug's kept bytes are the battery save.
 #[test]
@@ -751,9 +751,9 @@ fn the_galaga_boards_play_through_the_entry_points() {
         let got = run(frames);
         let sound = std::mem::take(&mut OUT.lock().unwrap().samples);
         for (i, (w, h, frame)) in got.iter().enumerate() {
-            assert_eq!((*w, *h), (224, 288), "{}: the picture is upright", c.name);
+            assert_eq!((*w as usize, *h as usize), c.variant.size(), "{}: the picture is upright", c.name);
             board.run_frame();
-            if galaga::video_hash(frame) != want[i] {
+            if galaga::video_hash(&galaga::as_mame(&c, frame)) != want[i] {
                 failures.push(format!("{}: frame {} isn't MAME's", c.name, i + 1));
                 break;
             }

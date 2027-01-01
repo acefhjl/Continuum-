@@ -153,6 +153,15 @@ const LAYOUTS: &[Layout] = &[
         watchdog: Some((0x6830, false)),
     },
     Layout {
+        // FinalBurn Neo shares no memory for this one (asked on 1 January 2027), so there is nothing to follow: its
+        // memory as the Z80s see it.
+        sets: &["bosco"],
+        size: 0x1800,
+        pieces: &[(0, 0x7800, 0x1800)],
+        scrolls: None,
+        watchdog: Some((0x6830, false)),
+    },
+    Layout {
         sets: &["xevious"],
         size: 0x5800,
         pieces: &[(0, 0x7800, 0x1000), (0x1800, 0x9000, 0x800), (0x2800, 0xA000, 0x800), (0x3800, 0xB000, 0x2000)],

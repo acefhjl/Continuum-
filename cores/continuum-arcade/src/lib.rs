@@ -23,6 +23,7 @@ pub mod konami_sound;
 pub mod libretro;
 pub mod mb88;
 pub mod mcs48;
+pub mod namco_52xx;
 pub mod namco_54xx;
 pub mod namco_io;
 pub mod namco_wsg;

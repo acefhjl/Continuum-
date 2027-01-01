@@ -28,7 +28,7 @@ pub enum Board {
     Galaxian(galaxian::Variant, galaxian::Rotation, u8),
     /// Donkey Kong's board or Donkey Kong Jr.'s.
     Dkong(dkong::Variant),
-    /// Namco's three-Z80 boards (Galaga, Dig Dug, Xevious), and whether two of the set's ROMs are wired
+    /// Namco's three-Z80 boards (Galaga, Bosconian, Dig Dug, Xevious), and whether two of the set's ROMs are wired
     /// crosswise (two Xevious bootlegs).
     Galaga(galaga::Variant, bool),
     /// The boards of two Z80s: Time Pilot's, Pooyan's, Bomb Jack's and 1942's.
@@ -186,6 +186,7 @@ fn headline(board: Board) -> &'static str {
         Board::Dkong(dkong::Variant::RadarScope) => "Radar Scope",
         Board::Galaga(galaga::Variant::DigDug, _) => "Dig Dug",
         Board::Galaga(galaga::Variant::Xevious, _) => "Xevious",
+        Board::Galaga(galaga::Variant::Bosco, _) => "Bosconian",
         Board::Galaga(..) => "Galaga",
         Board::Pair(z80_pair::Variant::TimePilot) => "Time Pilot",
         Board::Pair(z80_pair::Variant::PowerSurge) => "Power Surge",
@@ -201,6 +202,7 @@ const HEADLINES: &[&str] = &[
     "Jr. Pac-Man",
     "Pengo",
     "Galaga",
+    "Bosconian",
     "Dig Dug",
     "Xevious",
     "Galaxian",
@@ -349,9 +351,9 @@ fn find_helpers(found: &Found, parent_zip: &dyn Fn(&str) -> Option<Archive>) -> 
         zip.read(place).ok()
     };
     variant
-        .helpers()
-        .iter()
-        .filter_map(|&(_, kind)| {
+        .helper_kinds()
+        .into_iter()
+        .filter_map(|kind| {
             let program = found
                 .archives
                 .iter()
@@ -622,6 +624,7 @@ impl Found {
             gfx: [get("gfx1"), get("gfx2"), get("gfx3"), get("gfx4")],
             proms: get("proms"),
             wave: get("namco"),
+            speech: get("52xx"),
             helpers: self.helpers.clone(),
         };
         if crossed {
@@ -747,6 +750,9 @@ mod tests {
                 Board::Galaga(galaga::Variant::DigDug | galaga::Variant::Xevious, _) => {
                     &["maincpu", "sub", "sub2", "gfx1", "gfx2", "gfx3", "gfx4", "proms", "namco"]
                 }
+                Board::Galaga(galaga::Variant::Bosco, _) => {
+                    &["maincpu", "sub", "sub2", "gfx1", "gfx2", "gfx3", "proms", "namco", "52xx"]
+                }
                 Board::Galaga(..) => &["maincpu", "sub", "sub2", "gfx1", "gfx2", "proms", "namco"],
                 Board::Pair(z80_pair::Variant::BombJack) => {
                     &["maincpu", "audiocpu", "fgtiles", "bgtiles", "sprites", "bgmaps"]
@@ -776,7 +782,7 @@ mod tests {
     fn the_known_boards_are_named_to_the_player() {
         assert_eq!(
             Refusal::Unknown.line(),
-            "Our arcade emulator can\u{2019}t play this one yet. Right now it plays Pac-Man, Ms. Pac-Man, Jr. Pac-Man, Pengo, Galaga, Dig Dug, Xevious, Galaxian, Scramble, Frogger, Amidar, Jump Bug, Donkey Kong, Donkey Kong Jr., Radar Scope, Time Pilot, Power Surge, Pooyan, Bomb Jack, 1942 and games on the same boards."
+            "Our arcade emulator can\u{2019}t play this one yet. Right now it plays Pac-Man, Ms. Pac-Man, Jr. Pac-Man, Pengo, Galaga, Bosconian, Dig Dug, Xevious, Galaxian, Scramble, Frogger, Amidar, Jump Bug, Donkey Kong, Donkey Kong Jr., Radar Scope, Time Pilot, Power Surge, Pooyan, Bomb Jack, 1942 and games on the same boards."
         );
         assert_eq!(
             Refusal::NeedsParent { parent: "mspacman".into() }.line(),

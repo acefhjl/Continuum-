@@ -1,4 +1,4 @@
-//! Namco's three-Z80 boards (Galaga, Dig Dug, Xevious) against MAME, live: each of cArcade's test programs
+//! Namco's three-Z80 boards (Galaga, Bosconian, Dig Dug, Xevious) against MAME, live: each of cArcade's test programs
 //! runs on the local reference MAME (built from source, never shipped) and on cArcade's board. Every
 //! frame's picture must match pixel for pixel, and the sound must follow MAME's where a case compares it.
 //! Then the committed reference files must be what MAME produced, so tests/galaga_board.rs, which runs

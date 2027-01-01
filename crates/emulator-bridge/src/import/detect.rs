@@ -1074,6 +1074,7 @@ const CARCADE_SETS: &[&str] = &[
     "galemp", "asideral", "pajaroes", "vueloesp", "phoenxp2", "batman2", "ladybugg",
     "jumpbug", "jumpbugb", "levers",
     "kingball", "kingballj",
+    "bosco", "bosco3", "bosco1", "bosco1o", "boscomd", "boscomdo",
     "galaga", "galagao", "galagamw", "galagamk", "galagamf", "xevious", "xeviousa", "xeviousb",
     "xeviousc", "xeviousd", "sxevious", "sxeviousj", "digdug", "digdug1", "digdugat", "digdugat1",
     "digsid", "gallag", "gatsbee", "nebulbee", "xevios", "battles2", "dzigzag",

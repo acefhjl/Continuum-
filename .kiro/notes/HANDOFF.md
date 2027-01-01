@@ -5,6 +5,14 @@ Paste this to start a new chat:
 > Continue Continuum (repo 2c2bhdhw9z-cell/Continuum-). Read `.kiro/steering/owner-rules.md`,
 > then `.kiro/notes/HANDOFF.md`, then carry on.
 
+## cArcade: Bosconian (1 January 2027, on master, in no install yet)
+
+- A variant of `src/galaga.rs` (its second 06xx and registers in `Bosco`, saved after the rest so the other boards'
+  save states are unchanged) and `src/namco_52xx.rs` for the voice. `docs/ARCADE_CORE.md`, "Bosconian", says what
+  isn't proved, the voice's stand-in above all, and why our stars' colours differ from MAME's.
+- Tests: the `b*` programs in `test-programs/galaga`, run by `galaga_board.rs` and `galaga_mame.rs`.
+- That was the last of the boards named for this round. Next by the plan: the 68000 (`tasks/arcade-2.json`, D1).
+
 ## cArcade: Time Pilot, Power Surge, Pooyan, Bomb Jack, 1942 (1 January 2027, on master, in no install yet)
 
 - `src/z80_pair.rs` and `z80_pair_sound.rs`; what proves them and what doesn't: `docs/ARCADE_CORE.md`, "Time Pilot,

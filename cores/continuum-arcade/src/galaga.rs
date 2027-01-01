@@ -1,12 +1,12 @@
-//! Namco's three-Z80 boards: Galaga (1981), Dig Dug (1982) and Xevious (1982), and Gatsbee's changed
+//! Namco's three-Z80 boards: Bosconian (1981), Galaga (1981), Dig Dug (1982) and Xevious (1982), and Gatsbee's changed
 //! Galaga board.
 //!
 //! Three Z80s at 3.072 MHz (the 18.432 MHz crystal / 6) share every memory and register; each has only its
 //! program ROM (0000h-3FFFh) to itself. The first runs the game and talks to the helper chips through the
 //! 06xx (`namco_io`), the second moves things, the third plays the sound: Pac-Man's own sound chip
-//! (`namco_wsg`), and on Galaga and Xevious the 54xx's explosions (`namco_54xx`).
+//! (`namco_wsg`), and on Galaga, Bosconian and Xevious the 54xx's explosions (`namco_54xx`).
 //!
-//! - **6800h-6807h** read a pair of DIP switches each (Galaga, Xevious); **6800h-681Fh** write the sound
+//! - **6800h-6807h** read a pair of DIP switches each (all but Dig Dug); **6800h-681Fh** write the sound
 //!   chip.
 //! - **6820h-6827h** is a latch of eight bits: the first Z80's interrupt (0) and the second's (1), given at
 //!   VBLANK and taken back by clearing the bit; the third's NMI, on while the bit is clear (2), at lines 64 and 192;
@@ -16,6 +16,10 @@
 //!   background picture, colours and flip.
 //! - Xevious scrolls two layers (D000h-D07Fh), and reads its ground map through a pair of address latches
 //!   and three ROMs (F000h).
+//! - Bosconian has a second 06xx (9000h, 9100h) for the second Z80, with another 50xx and the voice
+//!   (`namco_52xx`) behind it. It scrolls its playfield (9810h, 9820h) beside a radar strip, which its dots
+//!   (9800h-980Fh) are drawn over, and has its star field at 9830h-9840h and a latch of its own at 9870h-9877h: flip
+//!   (0), which stars (4, 5), the second 06xx's chips run (7). Its monitor is upright the usual way round.
 //! - Dig Dug keeps its high scores in a 64-byte ER2055 (B800h), which is the game's battery save.
 //!
 //! The picture is 288 x 224 on a monitor on its side, 60.606 times a second. It is drawn from the memories
@@ -26,11 +30,12 @@
 use serde::{Deserialize, Serialize};
 
 use crate::namco_54xx::{Explosions, Shapes};
-use crate::namco_io::{Kind, NamcoIo, Panel};
+use crate::namco_52xx;
+use crate::namco_io::{self, Kind, NamcoIo, Panel};
 use crate::namco_wsg::{self, Wsg};
 use crate::z80::{Bus, Z80};
 
-/// The picture as the player sees it, upright.
+/// The picture as the player sees it, upright (`Variant::size` has Bosconian's).
 pub const WIDTH: usize = 224;
 pub const HEIGHT: usize = 288;
 /// The raster's own way round.
@@ -70,6 +75,7 @@ pub enum Variant {
     Gallag,
     DigDug,
     Xevious,
+    Bosco,
 }
 
 impl Variant {
@@ -79,8 +85,26 @@ impl Variant {
             Variant::Galaga | Variant::Gatsbee => &[(0, Kind::C51), (3, Kind::C54)],
             Variant::Gallag => &[(0, Kind::C51)],
             Variant::DigDug => &[(0, Kind::C51), (1, Kind::C53)],
-            Variant::Xevious => &[(0, Kind::C51), (2, Kind::C50), (3, Kind::C54)],
+            Variant::Xevious | Variant::Bosco => &[(0, Kind::C51), (2, Kind::C50), (3, Kind::C54)],
         }
+    }
+
+    /// Bosconian's second 06xx's.
+    pub fn second_helpers(self) -> &'static [(u8, Kind)] {
+        if self == Variant::Bosco { &[(0, Kind::C50), (1, Kind::C52)] } else { &[] }
+    }
+
+    /// The kinds of helper chip the board has, each once.
+    pub fn helper_kinds(self) -> Vec<Kind> {
+        let mut kinds: Vec<Kind> = self.helpers().iter().chain(self.second_helpers()).map(|h| h.1).collect();
+        kinds.sort_by_key(|k| k.file().0);
+        kinds.dedup();
+        kinds
+    }
+
+    /// The picture's width and height as the player sees it.
+    pub fn size(self) -> (usize, usize) {
+        if self == Variant::Bosco { (NATIVE_W, NATIVE_H) } else { (WIDTH, HEIGHT) }
     }
 
     fn galaga(self) -> bool {
@@ -94,6 +118,7 @@ impl Variant {
                 &[(0x8000, 0x800), (0x8800, 0x400), (0x9000, 0x400), (0x9800, 0x400)]
             }
             Variant::DigDug => &[(0x8000, 0x800), (0x8800, 0x400), (0x9000, 0x400), (0x9800, 0x400)],
+            Variant::Bosco => &[(0x7800, 0x1800)],
             Variant::Xevious => {
                 &[(0x7800, 0x800), (0x8000, 0x800), (0x9000, 0x800), (0xA000, 0x800), (0xB000, 0x2000)]
             }
@@ -113,6 +138,8 @@ pub struct Roms {
     pub proms: Vec<u8>,
     /// The sound chip's waveforms.
     pub wave: Vec<u8>,
+    /// Bosconian's speech.
+    pub speech: Vec<u8>,
     /// The helper chips' own programs, the ones the game's files have.
     pub helpers: Vec<(Kind, Vec<u8>)>,
 }
@@ -146,12 +173,13 @@ struct Rom {
     tile_pens: Vec<u32>,
     sprite_pens: Vec<u32>,
     star_pens: [u32; 64],
-    /// Dig Dug's background pictures; Xevious's ground map ROMs.
+    /// Dig Dug's background pictures; Xevious's ground map ROMs; Bosconian's radar dots.
     map: Vec<u8>,
     wave: [u8; 256],
     /// Which 1 KB pages of the address space are memory.
     is_ram: [bool; 64],
     shapes: Shapes,
+    voice_shapes: namco_52xx::Shapes,
 }
 
 const CLEAR: u32 = 0xFF00_0000;
@@ -207,6 +235,19 @@ struct Stars {
     sets: [u8; 2],
 }
 
+/// What only Bosconian's board has.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Bosco {
+    /// The second 06xx, which the second Z80 works.
+    io: NamcoIo,
+    nmi: bool,
+    /// Each radar dot's shape and ninth bit of place.
+    dots: [u8; 16],
+    star_control: u8,
+    stars_on: bool,
+    voice: namco_52xx::Voice,
+}
+
 /// The board but for its Z80s.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Hw {
@@ -246,6 +287,9 @@ struct Hw {
     /// The frame's start and the next of its events.
     frame_start: u64,
     event: u8,
+    /// Apart from the rest in a save state, so that the other boards' stay as they were.
+    #[serde(skip)]
+    bosco: Option<Box<Bosco>>,
 }
 
 /// One Z80 and its clock.
@@ -276,7 +320,7 @@ fn level(v: f64) -> u32 {
 }
 
 /// The one 32-byte palette PROM Galaga and Dig Dug have, as Pac-Man's.
-fn palette(prom: &[u8]) -> Vec<u32> {
+pub fn palette(prom: &[u8]) -> Vec<u32> {
     prom[..32]
         .iter()
         .map(|&v| {
@@ -286,6 +330,18 @@ fn palette(prom: &[u8]) -> Vec<u32> {
             r << 16 | g << 8 | b
         })
         .collect()
+}
+
+/// The stars' two bits a gun, through 470 and 220 ohm; red and green's third resistor, 1 kohm, has nothing on it
+/// and pulls down.
+pub fn star_pens() -> [u32; 64] {
+    std::array::from_fn(|i| {
+        let i = i as u8;
+        let red = level(gun(i & 3, &[470.0, 220.0], 1e-3));
+        let green = level(gun(i >> 2 & 3, &[470.0, 220.0], 1e-3));
+        let blue = level(gun(i >> 4 & 3, &[470.0, 220.0], 0.0));
+        red << 16 | green << 8 | blue
+    })
 }
 
 /// A pen of a two-bit tile or sprite: the planes sit four pixels apart in a byte.
@@ -314,12 +370,13 @@ fn sprite_byte(x: usize, y: usize) -> usize {
     (x >> 2) * 8 + (y & 7) + if y >= 8 { 32 } else { 0 }
 }
 
-fn sprites_2bpp(rom: &[u8]) -> Vec<u8> {
+/// `turn`: which of the four columns comes first.
+fn sprites_2bpp(rom: &[u8], turn: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(rom.len() * 4);
     for s in rom.chunks_exact(64) {
         for y in 0..16 {
             for x in 0..16 {
-                out.push(two_bits(s[sprite_byte(x, y)], x & 3));
+                out.push(two_bits(s[sprite_byte((x + 4 * turn) & 15, y)], x & 3));
             }
         }
     }
@@ -369,6 +426,7 @@ impl Rom {
             wave,
             is_ram,
             shapes: Shapes::default(),
+            voice_shapes: namco_52xx::Shapes::default(),
         };
         let p = &roms.proms;
         match variant {
@@ -377,22 +435,34 @@ impl Rom {
                 need("the sprites", &roms.gfx[1], 0x2000)?;
                 need("the colour PROMs", p, 0x220)?;
                 r.text = tiles_2bpp(&roms.gfx[0], true);
-                r.sprites = sprites_2bpp(&roms.gfx[1][..0x2000]);
+                r.sprites = sprites_2bpp(&roms.gfx[1][..0x2000], 0);
                 let rgb = palette(p);
                 let pens = |from: &[u8], base: usize, clear: u8| -> Vec<u32> {
                     from.iter().map(|&v| if v & 15 == clear { CLEAR } else { rgb[usize::from(v & 15) + base] }).collect()
                 };
                 r.text_pens = pens(&p[0x20..0x120], 16, 15);
                 r.sprite_pens = pens(&p[0x120..0x220], 0, 15);
-                // The stars' two bits a gun, through 470 and 220 ohm; red and green's third resistor, 1 kohm,
-                // has nothing on it and pulls down.
-                for (i, c) in r.star_pens.iter_mut().enumerate() {
-                    let i = i as u8;
-                    let red = level(gun(i & 3, &[470.0, 220.0], 1e-3));
-                    let green = level(gun(i >> 2 & 3, &[470.0, 220.0], 1e-3));
-                    let blue = level(gun(i >> 4 & 3, &[470.0, 220.0], 0.0));
-                    *c = red << 16 | green << 8 | blue;
-                }
+                r.star_pens = star_pens();
+            }
+            Variant::Bosco => {
+                need("the tiles", &roms.gfx[0], 0x1000)?;
+                need("the sprites", &roms.gfx[1], 0x1000)?;
+                need("the radar dots", &roms.gfx[2], 0x100)?;
+                need("the colour PROMs", p, 0x120)?;
+                r.text = tiles_2bpp(&roms.gfx[0][..0x1000], false);
+                r.sprites = sprites_2bpp(&roms.gfx[1][..0x1000], 1);
+                r.map = roms.gfx[2][..0x100].to_vec();
+                let rgb = palette(p);
+                // One PROM for both, with the tiles' colours in the palette's second half.
+                let pens = |base: usize| -> Vec<u32> {
+                    p[0x20..0x120].iter().map(|&v| if v & 15 == 15 { CLEAR } else { rgb[usize::from(v & 15) + base] }).collect()
+                };
+                r.text_pens = pens(16);
+                r.sprite_pens = pens(0);
+                // The radar dots'. (MAME's stars slip four places into these on this board alone: its star code counts
+                // pens from where the other boards' stars start. The chip and its resistors are the same on all.)
+                r.tile_pens = (0..4).map(|i| rgb[31 - i]).collect();
+                r.star_pens = star_pens();
             }
             Variant::DigDug => {
                 need("the letters", &roms.gfx[0], 0x800)?;
@@ -401,7 +471,7 @@ impl Rom {
                 need("the pictures", &roms.gfx[3], 0x1000)?;
                 need("the colour PROMs", p, 0x220)?;
                 r.text = tiles_1bpp(&roms.gfx[0][..0x800], true);
-                r.sprites = sprites_2bpp(&roms.gfx[1][..0x4000]);
+                r.sprites = sprites_2bpp(&roms.gfx[1][..0x4000], 0);
                 r.tiles = tiles_2bpp(&roms.gfx[2][..0x1000], false);
                 r.map = roms.gfx[3][..0x1000].to_vec();
                 let rgb = palette(p);
@@ -520,15 +590,25 @@ impl Bus for View<'_> {
 }
 
 impl Hw {
-    fn new(variant: Variant, helpers: &[(Kind, Vec<u8>)]) -> Hw {
-        let chips = variant
-            .helpers()
-            .iter()
-            .map(|&(line, kind)| {
+    fn new(variant: Variant, helpers: &[(Kind, Vec<u8>)], speech: &[u8]) -> Hw {
+        let chips = |list: &[(u8, Kind)]| {
+            list.iter().map(|&(line, kind)| {
                 let program = helpers.iter().find(|(k, _)| *k == kind).map(|(_, p)| p.clone());
                 (line, kind, program)
             })
-            .collect();
+            .collect::<Vec<_>>()
+        };
+        // The second 06xx is clocked at 6 kHz, about once a line.
+        let bosco = (variant == Variant::Bosco).then(|| {
+            Box::new(Bosco {
+                io: NamcoIo::with(chips(variant.second_helpers()), namco_io::CYCLES_PER_06XX * 8, speech),
+                nmi: false,
+                dots: [0; 16],
+                star_control: 0,
+                stars_on: false,
+                voice: namco_52xx::Voice::default(),
+            })
+        });
         Hw {
             variant,
             ram: vec![0; 0xD000 - 0x7800],
@@ -543,7 +623,7 @@ impl Hw {
             map_at: [0; 2],
             earom: Earom { bytes: vec![0xFF; 64], address: 0, data: 0, control: 0 },
             stars: Stars { on: false, shift: 0x7FFF, before: 0, after: 0, sets: [0; 2] },
-            io: NamcoIo::new(chips),
+            io: NamcoIo::new(chips(variant.helpers())),
             nmi: false,
             ports: Ports::default(),
             watchdog: if variant == Variant::DigDug { 3 * u64::from(CPU_HZ) } else { 8 },
@@ -555,6 +635,7 @@ impl Hw {
             noise_out: Vec::new(),
             frame_start: 0,
             event: 0,
+            bosco,
         }
     }
 
@@ -584,6 +665,14 @@ impl Hw {
                 self.io.read()
             }
             0x7100 => self.io.control(),
+            0x9000..=0x9100 if self.bosco.is_some() => {
+                let b = self.bosco.as_mut().expect("just checked");
+                if addr == 0x9100 {
+                    return b.io.control();
+                }
+                b.nmi |= b.io.run_until(at, Panel::default());
+                b.io.read()
+            }
             0xB800..=0xB83F if self.variant == Variant::DigDug => self.earom.data,
             0xF000..=0xFFFF if self.variant == Variant::Xevious => self.ground_map(rom, addr & 1 != 0),
             _ => 0,
@@ -611,6 +700,11 @@ impl Hw {
                     self.nmi |= self.io.run_until(at, panel);
                 }
                 self.latch = (self.latch & !(1 << bit)) | u8::from(on) << bit;
+                if let (Some(b), 3) = (&mut self.bosco, bit) {
+                    // While the second Z80 is held, its 06xx's NMIs are lost on it.
+                    b.nmi |= b.io.run_until(at, panel);
+                    b.nmi &= on;
+                }
                 match bit {
                     0 if !on => self.main_irq = None,
                     1 if !on => self.sub_irq = None,
@@ -627,6 +721,7 @@ impl Hw {
                 let panel = self.panel();
                 self.nmi |= self.io.write_control(at, val, panel);
             }
+            0x9000..=0x98FF if self.bosco.is_some() => self.store_bosco(addr, val, at),
             0xA000..=0xA007 => self.video_latch = (self.video_latch & !(1 << bit)) | u8::from(on) << bit,
             0xB800..=0xB83F if self.variant == Variant::DigDug => {
                 self.earom.address = (addr & 0x3F) as u8;
@@ -642,6 +737,30 @@ impl Hw {
                 }
             }
             0xF000..=0xFFFF if self.variant == Variant::Xevious => self.map_at[usize::from(addr & 1)] = val,
+            _ => {}
+        }
+    }
+
+    /// Bosconian's own registers.
+    fn store_bosco(&mut self, addr: u16, val: u8, at: u64) {
+        let Some(b) = &mut self.bosco else { return };
+        let panel = Panel::default();
+        match addr {
+            0x9000..=0x90FF => b.nmi |= b.io.write(at, val, panel),
+            0x9100 => b.nmi |= b.io.write_control(at, val, panel),
+            0x9800..=0x980F => b.dots[usize::from(addr & 15)] = val,
+            0x9810 => self.scroll[0] = u16::from(val),
+            0x9820 => self.scroll[2] = u16::from(val),
+            0x9830 => b.star_control = val,
+            // Any write lights the stars, for good.
+            0x9840 => b.stars_on = true,
+            0x9870..=0x9877 => {
+                let (bit, on) = (addr & 7, val & 1);
+                self.video_latch = (self.video_latch & !(1 << bit)) | on << bit;
+                if bit == 7 {
+                    b.nmi |= b.io.hold(at, on == 0, panel);
+                }
+            }
             _ => {}
         }
     }
@@ -681,13 +800,23 @@ impl Hw {
     /// The explosions up to (not including) 48 kHz sample `upto`, with the 54xx's outputs as they changed.
     fn noise_until(&mut self, rom: &Rom, upto: u64) {
         const STEP: u64 = CPU_HZ as u64 / namco_wsg::RATE as u64 * 4;
-        let changes = std::mem::take(&mut self.io.noise);
+        let mut changes = std::mem::take(&mut self.io.noise);
+        if let Some(b) = &mut self.bosco {
+            changes.append(&mut b.io.noise);
+            changes.sort_by_key(|c| c.at);
+        }
         let mut next = changes.iter().peekable();
         while self.noise_made < upto {
             while let Some(c) = next.next_if(|c| c.at <= self.noise_made * STEP) {
-                self.explosions.set(c.output, c.level);
+                match &mut self.bosco {
+                    Some(b) if c.output == namco_52xx::OUTPUT => b.voice.level = c.level,
+                    _ => self.explosions.set(c.output, c.level),
+                }
             }
-            self.noise_out.push(self.explosions.sample(&rom.shapes));
+            self.noise_out.push(match &mut self.bosco {
+                Some(b) => self.explosions.sample_with(b.voice.sample(&rom.voice_shapes), &rom.shapes),
+                None => self.explosions.sample(&rom.shapes),
+            });
             self.noise_made += 1;
         }
         self.io.noise = next.copied().collect();
@@ -696,9 +825,22 @@ impl Hw {
     /// The first line starts: the star field takes its settings for the frame.
     fn first_line(&mut self) {
         self.io.vblank(false);
+        // How many steps early or late the generator starts, which slides the stars sideways.
+        const SLIDE: [i32; 8] = [0, 1, 2, 3, -4, -3, -2, -1];
+        if let Some(b) = &self.bosco {
+            // The same for up and down, in lines before the picture and after it.
+            const BEFORE: [i32; 8] = [22, 23, 22, 23, 19, 20, 20, 22];
+            const AFTER: [u32; 8] = [10, 10, 12, 12, 9, 9, 10, 9];
+            let (across, down) = (usize::from(b.star_control & 7), usize::from(b.star_control >> 3 & 7));
+            self.stars = Stars {
+                on: b.stars_on,
+                shift: if b.stars_on { self.stars.shift } else { 0x7FFF },
+                before: (BEFORE[down] * 256 + SLIDE[across]) as u32,
+                after: AFTER[down] * 256,
+                sets: [self.video_latch >> 4 & 1, self.video_latch >> 5 & 1 | 2],
+            };
+        }
         if self.variant.galaga() {
-            // How many steps early or late the generator starts, which slides the stars sideways.
-            const SLIDE: [i32; 8] = [0, 1, 2, 3, -4, -3, -2, -1];
             let v = self.video_latch;
             self.stars = Stars {
                 on: v & 0x20 != 0,
@@ -723,7 +865,7 @@ impl Galaga {
         let cpu = || Cpu { z80: Z80::new(), now: PHASE };
         Ok(Galaga {
             cpus: [cpu(), cpu(), cpu()],
-            hw: Hw::new(variant, &roms.helpers),
+            hw: Hw::new(variant, &roms.helpers, &roms.speech),
             rom,
             video: vec![0; WIDTH * HEIGHT],
             native: vec![0; NATIVE_W * NATIVE_H],
@@ -766,6 +908,11 @@ impl Galaga {
         let hw = &mut self.hw;
         hw.io.hold(at, true, panel);
         hw.io.reset();
+        if let Some(b) = &mut hw.bosco {
+            b.io.hold(at, true, panel);
+            b.io.reset();
+            b.nmi = false;
+        }
         hw.latch = 0;
         hw.video_latch = 0;
         hw.bank = 0;
@@ -832,6 +979,12 @@ impl Galaga {
                 cpu.z80.nmi();
             }
         }
+        if let (1, Some(b)) = (n, &mut self.hw.bosco) {
+            b.nmi |= b.io.run_until(start.saturating_sub(1), Panel::default());
+            if std::mem::take(&mut b.nmi) {
+                cpu.z80.nmi();
+            }
+        }
         if n == 2 && self.hw.sound_nmi.take_if(|at| *at < start).is_some() {
             cpu.z80.nmi();
         }
@@ -860,6 +1013,11 @@ impl Galaga {
         }
         self.render();
         self.hw.nmi |= self.hw.io.run_until(end, panel);
+        let running = self.hw.latch & 8 != 0;
+        if let Some(b) = &mut self.hw.bosco {
+            b.nmi |= b.io.run_until(end, panel);
+            b.nmi &= running;
+        }
         self.hw.wsg_until(&self.rom, end / CYCLES_PER_WSG);
         self.hw.noise_until(&self.rom, end / CYCLES_PER_WSG / 4);
         let wsg = std::mem::take(&mut self.hw.wsg_out);
@@ -891,6 +1049,7 @@ impl Galaga {
     fn flipped(&self) -> bool {
         match self.hw.variant {
             Variant::Xevious => self.hw.flip,
+            Variant::Bosco => self.hw.video_latch & 1 == 0,
             _ => self.hw.video_latch & 0x80 != 0,
         }
     }
@@ -912,6 +1071,11 @@ impl Galaga {
                 self.xevious_sprites();
                 self.xevious_layer(false);
             }
+            Variant::Bosco => {
+                self.render_bosco();
+                self.video.copy_from_slice(&self.native);
+                return;
+            }
         }
         // Turned a quarter clockwise: the raster's left edge is the screen's top.
         for (y, row) in self.video.chunks_exact_mut(WIDTH).enumerate() {
@@ -924,6 +1088,11 @@ impl Galaga {
     /// The 05xx: a 16-bit shift register steps once a pixel, and shows a star wherever it holds one of a
     /// few patterns. It runs a little short of or past a whole round each frame, which makes the stars scroll.
     fn draw_stars(&mut self) {
+        // Where its first column falls, and how many of its 256 are shown.
+        let (left, shown) = match self.hw.variant {
+            Variant::Bosco => (if self.flipped() { 64 } else { 0 }, 224),
+            _ => (16, 256),
+        };
         let s = &mut self.hw.stars;
         if !s.on {
             return;
@@ -938,11 +1107,11 @@ impl Galaga {
         }
         for y in 0..NATIVE_H {
             for x in 0..256 {
-                if v & 0xFA14 == 0x7800 {
+                if v & 0xFA14 == 0x7800 && x < shown {
                     let set = (v >> 10 & 1) << 1 | v >> 8 & 1;
                     if s.sets.contains(&(set as u8)) {
                         let colour = !(v >> 5 & 7 | v << 3 & 0x18 | v << 2 & 0x20) & 0x3F;
-                        self.native[y * NATIVE_W + 16 + x] = self.rom.star_pens[usize::from(colour)];
+                        self.native[y * NATIVE_W + left + x] = self.rom.star_pens[usize::from(colour)];
                     }
                 }
                 step(&mut v);
@@ -952,6 +1121,78 @@ impl Galaga {
             step(&mut v);
         }
         s.shift = v;
+    }
+
+    /// Bosconian's picture: the playfield's 224 columns, then the radar's 64, which the board shows three pixels
+    /// to the left, over the playfield's last three.
+    fn render_bosco(&mut self) {
+        let flip = self.flipped();
+        let field = if flip { (64, 288) } else { (0, 224) };
+        self.draw_stars();
+        // Six sprites, at the end of the two halves of the radar's memory.
+        for i in 0..6 {
+            let at = 0x83D4 - 0x7800 + 2 * i;
+            let (r, more) = (&self.hw.ram, at + 0x800);
+            let (what, across, down, colour) = (r[at], r[at + 1], r[more], r[more + 1]);
+            let sx = i32::from(across) - 2 + if flip { 31 } else { 0 };
+            let sy = 224 - i32::from(down);
+            self.sprite(usize::from(what >> 2), usize::from(colour & 0x3F), 4, what & 1 != 0, what & 2 != 0, sx, sy, field);
+        }
+        let [sx, _, sy, _] = self.hw.scroll.map(usize::from);
+        for y in 0..NATIVE_H {
+            // The picture starts at the raster's line 16.
+            let line = y + 16;
+            for x in 0..NATIVE_W {
+                let ours = (field.0 as usize..field.1 as usize).contains(&x);
+                // Where that is in the layer, which a flipped screen turns round as a whole.
+                let (cells, wide, lx, ly) = if ours {
+                    let (lx, ly) = if flip { (!(x + 480 - sx), !(line + 256 - sy)) } else { (x + sx, line + sy) };
+                    (0x8400 - 0x7800, 32, lx & 255, ly & 255)
+                } else {
+                    let (lx, ly) = if flip { (!(x + 32), !line) } else { (x, line) };
+                    (0x8000 - 0x7800, 32, lx & 63, ly & 255)
+                };
+                let cell = cells + (ly >> 3) * wide + (lx >> 3);
+                let (code, attr) = (usize::from(self.hw.ram[cell]), self.hw.ram[cell + 0x800]);
+                let px = if attr & 0x40 == 0 { lx & 7 ^ 7 } else { lx & 7 };
+                let py = if attr & 0x80 != 0 { ly & 7 ^ 7 } else { ly & 7 };
+                let p = self.rom.text[code * 64 + py * 8 + px];
+                let pen = self.rom.text_pens[usize::from(attr & 0x3F) * 4 + usize::from(p)];
+                if pen != CLEAR {
+                    self.native[y * NATIVE_W + x] = pen;
+                }
+            }
+        }
+        self.radar_dots(flip);
+        for row in self.native.chunks_exact_mut(NATIVE_W) {
+            if flip {
+                row.copy_within(0..64, 3);
+                row[..3].fill(0);
+            } else {
+                row.copy_within(224.., 221);
+                row[285..].fill(0);
+            }
+        }
+    }
+
+    /// The shots and the radar's ships: twelve dots of 4 x 4, in one of eight shapes.
+    fn radar_dots(&mut self, flip: bool) {
+        let Some(b) = &self.hw.bosco else { return };
+        for i in 4..16 {
+            let attr = b.dots[i];
+            let at = 0x83F0 - 0x7800 + i;
+            let (across, down) = (self.hw.ram[at], self.hw.ram[at + 0x800]);
+            let left = i32::from(across) + if attr & 1 == 0 { 256 } else { 0 } - if flip { 3 } else { 2 };
+            let top = 235 - i32::from(down) + if flip { 2 } else { 0 };
+            let shape = &self.rom.map[usize::from(attr >> 1 & 7 ^ 7) * 16..][..16];
+            for (n, &v) in shape.iter().enumerate() {
+                let n = if flip { n } else { 15 - n } as i32;
+                let (x, y) = (left + (n & 3), top + (n >> 2));
+                if v & 4 == 0 && (0..NATIVE_W as i32).contains(&x) && (0..NATIVE_H as i32).contains(&y) {
+                    self.native[y as usize * NATIVE_W + x as usize] = self.rom.tile_pens[usize::from(v & 3)];
+                }
+            }
+        }
     }
 
     /// Draws a sprite's 16 x 16 pixels with its top left at (sx, sy), between columns `from` and `to`.
@@ -1182,9 +1423,13 @@ impl Galaga {
     }
 
     /// How much memory these boards share with the app, in the layout RetroAchievements numbers it by (measured,
-    /// tests/shared_memory.rs).
+    /// tests/shared_memory.rs). FinalBurn Neo shares none of Bosconian's, so that one's is ours: as the Z80s see it.
     pub fn shared_size(&self) -> usize {
-        if self.hw.variant == Variant::Xevious { 0x5800 } else { 0x1400 }
+        match self.hw.variant {
+            Variant::Xevious => 0x5800,
+            Variant::Bosco => 0x1800,
+            _ => 0x1400,
+        }
     }
 
     /// The board's memories and where each sits in the shared memory.
@@ -1194,6 +1439,7 @@ impl Galaga {
             Variant::Xevious => {
                 &[(0, 0x7800, 0x1000), (0x1800, 0x9000, 0x800), (0x2800, 0xA000, 0x800), (0x3800, 0xB000, 0x2000)]
             }
+            Variant::Bosco => &[(0, 0x7800, 0x1800)],
             _ => &[(0, 0x8000, 0xC00), (0xC00, 0x9000, 0x400), (0x1000, 0x9800, 0x400)],
         };
         let (mut rest, mut at) = (self.hw.ram.as_mut_slice(), 0x7800);
@@ -1213,17 +1459,27 @@ impl Galaga {
 
     /// A save state: the Z80s and the board, bincode.
     pub fn save_state(&self) -> Vec<u8> {
-        bincode::serialize(&(&self.cpus, &self.hw)).expect("a board state always serialises")
+        let mut out = bincode::serialize(&(&self.cpus, &self.hw)).expect("a board state always serialises");
+        if let Some(b) = &self.hw.bosco {
+            bincode::serialize_into(&mut out, b).expect("a board state always serialises");
+        }
+        out
     }
 
     /// Restores `save_state`'s bytes. On an error the board is unchanged.
     pub fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
-        let (cpus, mut hw): ([Cpu; 3], Hw) =
-            bincode::deserialize(data).map_err(|e| format!("not a Galaga, Dig Dug or Xevious board state: {e}"))?;
+        let bad = |e| format!("not a Galaga, Bosconian, Dig Dug or Xevious board state: {e}");
+        let mut data = data;
+        let (cpus, mut hw): ([Cpu; 3], Hw) = bincode::deserialize_from(&mut data).map_err(bad)?;
         if hw.variant != self.hw.variant || hw.ram.len() != self.hw.ram.len() || hw.earom.bytes.len() != 64 {
             return Err("that state is from a different board".into());
         }
         hw.io.take_programs(&self.hw.io)?;
+        if let Some(ours) = &self.hw.bosco {
+            let mut b: Box<Bosco> = bincode::deserialize_from(&mut data).map_err(bad)?;
+            b.io.take_programs(&ours.io)?;
+            hw.bosco = Some(b);
+        }
         self.cpus = cpus;
         self.hw = hw;
         Ok(())

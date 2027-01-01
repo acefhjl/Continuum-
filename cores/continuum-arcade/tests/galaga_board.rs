@@ -1,4 +1,4 @@
-//! Namco's three-Z80 boards (Galaga, Dig Dug, Xevious) against MAME's recorded runs, everywhere (no MAME
+//! Namco's three-Z80 boards (Galaga, Bosconian, Dig Dug, Xevious) against MAME's recorded runs, everywhere (no MAME
 //! needed): each of cArcade's test programs (test-programs/galaga) runs on cArcade's board, and every
 //! frame's picture must hash to what MAME 0.289 drew for the same program, and the sound measure as
 //! MAME's did, recorded in tests/references/galaga by tests/galaga_mame.rs.
@@ -7,7 +7,8 @@
 //! bank of letters (gbank), the three Z80s' interrupts, reset line and watchdog and the switches (gcpus),
 //! the helper chips behind the 06xx (gio, ddio, xvio), the sound chip and the explosions' filters
 //! (gsound), Dig Dug's picture and its kept memory (ddvideo, ddio), and Xevious's layers, sprites and ground
-//! map (xvideo, xvio).
+//! map (xvideo, xvio). Bosconian has its own: its playfield, radar, sprites and dots (btiles), its stars at
+//! every speed (bstars), its two 06xxs with a chip for each Z80 (bio), and its voice and mixer (bsound).
 //!
 //! Also: save states round-trip mid-run, and the committed programs are what their sources assemble to.
 

@@ -1,10 +1,11 @@
-//! The input side of Namco's three-Z80 boards (Galaga, Dig Dug, Xevious): the 06xx, a small bus
+//! The input side of Namco's three-Z80 boards (Galaga, Bosconian, Dig Dug, Xevious): the 06xx, a small bus
 //! controller, and the helper chips behind it, each a Fujitsu MB88 (`mb88`) with its own program:
 //!
 //! - **51xx**: reads the sticks, buttons and coins, keeps the credits and debounces the starts.
 //! - **53xx** (Dig Dug): reads the DIP switches.
-//! - **50xx** (Xevious): keeps a score of its own, which the game checks as copy protection.
-//! - **54xx** (Galaga, Xevious): the explosions, as three 4-bit noise outputs (`namco_54xx`).
+//! - **50xx** (Bosconian's two, Xevious): keeps a score of its own, which the game checks as copy protection.
+//! - **52xx** (Bosconian): the voice (`namco_52xx`).
+//! - **54xx** (Galaga, Bosconian, Xevious): the explosions, as three 4-bit noise outputs (`namco_54xx`).
 //!
 //! The main Z80 writes a command to the 06xx: which chips (bits 0-3), read or write (bit 4), and
 //! how fast (bits 5-7). From then on the 06xx pulses the chips' interrupt pins and the Z80's NMI
@@ -21,11 +22,12 @@
 use serde::{Deserialize, Serialize};
 
 use crate::mb88::{Mb88, Pins};
+use crate::namco_52xx::Speech;
 
 /// Main Z80 cycles to one MB88 instruction cycle.
 const CYCLES_PER_MB88: u64 = 12;
 /// Main Z80 cycles to one tick of the 06xx's 48 kHz clock.
-const CYCLES_PER_06XX: u64 = 64;
+pub const CYCLES_PER_06XX: u64 = 64;
 
 /// Which helper chip sits on each of the 06xx's four select lines.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +36,7 @@ pub enum Kind {
     C51,
     C53,
     C54,
+    C52,
 }
 
 impl Kind {
@@ -44,6 +47,7 @@ impl Kind {
             Kind::C51 => ("51xx.bin", 0x400, "namco51"),
             Kind::C53 => ("53xx.bin", 0x400, "namco53"),
             Kind::C54 => ("54xx.bin", 0x400, "namco54"),
+            Kind::C52 => ("52xx.bin", 0x400, "namco52"),
         }
     }
 
@@ -54,6 +58,7 @@ impl Kind {
             Kind::C51 => 0xC2F5_7EF8,
             Kind::C53 => 0xB326_FECB,
             Kind::C54 => 0xEE73_57E0,
+            Kind::C52 => 0x3257_D11E,
         }
     }
 }
@@ -70,7 +75,7 @@ pub struct Panel {
     pub mode: u8,
 }
 
-/// One change of the 54xx's outputs: when, which (0-2) and the 4-bit level.
+/// One change of the sound helpers' outputs: when, which (0-2 the 54xx's, 3 the 52xx's) and the 4-bit level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Noise {
     pub at: u64,
@@ -105,6 +110,7 @@ impl Pins for Wired<'_> {
             Kind::C50 | Kind::C54 => self.latches.command >> 4,
             // K0 isn't connected.
             Kind::C53 => (self.panel.mode & 7) << 1,
+            Kind::C52 => unreachable!("namco_52xx wires its own"),
         }
     }
 
@@ -158,6 +164,8 @@ enum Brain {
         rom: Vec<u8>,
     },
     StandIn(StandIn),
+    /// The 52xx, whichever of the two it has.
+    Speech(Box<Speech>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -170,8 +178,9 @@ struct Chip {
 }
 
 impl Chip {
-    fn new(kind: Kind, rom: Option<Vec<u8>>) -> Chip {
+    fn new(kind: Kind, rom: Option<Vec<u8>>, samples: &[u8]) -> Chip {
         let brain = match rom {
+            rom if kind == Kind::C52 => Brain::Speech(Box::new(Speech::new(rom, samples.to_vec()))),
             Some(rom) => {
                 // The 50xx is the MB8842 with twice the program and memory of the others.
                 let cpu = if kind == Kind::C50 { Mb88::new(11, 7) } else { Mb88::new(10, 6) };
@@ -186,6 +195,7 @@ impl Chip {
         match &mut self.brain {
             Brain::Program { cpu, .. } => cpu.reset(),
             Brain::StandIn(s) => *s = StandIn::new(self.kind),
+            Brain::Speech(s) => s.reset(),
         }
     }
 
@@ -207,6 +217,7 @@ impl Chip {
                     s.run_until(t, noise);
                 }
             }
+            Brain::Speech(s) => s.run_until(t, held, noise),
         }
     }
 
@@ -214,6 +225,7 @@ impl Chip {
         let was = std::mem::replace(&mut self.selected, on);
         match &mut self.brain {
             Brain::Program { cpu, .. } => cpu.set_irq(on),
+            Brain::Speech(s) => s.select(on),
             // The stand-in puts the next byte out between two of the Z80's reads, as the real chip does.
             Brain::StandIn(s) => {
                 if was && !on && !held && self.latches.reading {
@@ -230,6 +242,10 @@ impl Chip {
             Kind::C51 => self.latches.out = val,
             Kind::C50 | Kind::C54 => self.latches.command = val,
             Kind::C53 => return,
+            Kind::C52 => {}
+        }
+        if let Brain::Speech(s) = &mut self.brain {
+            s.write(at, val, held);
         }
         if let (Brain::StandIn(s), false) = (&mut self.brain, held) {
             s.command(at, val);
@@ -237,7 +253,7 @@ impl Chip {
     }
 
     fn read(&self) -> u8 {
-        if self.kind == Kind::C54 {
+        if matches!(self.kind, Kind::C52 | Kind::C54) {
             0xFF
         } else {
             self.latches.out
@@ -248,6 +264,9 @@ impl Chip {
 /// The 06xx and the chips it serves.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NamcoIo {
+    /// Main Z80 cycles to a tick of the 06xx's clock.
+    #[serde(skip)]
+    tick: u64,
     chips: Vec<(u8, Chip)>,
     control: u8,
     /// When the 06xx's clock next changes level, while it runs.
@@ -261,15 +280,21 @@ pub struct NamcoIo {
     /// The board's reset line holds the chips.
     held: bool,
     now: u64,
-    /// The 54xx's changes not turned into sound yet.
+    /// The sound outputs' changes not turned into sound yet.
     pub noise: Vec<Noise>,
 }
 
 impl NamcoIo {
     /// `chips`: each chip's select line, what it is, and its program if the game's files have it.
     pub fn new(chips: Vec<(u8, Kind, Option<Vec<u8>>)>) -> NamcoIo {
+        NamcoIo::with(chips, CYCLES_PER_06XX, &[])
+    }
+
+    /// The same, with a clock of `tick` main Z80 cycles and the 52xx's sample ROMs.
+    pub fn with(chips: Vec<(u8, Kind, Option<Vec<u8>>)>, tick: u64, samples: &[u8]) -> NamcoIo {
         NamcoIo {
-            chips: chips.into_iter().map(|(line, kind, rom)| (line, Chip::new(kind, rom))).collect(),
+            tick,
+            chips: chips.into_iter().map(|(line, kind, rom)| (line, Chip::new(kind, rom, samples))).collect(),
             control: 0,
             edge: None,
             half: 0,
@@ -284,11 +309,13 @@ impl NamcoIo {
 
     /// The chips' programs aren't in a save state: they come from the board they're loaded into.
     pub fn take_programs(&mut self, from: &NamcoIo) -> Result<(), String> {
+        self.tick = from.tick;
         let same = self.chips.len() == from.chips.len();
         for ((_, a), (_, b)) in self.chips.iter_mut().zip(&from.chips) {
             match (&mut a.brain, &b.brain) {
                 (Brain::Program { rom, .. }, Brain::Program { rom: ours, .. }) if a.kind == b.kind => rom.clone_from(ours),
                 (Brain::StandIn(_), Brain::StandIn(_)) if a.kind == b.kind => {}
+                (Brain::Speech(a), Brain::Speech(b)) => a.take_roms(b)?,
                 _ => return Err("that state was saved with other helper chips".into()),
             }
         }
@@ -327,6 +354,7 @@ impl NamcoIo {
                             s.frames = s.frames.wrapping_add(1);
                         }
                     }
+                    Brain::Speech(_) => {}
                 }
             }
         }
@@ -397,8 +425,8 @@ impl NamcoIo {
             if self.hold_back {
                 self.nmi = false;
             }
-            self.half = (CYCLES_PER_06XX / 2) << (val >> 5);
-            self.edge = Some((at / CYCLES_PER_06XX + 1) * CYCLES_PER_06XX);
+            self.half = (self.tick / 2) << (val >> 5);
+            self.edge = Some((at / self.tick + 1) * self.tick);
         }
         nmi
     }
@@ -545,7 +573,7 @@ impl StandIn {
                 self.score.command(val, args);
                 self.index = 0;
             }
-            Kind::C53 => {}
+            Kind::C52 | Kind::C53 => {}
             Kind::C54 => self.noise.command(at, val, args),
         }
     }
@@ -569,7 +597,7 @@ impl StandIn {
                 self.index = (self.index + 1) & 3;
                 Some(v)
             }
-            Kind::C54 => None,
+            Kind::C52 | Kind::C54 => None,
         }
     }
 
