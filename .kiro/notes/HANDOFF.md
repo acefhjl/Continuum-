@@ -5,6 +5,28 @@ Paste this to start a new chat:
 > Continue Continuum (repo 2c2bhdhw9z-cell/Continuum-). Read `.kiro/steering/owner-rules.md`,
 > then `.kiro/notes/HANDOFF.md`, then carry on.
 
+## cBoy: the last failing tests (1 January 2027, on master, in no install yet)
+
+- **Gambatte 5,225 of 5,225** (5,204 before); the floors in `tests/gambatte.rs` are the full counts now. Nineteen were
+  ours: a Color sprite's own "behind the background" bit still counted with LCDC bit 0 off (a visible bug, Exact only);
+  HBlank copies around HALT, a speed switch and a line's first dots; when palette memory shuts and opens; LYC's flag at
+  the change of line in VBlank; a Game Boy's SCX reaching the fine scroll a dot after the fetcher. Three pictures show
+  a sprite colour the program never sets, so they show what that one console had in memory at power-on: the test puts
+  that colour there, the core doesn't.
+- **mGBA's suite 7,002 of 7,002, and 7 of 7 pictures in Exact** ("Layer toggle 2" solved: a background switched on late
+  shows its last fetched tile). Standard has 6 of 7. VBlankIntrWait came back 12 cycles late in games run from the
+  cartridge; fixed.
+- The suite's download is gone (403). `scripts/mgba-suite-build/as-published.sh` builds it with the makers' compiler. The
+  right answers depend on the compiler: "Layer toggle 2" needs 2024's (gcc 14.2), the Misc numbers 2026's (gcc 15).
+  Each part is judged on its own ROM.
+- hw-test's `exact-timing` in Exact is not a fault that can be settled: start the program one cycle later and all seven
+  counts are right. Left as it is, with a test that shows it.
+- An Advance game that names no save chip can save now (`Save::unmarked`): 32 KB, or 128 KB flash if its code talks to one.
+- Speed: the same work as before to within 2% (instructions counted), both consoles.
+- **Left**: AGE `oam-write-dmgC` (its table disagrees with the console's others), SameSuite
+  `channel_1_freq_change_timing-cgb0BC` (SameBoy misses it too), Standard's 14 dots of "Layer toggle 2".
+- The TV's cBoy wasn't touched. Its `fifo.rs` has the same sprite-priority lines, so its Exact drawer has that bug too.
+
 ## cArcade: Bosconian (1 January 2027, on master, in no install yet)
 
 - A variant of `src/galaga.rs` (its second 06xx and registers in `Bosco`, saved after the rest so the other boards'
@@ -97,7 +119,7 @@ A new build needs a new yes.
 - **Advance picture, two drawers** (`gba/dots.rs` Exact, `gba/ppu.rs` Standard; `cboy_gba_renderer`).
   Exact goes dot by dot, with the memories' waits, and is the default. hw-test's ten picture programs
   are judged: seven match NanoBoyAdvance dot for dot, `mode2` follows the photo of a console, the two
-  menus' pages are checked one by one. "Layer toggle 2" is NOT solved: 14 dots off in Standard, 24 in
+  menus' pages are checked one by one. "Layer toggle 2" (solved 1 January 2027) was 14 dots off in Standard, 24 in
   Exact, 8 in NanoBoyAdvance. hw-test's `exact-timing` has one count of seven that differs in Exact
   (its loop starts where the time before it says; NanoBoyAdvance misses it too).
 - **Game Boy and Color**: Gambatte 5,204 of 5,225, AGE 66 of 67, SameSuite's sound 69 of 70. Memory

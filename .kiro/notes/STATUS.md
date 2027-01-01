@@ -1,5 +1,10 @@
 # What is finished, and what is not
 
+**1 January 2027: cBoy's last failing tests. On master, in no install yet.**
+- All 5,225 Gambatte checks pass (5,204 before), all 7,002 of mGBA's, and all 7 of its pictures in Exact.
+- Fixed on the way: Color sprites that hid behind the background when the game said "sprites in front";
+  Advance homebrew that names no save chip can save. **Built, untested**: no phone.
+
 **1 January 2027: cArcade plays Bosconian, with its voice. On master, in no install yet.**
 - 6 versions, 374 sets in all. Picture and sound match MAME on our own test programs. **No real copy has been
   run.** Most copies lack the speech chip's own file, and then a stand-in of ours says the phrases: **nobody has

@@ -319,11 +319,8 @@ impl Cpu {
         self.halted = false;
         self.speed_halt = 0;
         bus.wake(self.pause.outside_hblank, !switched);
-        if !self.ime && self.held_op.is_some() {
+        if self.held_op.is_some() {
             bus.run_hdma(true);
-        }
-        if self.ime {
-            self.held_op = None;
         }
     }
 
@@ -393,7 +390,9 @@ impl Cpu {
                     return;
                 }
             }
-            if ime {
+            // An opcode read before HALT is run before the interrupt it woke for (Gambatte's
+            // `hdma_transition_ei_halt_late_unhalt`).
+            if ime && self.held_op.is_none() {
                 self.pause.ran = false;
                 self.copy_before_interrupt(bus);
                 self.interrupt(bus);
@@ -411,9 +410,13 @@ impl Cpu {
         }
         bus.trace_pc = self.pc;
         bus.trace_bank = bus.cart.rom_bank;
+        let held = waiting != 0 && ime && self.held_op.is_some();
         let op = self.read_opcode(bus);
         bus.run_hdma(false);
         self.execute(bus, op);
+        if held {
+            bus.tick();
+        }
         self.ei_now = false;
     }
 

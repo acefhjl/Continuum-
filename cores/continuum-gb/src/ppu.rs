@@ -339,6 +339,9 @@ pub enum Land {
     /// WX on a Game Boy: the new value, and for the next dot the window's one-pixel-late start
     /// is not taken.
     Wx(u8),
+    /// SCX on a Game Boy: the new value for the fetcher, while the fine scroll at the head of the
+    /// line goes by the old one for another dot.
+    Scx(u8),
     /// LCDC on a Color, changing tile select: the new value, and for the next dot a bitplane read
     /// glitches.
     TileSel(u8),
@@ -353,6 +356,8 @@ pub enum Land {
 struct Landed {
     reg: [Option<u8>; 12],
     wx_fresh: bool,
+    /// What SCX was before it landed on this dot, which the fine scroll still goes by.
+    scx_was: Option<u8>,
     /// A Game Boy's window was switched off on this dot: its start still sees it on.
     win_was_on: bool,
     /// A Color's window was switched on on this dot: its start sees it a dot later.
@@ -458,9 +463,11 @@ impl Ppu {
         self.clock.pal
     }
 
-    /// The dot on which a line gives way to the next one's object scan.
+    /// The dots on which a line gives way to the next one's object scan. STAT still says HBlank,
+    /// but an HBlank copy asked for now waits for the next one (Gambatte's `hdma_late_enable`).
     pub fn at_line_start(&self) -> bool {
-        self.on() && self.ly < 144 && self.dot == 4 && !self.first_line
+        let from = if self.clock.double { 3 } else { 1 };
+        self.on() && self.ly < 144 && (from..=4).contains(&self.dot) && !self.first_line
     }
 
     /// Puts the line's state machine where a state from before it was saved had the picture. The
@@ -843,6 +850,7 @@ impl Ppu {
         {
             self.dot = to;
             self.landed.wx_fresh = false;
+            self.landed.scx_was = None;
             self.landed.win_was_on = false;
             self.landed.win_just_on = false;
             self.landed.tile_sel_glitch = false;
@@ -890,6 +898,7 @@ impl Ppu {
         self.landed.win_just_on = false;
         self.landed.win_was_on = false;
         self.landed.wx_fresh = false;
+        self.landed.scx_was = None;
         self.landed.tile_sel_glitch = false;
         self.clock.dma.fresh = false;
         irq
@@ -961,7 +970,7 @@ impl Ppu {
                     }
                     3 => {
                         c.pal = colour && !double;
-                        c.next = c.end + 5;
+                        c.next = c.end + 4;
                     }
                     _ => {
                         c.pal = false;
@@ -1041,9 +1050,14 @@ impl Ppu {
                     (c.oam_r, c.oam_w, c.vram_r, c.vram_w) = (true, true, !colour, !colour);
                     c.next = if double { 85 } else { 86 };
                 }
+                // Palette memory goes at 87, a dot sooner in double speed.
+                86 if double && !self.first_line => {
+                    c.pal = colour;
+                    c.next = DRAW;
+                }
                 85 | 86 if !self.first_line => {
                     (c.vram_r, c.vram_w) = (true, true);
-                    c.next = 87;
+                    c.next = if double { 86 } else { 87 };
                 }
                 86 => {
                     self.mode = 3;
@@ -1077,18 +1091,16 @@ impl Ppu {
         let c = &mut self.clock;
         if self.ly < 153 {
             match dot {
-                0 => {
-                    c.cmp = -1;
-                    c.next = glitch;
-                    self.restat();
-                }
+                0 => c.next = glitch,
                 1 | 2 => {
                     c.ly = if colour { self.ly & (self.ly - 1) } else { self.ly };
                     c.next = 3;
                 }
                 3 => {
                     c.ly = self.ly;
+                    c.cmp = -1;
                     c.next = 4;
+                    self.restat();
                     // The scan's request comes for the line after the last one too.
                     if self.ly == 144 {
                         irq.stat |= self.scan_asks(144);
@@ -1124,12 +1136,12 @@ impl Ppu {
         let newer = colour && self.cgb_rev != CgbRev::C;
         match dot {
             0 => {
-                c.cmp = -1;
                 c.next = glitch;
+                return;
             }
             1 | 2 => {
                 c.ly = if colour { 153 & 152 } else { 153 };
-                c.next = if colour { 3 } else { 5 };
+                c.next = 3;
                 return;
             }
             5 => {
@@ -1139,8 +1151,8 @@ impl Ppu {
             }
             3 => {
                 c.ly = 153;
-                c.next = if newer { 4 } else { 5 };
-                return;
+                c.cmp = -1;
+                c.next = if newer || double { 4 } else { 5 };
             }
             4 | 6 => {
                 c.cmp = 153;

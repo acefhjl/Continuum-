@@ -304,7 +304,7 @@ impl Ppu {
     pub fn land(&mut self, reg: u8, step: Land) {
         let before = self.seen(reg);
         let now = match step {
-            Land::Value(v) | Land::Wx(v) | Land::TileSel(v) => v,
+            Land::Value(v) | Land::Wx(v) | Land::Scx(v) | Land::TileSel(v) => v,
             Land::Or(v) => before | v,
             Land::Hold => before,
             // A Game Boy's first LCDC step, a dot before the whole value: the bits the fetcher
@@ -343,6 +343,7 @@ impl Ppu {
         }
         match step {
             Land::Wx(_) => self.landed.wx_fresh = true,
+            Land::Scx(_) => self.landed.scx_was = Some(before),
             Land::LcdcFirst(v) => self.landed.win_was_on = before & !v & 0x20 != 0,
             Land::TileSel(_) => self.landed.tile_sel_glitch = true,
             _ => {}
@@ -810,7 +811,7 @@ impl Ppu {
         // its low three bits match SCX's, so the pixels after that point are the fine scroll.
         let pos = self.fifo.pos;
         if pos.wrapping_add(16) < 8 {
-            let scx = self.scx_seen();
+            let scx = self.landed.scx_was.unwrap_or_else(|| self.scx_seen());
             if pos & 7 == scx & 7 {
                 self.fifo.pos = FIRST;
             } else if self.fifo.win_fetching && pos & 7 == 6 && scx & 7 == 7 {
@@ -829,8 +830,8 @@ impl Ppu {
             return;
         }
         // Mixing. On the DMG LCDC bit 0 blanks the background at this dot, not at the fetch; on
-        // the Color it only takes the background's priority over objects away.
-        let mut prio = bg.prio;
+        // the Color it puts every object in front, whatever its own priority bit says.
+        let mut prio = bg.prio | o.prio;
         let mut c = bg.c;
         if self.lcdc_seen() & 1 == 0 {
             if self.cgb {
@@ -840,9 +841,6 @@ impl Ppu {
             }
         }
         let mut draw_obj = o.c != 0 && self.lcdc_seen() & 0x02 != 0 && self.layers & 4 != 0;
-        if draw_obj {
-            prio |= o.prio;
-        }
         if c != 0 && prio {
             draw_obj = false;
         }

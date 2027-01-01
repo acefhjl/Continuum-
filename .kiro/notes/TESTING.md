@@ -20,6 +20,16 @@ Only with arcade games you have. The zip keeps its own name, like timeplt.zip or
 4. Open Bosconian (bosco.zip). It plays with sound, with the radar on the right. Listen to the voice as a game
    starts: tell me if it's clear, or cut off, garbled, too fast or too slow.
 
+## Next install (none made yet): cBoy, 1 January 2027
+
+Pick cBoy as the emulator for these games.
+
+1. Open a Game Boy Color game you know and play a few minutes. It plays as before. If a character is hidden behind
+   scenery, or in front of it, where it wasn't before, tell me the game and the spot.
+2. Open a Game Boy Advance game you know and play a few minutes. It plays as before, at full speed. Your save is there.
+3. Only if you have a homemade Advance game whose saves never stuck: save in it, close the game, open it again. The
+   save is there now.
+
 ## Next install, not build 264: GameCube cheat codes (1 January 2027)
 
 GameCube has to be showing (Settings, About, tap Version 7 times).

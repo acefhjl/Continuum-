@@ -569,7 +569,8 @@ impl Bus {
             // A Game Boy writes LCDC in two steps a dot apart (see `Land::LcdcFirst`).
             0xFF40 => [Some((2, Land::LcdcFirst(v))), Some((3, Land::Value(v)))],
             // A Game Boy's SCY and SCX reach the fetcher two dots before the end.
-            0xFF42 | 0xFF43 => [Some((2, Land::Value(v))), None],
+            0xFF42 => [Some((2, Land::Value(v))), None],
+            0xFF43 => [Some((2, Land::Scx(v))), None],
             // A Game Boy palette register reads as the old value OR the new one for a dot, two
             // dots before the end, then as the new one.
             0xFF47..=0xFF49 if self.ppu.palette_at_once => [Some((2, Land::Value(v))), None],
@@ -985,7 +986,10 @@ impl Bus {
             // Video memory and what is above work RAM do not answer.
             let v = if (0x8000..0xA000).contains(&src) || src >= 0xE000 { 0xFF } else { self.raw_read(src) };
             self.ppu.clock.hdma_addr = None;
-            if self.dma_active && (!self.clocking.half || self.double_speed) && src & 0xFF < 0xA0 {
+            // A byte read as the copy into OAM takes its own step lands in OAM too: every other
+            // one at normal speed. A prompt copy starts half a step sooner, so it is the others
+            // (Gambatte's `hdma_transition_oamdma_1`).
+            if self.dma_active && (self.clocking.half == prompt || self.double_speed) && src & 0xFF < 0xA0 {
                 self.ppu.before_oam_changes();
                 self.ppu.oam[usize::from(src & 0xFF)] = v;
             }
@@ -1036,7 +1040,7 @@ impl Bus {
         self.hdma_active = false;
         self.clocking.hdma_on = false;
         self.hdma_blocks = blocks;
-        17
+        16
     }
 
     fn hdma_wait(&mut self) {
@@ -1628,7 +1632,7 @@ mod tests {
         let gb = bus(false);
         assert_eq!(gb.landing(0xFF40, 0x91), [Some((2, Land::LcdcFirst(0x91))), Some((3, Land::Value(0x91)))]);
         assert_eq!(gb.landing(0xFF42, 7), [Some((2, Land::Value(7))), None]);
-        assert_eq!(gb.landing(0xFF43, 7), [Some((2, Land::Value(7))), None]);
+        assert_eq!(gb.landing(0xFF43, 7), [Some((2, Land::Scx(7))), None]);
         for reg in 0xFF47..=0xFF49 {
             assert_eq!(gb.landing(reg, 0xE4), [Some((2, Land::Or(0xE4))), Some((3, Land::Value(0xE4)))]);
         }

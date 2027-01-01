@@ -178,7 +178,7 @@ after.
 |---|---|---|
 | `LCDC` | two steps, dots 2 and 3 (the first is below) | dot 4; clearing tile select glitches the next dot's bitplane read |
 | `SCY` | dot 2 | dot 4 |
-| `SCX` | dot 2 | dot 4 |
+| `SCX` | dot 2, but the fine scroll's comparison sees it on dot 3 | dot 4 |
 | `BGP`, `OBP0`, `OBP1` | old OR new on dot 2, new on dot 3 | new on dot 3 |
 | `WX` | dot 4, and on the next dot the window's one-pixel-late start is not taken | dot 5 (the CPU's write wins the PPU's read of it, one dot into the next M-cycle) |
 | `WY`, `STAT`, `LYC` | dot 4 | dot 4 |
