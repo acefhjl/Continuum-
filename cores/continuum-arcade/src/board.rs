@@ -8,6 +8,7 @@ use crate::galaxian::{self, Galaxian};
 use crate::pacman::{self, Pacman, Ports, Variant};
 use crate::pacman_family::Family;
 use crate::sets::{Board, Control, Found, SetSpec};
+use crate::z80_pair::{self, Z80Pair};
 
 /// One player's side of the control panel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -28,10 +29,11 @@ pub struct Controls {
 }
 
 /// The cabinet's switches as the board's input ports see them before any control is pressed: one
-/// byte per port, the board's own order (the Pac-Man board: IN0, IN1, DSW1, DSW2).
+/// byte per port, the board's own order (the Pac-Man board: IN0, IN1, DSW1, DSW2);
+/// a board with four has nothing in the fifth.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Switches {
-    pub ports: [u8; 4],
+    pub ports: [u8; 5],
 }
 
 pub trait Machine: Send {
@@ -114,6 +116,7 @@ pub enum Image {
     Galaxian(galaxian::Variant, galaxian::Rotation, galaxian::Roms, &'static SetSpec),
     Dkong(dkong::Variant, dkong::Roms, &'static SetSpec),
     Galaga(galaga::Variant, galaga::Roms, &'static SetSpec),
+    Pair(z80_pair::Variant, z80_pair::Roms, &'static SetSpec),
 }
 
 /// The Galaxian family's picture as the core hands it out: the board's 224 x 768 (three dots a
@@ -130,6 +133,7 @@ impl Image {
             }
             Board::Dkong(v) => Image::Dkong(v, found.dkong_roms(&regions), found.spec),
             Board::Galaga(v, crossed) => Image::Galaga(v, found.galaga_roms(&regions, crossed), found.spec),
+            Board::Pair(v) => Image::Pair(v, found.pair_roms(&regions, v), found.spec),
         })
     }
 
@@ -144,6 +148,7 @@ impl Image {
             })),
             Image::Dkong(v, roms, set) => Ok(Box::new(DkongBoard { board: Dkong::new(*v, roms)?, set })),
             Image::Galaga(v, roms, set) => Ok(Box::new(GalagaBoard { board: Galaga::new(*v, roms)?, set })),
+            Image::Pair(v, roms, set) => Ok(Box::new(PairBoard { board: Z80Pair::new(*v, roms)?, set })),
         }
     }
 
@@ -156,6 +161,7 @@ impl Image {
             Image::Galaxian(..) => (galaxian::WIDTH, GALAXIAN_HEIGHT),
             Image::Dkong(..) => (dkong::WIDTH, dkong::HEIGHT),
             Image::Galaga(..) => (galaga::WIDTH, galaga::HEIGHT),
+            Image::Pair(..) => (z80_pair::WIDTH, z80_pair::HEIGHT),
         }
     }
 }
@@ -168,9 +174,9 @@ pub struct GalaxianBoard {
     picture: Vec<u32>,
 }
 
-/// A generated set's four ports for these controls and switches: each control sets or clears the
+/// A generated set's ports for these controls and switches: each control sets or clears the
 /// bit MAME's port list gives it.
-pub fn generated_ports(set: &SetSpec, controls: &Controls, switches: &Switches) -> [u8; 4] {
+pub fn generated_ports(set: &SetSpec, controls: &Controls, switches: &Switches) -> [u8; 5] {
     let mut p = switches.ports;
     for bit in set.inputs {
         let pl = |n: u8| &controls.players[usize::from(n).min(1)];
@@ -353,7 +359,7 @@ pub struct GalagaBoard {
 impl GalagaBoard {
     /// The ports for these controls and switches.
     pub fn ports(set: &SetSpec, controls: &Controls, switches: &Switches) -> galaga::Ports {
-        let [in0, in1, dsw_a, dsw_b] = generated_ports(set, controls, switches);
+        let [in0, in1, dsw_a, dsw_b, _] = generated_ports(set, controls, switches);
         galaga::Ports { in0, in1, dsw_a, dsw_b }
     }
 }
@@ -386,6 +392,60 @@ impl Machine for GalagaBoard {
 
     fn save_ram(&mut self) -> Option<&mut [u8]> {
         self.board.save_ram()
+    }
+
+    fn memory_size(&self) -> usize {
+        self.board.shared_size()
+    }
+
+    fn memory(&mut self) -> Vec<(usize, &mut [u8])> {
+        self.board.memory()
+    }
+
+    fn memory_byte(&mut self, addr: u16) -> Option<&mut u8> {
+        self.board.memory_byte(addr)
+    }
+
+    fn program_bytes(&mut self, addr: u16) -> Vec<&mut u8> {
+        self.board.program_bytes(addr)
+    }
+
+    fn load_state(&mut self, data: &[u8]) -> Result<(), String> {
+        self.board.load_state(data)
+    }
+}
+
+/// A board of two Z80s in its cabinet: every control and switch is on the bit of the five ports that MAME's port
+/// list gives it.
+struct PairBoard {
+    board: Z80Pair,
+    set: &'static SetSpec,
+}
+
+impl Machine for PairBoard {
+    fn run_frame(&mut self, controls: &Controls, switches: &Switches) {
+        self.board.set_ports(generated_ports(self.set, controls, switches));
+        self.board.run_frame();
+    }
+
+    fn picture(&self) -> (&[u32], usize, usize) {
+        (self.board.video(), z80_pair::WIDTH, z80_pair::HEIGHT)
+    }
+
+    fn sound(&self) -> &[i16] {
+        self.board.audio()
+    }
+
+    fn frames_per_second(&self) -> f64 {
+        self.board.variant().frames_per_second()
+    }
+
+    fn four_way(&self) -> bool {
+        self.set.four_way
+    }
+
+    fn save_state(&self) -> Vec<u8> {
+        self.board.save_state()
     }
 
     fn memory_size(&self) -> usize {
@@ -580,6 +640,21 @@ mod tests {
             let p = GalagaBoard::ports(set, &c, &rest(set));
             assert_eq!((p.in0, p.in1, p.dsw_a, p.dsw_b), want, "{name}");
             assert_eq!(set.four_way, name == "digdug", "{name}");
+        }
+        // The boards of two Z80s: Pooyan's stick goes up and down only, 1942 has two buttons, Bomb Jack is active high.
+        let mut c = Controls::default();
+        c.players[0] = Player { up: true, left: true, buttons: [true; 6], coin: true, ..Player::default() };
+        c.players[1] = Player { down: true, buttons: [true; 6], start: true, ..Player::default() };
+        for (name, want) in [
+            ("timeplt", [0xEE, 0xEA, 0xE7, 0xFF, 0x4B]),
+            ("psurge", [0xEE, 0xEA, 0xE7, 0xFF, 0x7F]),
+            ("pooyan", [0xEE, 0xEB, 0xE7, 0xFF, 0x7B]),
+            ("bombjack", [0x16, 0x18, 0xF9, 0xC0, 0x50]),
+            ("1942", [0x7D, 0xC5, 0xCB, 0xF7, 0xFF]),
+        ] {
+            let set = crate::sets::find(name).unwrap();
+            assert_eq!(generated_ports(set, &c, &rest(set)), want, "{name}");
+            assert!(!set.four_way, "{name}");
         }
         // Radar Scope: the same ports as Donkey Kong, with a stick that only goes left and right.
         let rs = crate::sets::find("radarscp").unwrap();

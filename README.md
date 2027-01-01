@@ -69,7 +69,7 @@ A few things to know:
 - Arcade games are zip sets, like pacman.zip. Continuum's own arcade emulator plays Pac-Man and
   Ms. Pac-Man, Pengo and Jr. Pac-Man, Galaxian and Moon Cresta, Galaga, Dig Dug and Xevious,
   Konami's Scramble, Super Cobra, Frogger and Amidar, and Donkey Kong, Donkey Kong Jr. and Radar
-  Scope, plus their clones. Other arcade games stay in your library until
+  Scope, Time Pilot, Pooyan, Bomb Jack and 1942, plus their clones. Other arcade games stay in your library until
   it can play them.
 - GameCube, Wii and Switch aren't supported.
 - Everything runs without JIT, but the heavier systems can be slow. If your setup can turn JIT on

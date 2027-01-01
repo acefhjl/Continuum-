@@ -1083,6 +1083,9 @@ const CARCADE_SETS: &[&str] = &[
     "vanvank", "vanvanb", "bwcasino", "acitya", "theglobp", "theglobpa", "theglobme", "sprglobp",
     "sprglbpg", "beastfp", "beastfpa", "eeekkp", "rocktrv2", "bigbucks", "numcrash", "superabc",
     "superabco",
+    "timeplt", "timepltc", "timeplta", "spaceplt", "spaceplta", "psurge", "pooyan", "pooyans",
+    "pootan", "bombjack", "bombjack2", "bombjackt", "bombjackbl", "1942", "1942a", "1942abl",
+    "1942h", "1942b", "1942w",
 ];
 
 /// Extensions that only ever name a playable ROM or disc entry inside an archive.

@@ -159,6 +159,36 @@ const LAYOUTS: &[Layout] = &[
         scrolls: None,
         watchdog: Some((0x6830, false)),
     },
+    // The boards of two Z80s, measured on the nightly fbneo_libretro of 31 December 2026 (Power Surge's is Time
+    // Pilot's too; its interrupt can't be switched off, so these programs don't run on it).
+    Layout {
+        sets: &["timeplt"],
+        size: 0x1E00,
+        pieces: &[(0, 0xA800, 0x800), (0x1400, 0xA400, 0x400), (0x1800, 0xA000, 0x400), (0x1C00, 0xB000, 0x100), (0x1D00, 0xB400, 0x100)],
+        scrolls: None,
+        watchdog: Some((0xC200, false)),
+    },
+    Layout {
+        sets: &["pooyan"],
+        size: 0x1600,
+        pieces: &[(0x200, 0x8800, 0x800), (0, 0x9000, 0x100), (0x100, 0x9400, 0x100), (0xE00, 0x8000, 0x800)],
+        scrolls: None,
+        watchdog: Some((0xA000, false)),
+    },
+    Layout {
+        sets: &["bombjack"],
+        size: 0x1E00,
+        pieces: &[(0, 0x8000, 0x1000), (0x1400, 0x9000, 0x800), (0x1C00, 0x9C00, 0x100), (0x1D20, 0x9820, 0x60)],
+        scrolls: None,
+        watchdog: Some((0xB003, true)),
+    },
+    Layout {
+        sets: &["1942"],
+        size: 0x2480,
+        pieces: &[(0, 0xE000, 0x1000), (0x1800, 0xCC00, 0x80), (0x1880, 0xD000, 0xC00)],
+        scrolls: None,
+        watchdog: None,
+    },
     Layout {
         sets: &["dkongjr"],
         size: 0x2314,

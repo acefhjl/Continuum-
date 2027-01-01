@@ -10,6 +10,14 @@ is still open.
 Build 264: https://github.com/acefhjl/Continuum-/releases/download/build-264-dd4df25/Continuum-264.ipa
 Commit dd4df25. Checked: 0.8.0 build 264, 41 emulators, all five new cores inside.
 
+## Next install (none made yet): arcade, 1 January 2027
+
+Only with arcade games you have. The zip keeps its own name, like timeplt.zip or 1942.zip.
+
+1. Open Time Pilot, Pooyan, Bomb Jack or 1942. It plays with sound. COIN, then START, begins a game.
+2. In 1942, button 1 shoots and button 2 rolls.
+3. ⋯, Core settings. The game's own switches are there, like lives and difficulty.
+
 ## Build 264: GameCube (27 December 2026)
 
 GameCube has to be showing (Settings, About, tap Version 7 times).

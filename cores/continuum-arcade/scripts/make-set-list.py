@@ -257,6 +257,25 @@ NAMCO_REGIONS = {
     "NVariant::Xevious": {"maincpu": 0x4000, "sub": 0x2000, "sub2": 0x1000, "gfx1": 0x1000, "gfx2": 0x2000, "gfx3": 0x7000, "gfx4": 0x4000, "proms": 0xb00, "namco": 0x100},
 }
 
+# Boards of two Z80s (src/z80_pair.rs): the driver, then the GAME() lines' machine -> our board variant.
+PAIR_DRIVERS = ("konami/timeplt.cpp", "konami/pooyan.cpp", "tecmo/bombjack.cpp", "capcom/1942.cpp")
+PAIR_MACHINES = {
+    "timeplt": "PVariant::TimePilot", "psurge": "PVariant::PowerSurge", "pooyan": "PVariant::Pooyan",
+    "bombjack": "PVariant::BombJack", "_1942": "PVariant::C1942",
+}
+# The regions each reads, how long each is at least, and its input ports.
+KONAMI_PAIR_PORTS = [":IN0", ":IN1", ":IN2", ":DSW0", ":DSW1"]
+PAIR_BOARDS = {
+    "PVariant::TimePilot": ({"maincpu": 0x6000, "timeplt_audio:tpsound": 0x3000, "tiles": 0x2000, "sprites": 0x4000, "proms": 0x240}, KONAMI_PAIR_PORTS),
+    "PVariant::PowerSurge": ({"maincpu": 0x6000, "timeplt_audio:tpsound": 0x3000, "tiles": 0x2000, "sprites": 0x4000, "proms": 0x240}, KONAMI_PAIR_PORTS),
+    "PVariant::Pooyan": ({"maincpu": 0x8000, "timeplt_audio:tpsound": 0x3000, "tiles": 0x2000, "sprites": 0x2000, "proms": 0x220}, KONAMI_PAIR_PORTS),
+    "PVariant::BombJack": ({"maincpu": 0xE000, "audiocpu": 0x2000, "fgtiles": 0x3000, "bgtiles": 0x6000, "sprites": 0x6000, "bgmaps": 0x1000},
+                          [":P1", ":P2", ":SYSTEM", ":SW1", ":SW2"]),
+    "PVariant::C1942": ({"maincpu": 0x1C000, "audiocpu": 0x4000, "gfx1": 0x2000, "gfx2": 0xC000, "gfx3": 0x10000, "palproms": 0x300,
+                         "charprom": 0x100, "tileprom": 0x100, "sprprom": 0x100, "irqprom": 0x100},
+                        [":SYSTEM", ":P1", ":P2", ":DSWA", ":DSWB"]),
+}
+
 # How a switch is worded for players: MAME's name -> our label, or None to leave it at the factory
 # setting and not offer it (service and test switches, unknown ones).
 SWITCH_WORDS = {
@@ -264,6 +283,9 @@ SWITCH_WORDS = {
     "Coin B": "Coins (right)", "Cabinet": "Cabinet", "Difficulty": "Difficulty",
     "Demo Sounds": "Sound in demo", "Free Play": "Free play", "Allow Continue": "Continue",
     "Game Time": "Time", "Language": "Language", "Players": "Players", "Flags Award Bonus Life": "Flags give a life", "2 Credits Game": "2 credits start",
+    "Initial Energy": "Energy at the start", "Stop at Junctions": "Stop at junctions", "Bird Speed": "Bird speed",
+    "Enemies Number & Speed": "Enemies", "Special Coin": "Special coin",
+    "Bonus Life (Unused)": None, "Screen Stop": None, "Infinite Shots (Cheat)": None,
     "Service Mode": None, "Unknown": None, "Unused": None, "Flip Screen": None, "Test": None,
     "Freeze": None, "Debug": None, "Rack Test": None, "Invulnerability": None, "Infinite Lives": None,
 }
@@ -288,7 +310,14 @@ def value_words(text):
         return "Cocktail table"
     if re.fullmatch(r"\d{4,}", t):
         return f"{int(t):,}"
-    # Bonus lives: "20K, 60K, Every 60K" and "20K and 60K Only".
+    # Bonus lives: "10000 50000", "50K 80K+" and "20K 80K 80K+".
+    if re.fullmatch(r"\d{4,} \d{4,}", t):
+        return " and ".join(f"{int(n):,}" for n in t.split())
+    m = re.fullmatch(r"((?:\d+K )+)(\d+K)\+", t)
+    if m:
+        first = m.group(1).split()
+        return ", ".join(first) + f", then every {m.group(2)}"
+    # "20K, 60K, Every 60K" and "20K and 60K Only".
     t = re.sub(r", Every (?=\d+K$)", ", then every ", re.sub(r"(?<=\dK) Only$", " only", t))
     return re.sub(r"\s+", " ", t)
 
@@ -584,8 +613,8 @@ def emit_generated(mame, mach, regions, roms, board, tags_in, out, families, unr
     name = mach.get("name")
     xroms = mach.findall("rom")
     ports = dump_ports(mame, port_mach if port_mach is not None else mach, machines)
-    rest = [ports.get(t, [0, []])[0] & 0xFF for t in tags_in]
-    # Ports folded into one of the four, `fold` says where (PACMAN_PORT_TAGS).
+    rest = ([ports.get(t, [0, []])[0] & 0xFF for t in tags_in] + [0])[:5]
+    # Ports folded into one of the board's, `fold` says where (PACMAN_PORT_TAGS).
     fields = {t: ports.get(t, [0, []])[1] for t in tags_in}
     for tag, (into, shift) in (fold or {}).items():
         rest[into] |= (ports[tag][0] & 0x0F) << shift
@@ -811,6 +840,37 @@ def namco_sets(src_dir, mame, machines, out, families):
     return count
 
 
+def pair_sets(src_dir, mame, machines, out, families):
+    """Writes the SetSpecs of the boards of two Z80s into `out` (their switches into `families`), chosen as
+    PAIR_MACHINES says."""
+    count = 0
+    for driver in PAIR_DRIVERS:
+        text = (src_dir / "src/mame" / driver).read_text()
+        blocks = {m.group(1): m.group(2) for m in re.finditer(r"ROM_START\(\s*(\w+)\s*\)(.*?)ROM_END", text, re.S)}
+        for name, mach_fn, _, _, _, flags, _ in galaxian_games(text):
+            variant = PAIR_MACHINES.get(mach_fn)
+            if variant is None or any(b in flags for b in GALAXIAN_BAD_FLAGS):
+                continue
+            mach = machines.get(name)
+            if mach is None or name not in blocks:
+                print(f"  skipped {name}: not in this MAME")
+                continue
+            regions, roms = parse_block(name, blocks[name])
+            sizes = {r["tag"]: r["size"] for r in regions}
+            wanted, tags = PAIR_BOARDS[variant]
+            if any(sizes.get(t, 0) < n for t, n in wanted.items()):
+                print(f"  skipped {name}: regions {sorted(sizes.items())} aren't the board's")
+                continue
+            listed = sorted((r.get("name"), int(r.get("size")), int(r.get("crc"), 16)) for r in mach.findall("rom") if r.get("crc"))
+            parsed = sorted((r["name"], r["size"], r["crc"]) for r in roms)
+            if listed != parsed:
+                fail(f"{name}: its ROM_START block and -listxml disagree:\n{parsed}\n{listed}")
+            unread = {op[1] for reg in regions if reg["tag"] not in wanted for op in reg["ops"] if op[0] == "load"}
+            emit_generated(mame, mach, regions, roms, f"Board::Pair({variant})", tags, out, families, unread)
+            count += 1
+    return count
+
+
 def cstr(v):
     return 'c"' + v.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
@@ -876,6 +936,7 @@ def main():
         "use crate::options::{Switch, SwitchFamily};",
         "use crate::pacman::{GfxWiring, Mods, Protection, Scramble, Turn, Variant, VectorWiring};",
         "use crate::pacman_family::{Epos, Family, Sega};",
+        "use crate::z80_pair::Variant as PVariant;",
         "",
         "const MODS_NONE: Mods = Mods::NONE;",
         "use crate::sets::{Board, Control, Dips, InputBit, Op, Region, Rom, SetSpec, Status};",
@@ -942,7 +1003,7 @@ def main():
             fac = ", ".join(f'("{t}", {m:#04x}, {v:#04x})' for t, (m, v) in sorted(factory.items()))
             out.append(f"        factory: &[{fac}],")
             out.append("        inputs: &[],")
-            out.append("        rest: [0, 0, 0, 0],")
+            out.append("        rest: [0, 0, 0, 0, 0],")
             out.append("        four_way: true,")
             out.append("        roms: &[")
             for r in roms:
@@ -974,6 +1035,7 @@ def main():
     # After the others, so their switch families keep their keys.
     pacman_more = pacman_generated_sets(src_dir, mame, machines, out, families)
     namco = namco_sets(src_dir, mame, machines, out, families)
+    pair = pair_sets(src_dir, mame, machines, out, families)
     out.append("];")
     write_families(families, out)
     text = "\n".join(out) + "\n"
@@ -982,7 +1044,7 @@ def main():
     dest = Path(__file__).resolve().parent.parent / "src" / "set_list.rs"
     dest.write_text(text)
     print(f"wrote {dest}: {sum(len(b['sets']) for b in BOARDS)} + {pacman_more} Pac-Man board sets, {galaxian} Galaxian family sets, "
-          f"{dkong} Donkey Kong board sets, {namco} Galaga board sets, {len(families)} switch families")
+          f"{dkong} Donkey Kong board sets, {namco} Galaga board sets, {pair} sets on boards of two Z80s, {len(families)} switch families")
 
 
 if __name__ == "__main__":

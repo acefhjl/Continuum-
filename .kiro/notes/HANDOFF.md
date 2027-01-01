@@ -5,6 +5,16 @@ Paste this to start a new chat:
 > Continue Continuum (repo 2c2bhdhw9z-cell/Continuum-). Read `.kiro/steering/owner-rules.md`,
 > then `.kiro/notes/HANDOFF.md`, then carry on.
 
+## cArcade: Time Pilot, Power Surge, Pooyan, Bomb Jack, 1942 (1 January 2027, on master, in no install yet)
+
+- `src/z80_pair.rs` and `z80_pair_sound.rs`; what proves them and what doesn't: `docs/ARCADE_CORE.md`, "Time Pilot,
+  Pooyan, Bomb Jack and 1942". Tests: `z80_pair_board.rs` everywhere, `z80_pair_mame.rs` with `CARCADE_MAME`.
+- The input ports a board can have went from four to five (`Switches`, `SetSpec::rest`). The older sets are unchanged
+  but for the wording of four "extra life" settings ("30,000 and 70,000").
+- The shared memory's layouts were measured on FinalBurn Neo's core: its "allow patched romsets" setting and a zip in
+  `system/fbneo/patched/` let it run our own programs.
+- Pushed with `[skip ci]`. A new build needs a new yes.
+
 ## Build 264 (dd4df25, 27 December 2026) PASSED and was handed over
 
 It has all five other cores' rounds below (where they say "in no install yet", they are in 264 now). The owner tests

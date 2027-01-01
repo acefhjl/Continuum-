@@ -36,4 +36,6 @@ pub mod sevenz;
 pub mod shared;
 pub mod sn76496;
 pub mod z80;
+pub mod z80_pair;
+pub mod z80_pair_sound;
 pub mod zip;

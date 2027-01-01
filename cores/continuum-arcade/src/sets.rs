@@ -15,6 +15,7 @@ use crate::galaga;
 use crate::galaxian;
 use crate::namco_io::Kind;
 use crate::pacman::{self, Variant};
+use crate::z80_pair;
 use crate::zip::Zip;
 
 /// Which board a set runs on, and how its program ROMs sit on it.
@@ -30,6 +31,8 @@ pub enum Board {
     /// Namco's three-Z80 boards (Galaga, Dig Dug, Xevious), and whether two of the set's ROMs are wired
     /// crosswise (two Xevious bootlegs).
     Galaga(galaga::Variant, bool),
+    /// The boards of two Z80s: Time Pilot's, Pooyan's, Bomb Jack's and 1942's.
+    Pair(z80_pair::Variant),
 }
 
 /// What an input bit is, on a set whose inputs are generated from MAME's port lists.
@@ -51,7 +54,7 @@ pub enum Control {
     BallY(u8),
 }
 
-/// One input bit: which port (0 IN0 to 3 IN3), which bit, whether pressing it sets the bit, and
+/// One input bit: which port (in the order of `rest`), which bit, whether pressing it sets the bit, and
 /// what it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InputBit {
@@ -138,11 +141,11 @@ pub struct SetSpec {
     /// MAME's factory setting of the set's switches: (port, the bits its switches cover, their
     /// setting). `options.rs`'s defaults are held to it.
     pub factory: &'static [(&'static str, u8, u8)],
-    /// On generated sets: every input bit, what the four ports read at rest (nothing pressed, the
-    /// switches at the factory setting), and whether the stick goes only four ways. The Pac-Man
+    /// On generated sets: every input bit, what the board's ports read at rest (nothing pressed, the
+    /// switches at the factory setting; a board with four ports has a 0 for the fifth), and whether the stick goes only four ways. The Pac-Man
     /// board's sets have their inputs written out in `board.rs` instead.
     pub inputs: &'static [InputBit],
-    pub rest: [u8; 4],
+    pub rest: [u8; 5],
     pub four_way: bool,
     pub roms: &'static [Rom],
     pub regions: &'static [Region],
@@ -184,6 +187,11 @@ fn headline(board: Board) -> &'static str {
         Board::Galaga(galaga::Variant::DigDug, _) => "Dig Dug",
         Board::Galaga(galaga::Variant::Xevious, _) => "Xevious",
         Board::Galaga(..) => "Galaga",
+        Board::Pair(z80_pair::Variant::TimePilot) => "Time Pilot",
+        Board::Pair(z80_pair::Variant::PowerSurge) => "Power Surge",
+        Board::Pair(z80_pair::Variant::Pooyan) => "Pooyan",
+        Board::Pair(z80_pair::Variant::BombJack) => "Bomb Jack",
+        Board::Pair(z80_pair::Variant::C1942) => "1942",
     }
 }
 
@@ -203,6 +211,11 @@ const HEADLINES: &[&str] = &[
     "Donkey Kong",
     "Donkey Kong Jr.",
     "Radar Scope",
+    "Time Pilot",
+    "Power Surge",
+    "Pooyan",
+    "Bomb Jack",
+    "1942",
 ];
 
 /// What a player reads when cArcade doesn't know a game, built from the boards it plays.
@@ -623,6 +636,40 @@ impl Found {
         roms
     }
 
+    /// The ROMs of the boards of two Z80s, under the names MAME has for each board's regions.
+    pub fn pair_roms(&self, regions: &[Vec<u8>], variant: z80_pair::Variant) -> z80_pair::Roms {
+        let get = |tags: &[&str]| tags.iter().flat_map(|t| self.region(regions, t)).copied().collect::<Vec<u8>>();
+        match variant {
+            z80_pair::Variant::BombJack => z80_pair::Roms {
+                main: get(&["maincpu"]),
+                sound: get(&["audiocpu"]),
+                text: get(&["fgtiles"]),
+                tiles: get(&["bgtiles"]),
+                sprites: get(&["sprites"]),
+                maps: get(&["bgmaps"]),
+                ..z80_pair::Roms::default()
+            },
+            z80_pair::Variant::C1942 => z80_pair::Roms {
+                main: get(&["maincpu"]),
+                sound: get(&["audiocpu"]),
+                text: get(&["gfx1"]),
+                tiles: get(&["gfx2"]),
+                sprites: get(&["gfx3"]),
+                proms: get(&["palproms", "charprom", "tileprom", "sprprom"]),
+                irq_prom: get(&["irqprom"]),
+                ..z80_pair::Roms::default()
+            },
+            _ => z80_pair::Roms {
+                main: get(&["maincpu"]),
+                sound: get(&["timeplt_audio:tpsound"]),
+                text: get(&["tiles"]),
+                sprites: get(&["sprites"]),
+                proms: get(&["proms"]),
+                ..z80_pair::Roms::default()
+            },
+        }
+    }
+
     /// The Pac-Man board's ROMs, from the regions as MAME's sets lay them out: maincpu, gfx1
     /// (tiles then sprites), proms (the palette, then the colour lookup at 20h) and namco (the
     /// sound PROM).
@@ -701,6 +748,13 @@ mod tests {
                     &["maincpu", "sub", "sub2", "gfx1", "gfx2", "gfx3", "gfx4", "proms", "namco"]
                 }
                 Board::Galaga(..) => &["maincpu", "sub", "sub2", "gfx1", "gfx2", "proms", "namco"],
+                Board::Pair(z80_pair::Variant::BombJack) => {
+                    &["maincpu", "audiocpu", "fgtiles", "bgtiles", "sprites", "bgmaps"]
+                }
+                Board::Pair(z80_pair::Variant::C1942) => {
+                    &["maincpu", "audiocpu", "gfx1", "gfx2", "gfx3", "palproms", "charprom", "tileprom", "sprprom", "irqprom"]
+                }
+                Board::Pair(_) => &["maincpu", "timeplt_audio:tpsound", "tiles", "sprites", "proms"],
             };
             for t in needs {
                 assert!(tags.contains(t), "{} has no {t}", s.name);
@@ -722,7 +776,7 @@ mod tests {
     fn the_known_boards_are_named_to_the_player() {
         assert_eq!(
             Refusal::Unknown.line(),
-            "Our arcade emulator can\u{2019}t play this one yet. Right now it plays Pac-Man, Ms. Pac-Man, Jr. Pac-Man, Pengo, Galaga, Dig Dug, Xevious, Galaxian, Scramble, Frogger, Amidar, Jump Bug, Donkey Kong, Donkey Kong Jr., Radar Scope and games on the same boards."
+            "Our arcade emulator can\u{2019}t play this one yet. Right now it plays Pac-Man, Ms. Pac-Man, Jr. Pac-Man, Pengo, Galaga, Dig Dug, Xevious, Galaxian, Scramble, Frogger, Amidar, Jump Bug, Donkey Kong, Donkey Kong Jr., Radar Scope, Time Pilot, Power Surge, Pooyan, Bomb Jack, 1942 and games on the same boards."
         );
         assert_eq!(
             Refusal::NeedsParent { parent: "mspacman".into() }.line(),

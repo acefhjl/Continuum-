@@ -1,6 +1,8 @@
 # cArcade: Continuum's own arcade emulator
 
-**Where it stands (27 October 2026): the second round is under way** (`tasks/arcade-2.json`:
+**Since 1 January 2027 it plays 368 sets.** Below, where it stood earlier; "What it plays" is up to date.
+
+**Where it stood (27 October 2026): the second round is under way** (`tasks/arcade-2.json`:
 more games on the boards it has and .7z files, then Galaga, Dig Dug and Xevious, then 1942, Time
 Pilot, Pooyan and Bomb Jack, then the 68000 with Capcom's CPS-1 and the Neo Geo; one build at the
 end). So far it adds 49 sets on the Pac-Man driver's other boards, 27 on the Galaxian family's
@@ -269,6 +271,28 @@ the references; `tests/galaga_board.rs` checks them everywhere.
 **Not proved:** no real Galaga, Dig Dug or Xevious has run on it, with the real helper programs or
 with the stand-ins. Left out: Bosconian (a speech chip and its own picture) and `battles`.
 
+### Time Pilot, Pooyan, Bomb Jack and 1942 (19 sets, 1 January 2027)
+
+- **Time Pilot's board (6):** `timeplt`, `timepltc`, `timeplta`, the bootlegs `spaceplt` and `spaceplta`, and
+  Power Surge (`psurge`, its monitor the other way up).
+- **Pooyan's (3):** `pooyan`, `pooyans`, `pootan`.
+- **Bomb Jack's (4):** `bombjack`, `bombjack2`, `bombjackt`, `bombjackbl`.
+- **1942's (6):** `1942`, `1942a`, `1942abl`, `1942b`, `1942w` and the hack Supercharger 1942 (`1942h`).
+
+`src/z80_pair.rs` is all of them: a Z80 for the game, its picture, switches, interrupts and watchdog.
+`src/z80_pair_sound.rs` is their sound boards: a second Z80 with two or three AY-3-8910s. Time Pilot moves
+its sprites while the beam draws, so its picture is drawn a line at a time; the others' at the end of the frame.
+
+**Proof.** Fourteen runs of our own programs (`test-programs/z80_pair`) with made-up pictures match MAME 0.289 on
+every frame, pixel for pixel: the whole picture changing all the time, every port, register, bank, interrupt and
+the watchdog, and the sound board's side of each. The music runs are within 2% in level and 0.9996 alike in
+spectrum. `tests/z80_pair_mame.rs` made the references, `tests/z80_pair_board.rs` checks them everywhere, and
+`tests/libretro.rs` plays them through the entry points, the buttons and switches with them.
+
+**Not proved:** no real copy of any of these has run on it. Time Pilot's exact video timing isn't known; like MAME,
+this has 256 lines at 60 Hz. Left out: Chance Kun and Bikkuri Card (Time Pilot's board with more sound chips or
+another control panel), Calorie Kun (Bomb Jack's with a scrambled program) and `1942p`.
+
 ## How the second round's Pac-Man boards are proved
 
 `src/pacman.rs` takes a `Mods` per set: how its program ROMs are wired (Eyes' and Piranha's D3/D5
@@ -401,6 +425,8 @@ states round-trip mid-run. See "The 8035" and "The Donkey Kong boards in the app
   twelve switchable filters and the amplifier after them are a circuit model, held to the circuit's
   own formula within 0.4%. MAME's are within 0.3% with no filter switched in and up to 7% off with one,
   because it solves the capacitors 48,000 times a second and cArcade 223,000.
+- **Time Pilot's, Pooyan's, Bomb Jack's and 1942's sound** (`z80_pair_sound.rs`). The chips are exact; the
+  filters, resistors and capacitors after them are circuit models, within 2% of MAME's in level.
 - **Where MAME decides.** The tests hold cArcade to MAME, not to a real board, so where MAME's
   model is a guess, cArcade makes the same one: Scramble's and The End's protection chip (its logic
   isn't documented), the 8035's timer (MAME's own notes say a real chip's runs a cycle later), and
@@ -418,9 +444,8 @@ states round-trip mid-run. See "The 8035" and "The Donkey Kong boards in the app
 1. **More games on the boards we have.** Done for the Pac-Man driver, 27 December 2026 (what's still out and
    why is under "How the Pac-Man board's relatives are proved"), and 7z files.
 2. **Namco's Galaga, Dig Dug and Xevious.** Done, 27 December 2026 ("What it plays").
-3. **More Z80 boards with the AY-3-8910 we already have:** Capcom's 1942, Konami's Time Pilot and
-   Pooyan (nearly the same sound board as Scramble's), and Tehkan's Bomb Jack. Mostly new picture
-   hardware; the processors and sound chips are done.
+3. **More Z80 boards with the AY-3-8910:** Time Pilot, Pooyan, Bomb Jack and 1942. Done, 1 January 2027
+   ("What it plays").
 4. **The Motorola 68000, then Capcom's CPS-1 and the Neo Geo.** This is the next big step, not a
    small one. Street Fighter II, Final Fight and Metal Slug all run on a 68000, a different
    processor from the Z80, and writing it and proving it is a job the same size as the Z80 was
@@ -493,6 +518,7 @@ states round-trip mid-run. See "The 8035" and "The Donkey Kong boards in the app
 | `dkong.rs` | Nintendo's Donkey Kong board |
 | `galaga.rs` | Namco's Galaga, Dig Dug and Xevious boards |
 | `namco_io.rs`, `mb88.rs`, `namco_54xx.rs` | Those boards' input controller and helper chips, the processor in them, and the explosions' filters |
+| `z80_pair.rs`, `z80_pair_sound.rs` | Time Pilot, Power Surge, Pooyan, Bomb Jack and 1942, and their sound boards |
 | `mcs48.rs` | The Intel 8035 that plays Donkey Kong's music into a DAC (written and proven, see below) |
 | `dkong_sound.rs` | Donkey Kong's analogue sound effects, approximated |
 | `libretro.rs`, `options.rs` | The entry points, and the DIP switches as core options (written) |
@@ -520,9 +546,9 @@ Arcade games are zips named after the game (`pacman.zip`), holding the board's R
    needs is there by name and size, it still plays. That's a homebrew or a hack on that board,
    which MAME also runs (with a warning). The log names the chips that differ.
 6. **Otherwise it refuses with one plain sentence**, never a crash. For a game it doesn't know:
-   "Our arcade emulator can't play this one yet. Right now it plays Pac-Man, Ms. Pac-Man, Galaga, Dig
-   Dug, Xevious, Galaxian, Scramble, Frogger, Amidar, Jump Bug, Donkey Kong, Donkey Kong Jr., Radar Scope
-   and games on the same boards." The sentence is built from the boards that are switched on. For a split
+   "Our arcade emulator can't play this one yet. Right now it plays Pac-Man, Ms. Pac-Man, Jr. Pac-Man,
+   Pengo, Galaga, Dig Dug, Xevious, Galaxian, Scramble, Frogger, Amidar, Jump Bug, Donkey Kong, Donkey Kong Jr.,
+   Radar Scope, Time Pilot, Power Surge, Pooyan, Bomb Jack, 1942 and games on the same boards." The sentence is built from the boards that are switched on. For a split
    clone with no parent: "This one needs mspacman.zip next to it." For a missing or bad chip:
    "This copy of Pac-Man is missing a piece. A complete copy of pacman.zip fixes it."
 
@@ -964,6 +990,10 @@ and the driver's other machines (Crush Roller, Ms. Pac-Man Champion Edition, Pon
 | Konami's, King & Balloon | 1C40h | as Galaxian's, then the sound Z80's 1 KB at 1840 |
 | Galaga's, Dig Dug's | 1400h | 0000 = 8000-8BFF, 0C00 = 9000-93FF, 1000 = 9800-9BFF |
 | Xevious's | 5800h | 0000 = 7800-87FF, 1800 = 9000-97FF, 2800 = A000-A7FF, 3800 = B000-CFFF |
+| Time Pilot's | 1E00h | 0000 = A800-AFFF, 1400 = A400-A7FF, 1800 = A000-A3FF, 1C00 = B000-B0FF, 1D00 = B400-B4FF |
+| Pooyan's | 1600h | 0000 = 9000-90FF, 0100 = 9400-94FF, 0200 = 8800-8FFF, 0E00 = 8000-87FF |
+| Bomb Jack's | 1E00h | 0000 = 8000-8FFF, 1400 = 9000-97FF, 1C00 = 9C00-9CFF, 1D00 = 9800-987F |
+| 1942's | 2480h | 0000 = E000-EFFF, 1800 = CC00-CC7F, 1880 = D000-DBFF |
 | Donkey Kong's | 2314h | 0000 = 6000-6BFF (Jr. 6000-6FFF), 1000 = 7000-73FF, 1B00 = 7400-77FF |
 
 Not measured: `pengojpm` (it wouldn't load there), and where King & Balloon's and Frogger's sound

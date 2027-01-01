@@ -74,21 +74,24 @@
     },
     {
       "id": "C1",
-      "done": false,
+      "done": true,
       "title": "Time Pilot and Pooyan",
-      "detail": "Konami's timeplt sound board (close to Scramble's) and their video."
+      "detail": "Konami's timeplt sound board (close to Scramble's) and their video.",
+      "result": "1 January 2027: Time Pilot's board (6 sets, Power Surge with them) and Pooyan's (3) are in (src/z80_pair.rs, z80_pair_sound.rs), matching MAME 0.289 on our programs."
     },
     {
       "id": "C2",
-      "done": false,
+      "done": true,
       "title": "1942",
-      "detail": "Two Z80s, two AY-3-8910s, Capcom's video."
+      "detail": "Two Z80s, two AY-3-8910s, Capcom's video.",
+      "result": "1 January 2027: 1942 is in (6 sets), matching MAME 0.289 on our programs. Left out: 1942p (another board)."
     },
     {
       "id": "C3",
-      "done": false,
+      "done": true,
       "title": "Bomb Jack",
-      "detail": "Z80s, three AY-3-8910s, Tehkan's video."
+      "detail": "Z80s, three AY-3-8910s, Tehkan's video.",
+      "result": "1 January 2027: Bomb Jack is in (4 sets), matching MAME 0.289 on our programs. Left out: Calorie Kun."
     },
     {
       "id": "D1",

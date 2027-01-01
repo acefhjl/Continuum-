@@ -83,16 +83,16 @@ const COUPLING_TAU: f64 = 0.15e-6 * 100.2e3;
 const SCALE: f64 = 20.0;
 
 /// The AY's output transistor, modelled as MAME's AY model does it: a MOSFET source follower
-/// (gate at 4.9 V, threshold 1.465 V) whose transconductance each volume level sets, into a 1 kΩ
-/// load; the resistor that would give the same voltage from 5 V stands in for it. The
+/// (gate at 4.9 V, threshold 1.465 V) whose transconductance each volume level sets, into a load of `rd`
+/// (1 kΩ here); the resistor that would give the same voltage from 5 V stands in for it. The
 /// transconductances (µA/V²) are the ones MAME fitted to a real chip's output.
 const KN: [f64; 16] = [
     0.00076, 0.80536, 1.13106, 1.65952, 2.42261, 3.60536, 5.34893, 8.96871, 10.97202, 19.32370,
     29.01935, 38.82026, 55.50539, 78.44395, 109.49257, 153.72985,
 ];
 
-fn level_resistance(level: usize) -> f64 {
-    let (vg, rd) = (4.9 - 1.465_385_778, 1000.0);
+pub(crate) fn level_resistance(level: usize, rd: f64) -> f64 {
+    let vg = 4.9 - 1.465_385_778;
     let kn = KN[level] / 1e6;
     let p2 = 1.0 / (2.0 * kn * rd) + vg;
     // Vs = p2 - sqrt(p2² - vg²), written so that it stays exact when p2 is huge (level 0).
@@ -255,7 +255,7 @@ pub struct KonamiSound {
 fn resistances() -> [f64; 16] {
     let mut t = [0.0; 16];
     for (level, r) in t.iter_mut().enumerate() {
-        *r = level_resistance(level);
+        *r = level_resistance(level, 1000.0);
     }
     t
 }
@@ -646,7 +646,7 @@ mod tests {
 
     #[test]
     fn the_output_transistor_as_resistors() {
-        let r: Vec<f64> = (0..16).map(level_resistance).collect();
+        let r: Vec<f64> = (0..16).map(|l| level_resistance(l, 1000.0)).collect();
         // Full volume is about 4.3 kΩ, silence hundreds of megohms, and each step is less.
         assert!((4000.0..4600.0).contains(&r[15]), "{}", r[15]);
         assert!(r[0] > 1e8);

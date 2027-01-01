@@ -194,12 +194,12 @@ pub fn all_switches() -> Vec<&'static Switch> {
 /// `base` is the ports with nothing pressed and every offered switch at 0.
 pub struct Family {
     pub switches: Vec<&'static Switch>,
-    pub base: [u8; 4],
+    pub base: [u8; 5],
 }
 
 /// The Pac-Man board's ports at rest: IN0 and IN1 read 1 for every control not pressed, and for
 /// the rack test and service switches, which stay off; DSW2 reads nothing.
-const PAC_REST: [u8; 4] = [0xFF, 0x7F, 0x00, 0x00];
+const PAC_REST: [u8; 5] = [0xFF, 0x7F, 0x00, 0x00, 0x00];
 
 /// The switches a set's cabinet offers, and its ports with nothing pressed and those switches at 0.
 pub fn family_of(set: &SetSpec) -> Family {
@@ -243,7 +243,7 @@ pub fn family(dips: Dips) -> Family {
         Dips::PacmanSp => {
             with_fixed(&[&PAC_COINS, &PAC_LIVES, &PAC_BONUS, &PAC_GHOSTS, &PAC_CABINET], 0x40)
         }
-        Dips::Table(i) => Family { switches: FAMILIES[i].switches.iter().collect(), base: [0; 4] },
+        Dips::Table(i) => Family { switches: FAMILIES[i].switches.iter().collect(), base: [0; 5] },
     }
 }
 
@@ -414,12 +414,15 @@ mod tests {
     fn defaults_are_the_factory_settings() {
         for set in SETS {
             let s = switches(set, |_| None);
-            // The board's four ports, in its own order.
-            let tags: [&str; 4] = match set.board {
-                crate::sets::Board::Pacman(..) => ["IN0", "IN1", "DSW1", "DSW2"],
-                crate::sets::Board::Galaxian(..) => ["IN0", "IN1", "IN2", "IN3"],
-                crate::sets::Board::Dkong(..) => ["IN0", "IN1", "IN2", "DSW0"],
-                crate::sets::Board::Galaga(..) => ["IN0", "IN1", "DSWA", "DSWB"],
+            // The board's ports, in its own order.
+            let tags: &[&str] = match set.board {
+                crate::sets::Board::Pacman(..) => &["IN0", "IN1", "DSW1", "DSW2"],
+                crate::sets::Board::Galaxian(..) => &["IN0", "IN1", "IN2", "IN3"],
+                crate::sets::Board::Dkong(..) => &["IN0", "IN1", "IN2", "DSW0"],
+                crate::sets::Board::Galaga(..) => &["IN0", "IN1", "DSWA", "DSWB"],
+                crate::sets::Board::Pair(crate::z80_pair::Variant::BombJack) => &["P1", "P2", "SYSTEM", "SW1", "SW2"],
+                crate::sets::Board::Pair(crate::z80_pair::Variant::C1942) => &["SYSTEM", "P1", "P2", "DSWA", "DSWB"],
+                crate::sets::Board::Pair(_) => &["IN0", "IN1", "IN2", "DSW0", "DSW1"],
             };
             for &(port, mask, value) in set.factory {
                 // King & Balloon's FAKE port (service and speech switches, read through IN0 bit
@@ -429,6 +432,7 @@ mod tests {
                 }
                 // Jr. Pac-Man's drivers in MAME name their ports their own way.
                 let named = match port {
+                    p if tags.contains(&p) => p,
                     "P1" => "IN0",
                     "P2" => "IN1",
                     "DSW" => "DSW1",
@@ -448,7 +452,7 @@ mod tests {
         let pick = |key: &'static CStr, v: &'static str| move |k: &CStr| (k == key).then(|| v.to_string());
         let pacman = crate::sets::find("pacman").unwrap();
         let base = switches(pacman, |_| None).ports;
-        assert_eq!(base, [0xFF, 0xFF, 0xC9, 0x00]);
+        assert_eq!(base, [0xFF, 0xFF, 0xC9, 0x00, 0x00]);
         assert_eq!(switches(pacman, pick(c"carcade_pacman_lives", "5")).ports[2], 0xCD);
         assert_eq!(switches(pacman, pick(c"carcade_pacman_coinage", "free")).ports[2], 0xC8);
         assert_eq!(switches(pacman, pick(c"carcade_pacman_bonus", "none")).ports[2], 0xF9);

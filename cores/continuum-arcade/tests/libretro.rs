@@ -25,6 +25,7 @@ mod galaga;
 mod galaxian;
 mod konami;
 mod measure;
+mod z80_pair;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -405,7 +406,7 @@ fn a_game_it_cant_play_is_one_plain_sentence() {
         assert!(!load(&p), "{name} loaded");
         last_log_line()
     };
-    let plays = "Our arcade emulator can\u{2019}t play this one yet. Right now it plays Pac-Man, Ms. Pac-Man, Jr. Pac-Man, Pengo, Galaga, Dig Dug, Xevious, Galaxian, Scramble, Frogger, Amidar, Jump Bug, Donkey Kong, Donkey Kong Jr., Radar Scope and games on the same boards.";
+    let plays = "Our arcade emulator can\u{2019}t play this one yet. Right now it plays Pac-Man, Ms. Pac-Man, Jr. Pac-Man, Pengo, Galaga, Dig Dug, Xevious, Galaxian, Scramble, Frogger, Amidar, Jump Bug, Donkey Kong, Donkey Kong Jr., Radar Scope, Time Pilot, Power Surge, Pooyan, Bomb Jack, 1942 and games on the same boards.";
     assert_eq!(refuse("sf2.zip", &[("sf2_30a.bin".into(), vec![1; 4096])]), plays);
     assert_eq!(refuse("my game.zip", &[]), plays);
     let mut short = files(&case("video"));
@@ -771,6 +772,86 @@ fn the_galaga_boards_play_through_the_entry_points() {
             assert_eq!(retro_get_memory_size(0), 0);
         }
         eprintln!("{}: {} frames through the entry points, as on MAME", c.name, got.len());
+        retro_unload_game();
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// The programs of the two-Z80 boards (Time Pilot, Power Surge, Pooyan, Bomb Jack, 1942) through the entry
+/// points, each zipped as its MAME set, with what the test presses pressed on the frontend's pads and its
+/// switches set in the settings: every frame is MAME's, and the sound is the board's on both channels.
+#[test]
+fn the_boards_of_two_z80s_play_through_the_entry_points() {
+    use continuum_arcade::sets::Control;
+    use continuum_arcade::z80_pair::Z80Pair;
+    use z80_pair::Event;
+    let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut failures = Vec::new();
+    for c in z80_pair::cases() {
+        frontend();
+        let zip = work_dir(&format!("pair-{}", c.name)).join(format!("{}.zip", c.set));
+        write_zip(&zip, &z80_pair::files(&c));
+        assert!(load(&zip), "{}: {}", c.name, last_log_line());
+        let set = continuum_arcade::sets::find(c.set).unwrap();
+        assert_eq!(set.rest, c.ports, "{}: the ports at rest", c.name);
+        let want = z80_pair::Reference::read(&c).video;
+        let mut board = Z80Pair::new(c.variant, &z80_pair::roms(&c)).unwrap();
+        let mut ports = c.ports;
+        for frame in 1..=c.frames {
+            for &(_, e) in c.events.iter().filter(|e| e.0 == frame) {
+                match e {
+                    Event::Buttons(p, b) => {
+                        ports[p] ^= b;
+                        for bit in (0..8).map(|n| 1 << n).filter(|m| b & m != 0) {
+                            let i = set.inputs.iter().find(|i| usize::from(i.port) == p && i.mask == bit);
+                            let i = i.unwrap_or_else(|| panic!("{}: port {p} bit {bit:02x} is no control", c.name));
+                            // libretro joypad buttons: B 0, Select 2, Start 3, Up 4, Down 5, Left 6, Right 7, A 8.
+                            let (player, button) = match i.control {
+                                Control::Button(n, 0) => (n, 0),
+                                Control::Button(n, 1) => (n, 8),
+                                Control::Coin(n) => (n, 2),
+                                Control::Start(n) => (n, 3),
+                                Control::Up(n) => (n, 4),
+                                Control::Down(n) => (n, 5),
+                                Control::Left(n) => (n, 6),
+                                Control::Right(n) => (n, 7),
+                                other => panic!("{}: {other:?}", c.name),
+                            };
+                            PADS.lock().unwrap()[usize::from(player)] ^= 1 << button;
+                        }
+                    }
+                    Event::Dip(p, m, v) => {
+                        ports[p] = ports[p] & !m | v & m;
+                        let family = continuum_arcade::options::family_of(set);
+                        let s = family.switches.iter().find(|s| s.port == p && s.mask == m);
+                        let s = s.unwrap_or_else(|| panic!("{}: port {p} {m:02x} is no switch", c.name));
+                        set_option(s.key.to_str().unwrap(), &format!("{:02x}", v & m));
+                    }
+                }
+            }
+            OUT.lock().unwrap().samples.clear();
+            let got = run(1).remove(0);
+            let sound = std::mem::take(&mut OUT.lock().unwrap().samples);
+            assert_eq!((got.0, got.1), (224, 256), "{}: the picture is upright", c.name);
+            board.set_ports(ports);
+            board.run_frame();
+            if z80_pair::video_hash(&got.2) != want[frame as usize - 1] {
+                failures.push(format!("{}: frame {frame} isn't MAME's", c.name));
+                break;
+            }
+            let theirs: Vec<i16> = board.audio().iter().flat_map(|&s| [s, s]).collect();
+            if sound != theirs {
+                failures.push(format!("{}: frame {frame}'s sound isn't the board's", c.name));
+                break;
+            }
+        }
+        let mut av = std::mem::MaybeUninit::<RetroSystemAvInfo>::uninit();
+        let fps = unsafe {
+            retro_get_system_av_info(av.as_mut_ptr());
+            av.assume_init().timing.fps
+        };
+        assert_eq!(fps, c.variant.frames_per_second(), "{}", c.name);
+        eprintln!("{}: {} frames through the entry points, as on MAME", c.name, c.frames);
         retro_unload_game();
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));

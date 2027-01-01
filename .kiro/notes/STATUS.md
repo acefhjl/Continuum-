@@ -1,5 +1,10 @@
 # What is finished, and what is not
 
+**1 January 2027: cArcade plays Time Pilot, Power Surge, Pooyan, Bomb Jack and 1942. On master, in no install yet.**
+- 19 sets with their clones, 368 in all, with their cabinet switches, achievements' memory and cheat codes.
+  Picture and sound match MAME on our own test programs. **No real copy of any of them has been run.**
+  `docs/ARCADE_CORE.md`, "Time Pilot, Pooyan, Bomb Jack and 1942".
+
 **27 December 2026: cArcade plays Galaga, Dig Dug, Xevious, Pengo and Jr. Pac-Man. On master, in no install yet.**
 - 41 more on boards like Pac-Man's: Pengo, Jr. Pac-Man, Ali Baba, The Glob, Jump Shot, Van-Van Car and
   others; 349 in all. **No real copy of any of them has been run.** `docs/ARCADE_CORE.md`, "The Pac-Man
