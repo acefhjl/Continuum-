@@ -312,6 +312,10 @@ impl Gba {
         // The parts on the board come from the cartridge, not from the state: one saved before a
         // solar game's clock was there would take it away again.
         next.bus.gpio.hw = self.bus.gpio.hw;
+        // And one saved before a game that names no save chip was given one.
+        if next.bus.save.kind == save::SaveKind::None {
+            next.bus.save = self.bus.save.clone();
+        }
         next.bus.rom = std::mem::take(&mut self.bus.rom);
         // What the board has is the cartridge's too; how it was set is the state's, and one made
         // without it starts from its power-on settings.

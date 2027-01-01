@@ -610,6 +610,9 @@ impl Bus {
     pub fn with_board(mut rom: Vec<u8>, board: Option<super::multicart::Board>) -> Bus {
         use super::multicart::{Board, Multicart};
         let mut save = Save::detect(&rom);
+        if save.kind == SaveKind::None {
+            save = Save::unmarked(&rom);
+        }
         if board == Some(Board::Games) {
             // One battery memory for whatever is picked, each game patched to use it.
             save = Save::new(SaveKind::Sram);
@@ -905,7 +908,7 @@ impl Bus {
 
     /// Cycles one access takes: 32 bits wide or not, sequential (following on from the one
     /// before, which only the cartridge cares about) or not.
-    fn cost(&self, addr: u32, word: bool, seq: bool) -> u32 {
+    pub fn cost(&self, addr: u32, word: bool, seq: bool) -> u32 {
         match addr >> 24 {
             0x02 => {
                 // 15 minus the setting is the number of wait states (15 would lock the console up).
@@ -2678,7 +2681,8 @@ impl Bus {
             self.span_line = self.line as i32;
             self.span_x = 0;
         }
-        let x = (self.line_cycle.saturating_sub(FIRST_DOT_AT) / 4).min(240);
+        // Dot x takes its colour at cycle 46 + 4x, the write's own cycle included.
+        let x = ((self.line_cycle + 4).saturating_sub(FIRST_DOT_AT - 1) / 4).min(240);
         if x <= self.span_x {
             return;
         }

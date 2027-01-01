@@ -411,7 +411,11 @@ impl Cpu {
         // then the machine enters the handler and refills its pipeline from the vector. The
         // address it returns to is four past the instruction it stopped before, in both
         // instruction sets, which is what the handler's own `subs pc, lr, #4` works back from.
-        bus.code(self.pc.wrapping_add(2 * len), thumb, true);
+        if super::bios::is_waiting(self) && !bus.real_bios {
+            bus.idle(1); // that read is the BIOS's own
+        } else {
+            bus.code(self.pc.wrapping_add(2 * len), thumb, true);
+        }
         self.exception(MODE_IRQ, 0x18, self.pc.wrapping_add(4));
         self.refill(bus);
     }

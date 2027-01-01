@@ -723,6 +723,32 @@ fn gba_trace() {
     }
 }
 
+/// A game built without Nintendo's library carries no word saying what it saves with. It gets
+/// battery memory all the same, or flash when it speaks to one, and a state made before that
+/// was so still loads, with the memory the game has now.
+#[test]
+fn a_game_that_does_not_say_how_it_saves_can_save() {
+    use continuum_gb::gba::save::SaveKind;
+    let mut gba = Gba::new(vec![0; 0x1000]);
+    assert_eq!((gba.bus.save.kind, gba.bus.save.data.len()), (SaveKind::Sram, 0x8000));
+    assert_eq!(gba.bus.read8(0x0E00_0123), 0xFF);
+    gba.bus.write8(0x0E00_0123, 0x5A);
+    assert_eq!(gba.bus.read8(0x0E00_0123), 0x5A);
+
+    let mut old = Gba::new(vec![0; 0x1000]);
+    old.bus.save = Save::new(SaveKind::None);
+    gba.load_state(&old.save_state()).unwrap();
+    assert_eq!(gba.bus.read8(0x0E00_0123), 0x5A);
+
+    let mut rom = vec![0; 0x1000];
+    rom[0x404..0x408].copy_from_slice(&0x0E00_5555u32.to_le_bytes());
+    let mut gba = Gba::new(rom);
+    for (a, v) in [(0x5555, 0xAA), (0x2AAA, 0x55), (0x5555, 0xA0), (0x77, 0x12)] {
+        gba.bus.write8(0x0E00_0000 + a, v);
+    }
+    assert_eq!(gba.bus.read8(0x0E00_0077), 0x12);
+}
+
 /// nba-emu/hw-test (MIT, pinned to master 3932a0e5): hardware tests for the Advance that
 /// print through the libgba text console — a tilemap at VRAM 0x06002000 (screen base
 /// block 4) whose tile index is the character code — and finish with a `pass: N` /
@@ -788,12 +814,80 @@ fn hw_test_report() {
 }
 
 /// The same with the exact drawer. `exact-timing` starts its first count from a loop on VCOUNT,
-/// seven cycles round, and where in it the program arrives comes from how long everything before
-/// it took: its DMA3 XFER comes out two cycles over here ($52D5 for $52D3, and NanoBoyAdvance's
-/// $52D4). The other six of its seven pass.
+/// seven cycles round, and where in it the program arrives comes from the very cycle it was started
+/// on, which on a console is the menu's or the BIOS's doing and nobody has written down. So that
+/// one is asked for by itself, below.
 #[test]
 fn hw_test_report_exact() {
     hw_report(true, &["archive/ppu/exact-timing/exact-timing.gba"]);
+}
+
+/// All seven of `exact-timing`'s counts are the console's, started a cycle later than here. The
+/// other six are whenever it starts.
+#[test]
+fn hw_test_exact_timing_goes_by_when_it_starts() {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test-roms/hw-test/archive/ppu/exact-timing/exact-timing.gba");
+    let Ok(data) = std::fs::read(p) else {
+        common::skipped("hw-test not fetched");
+        return;
+    };
+    for exact in [false, true] {
+        let passes: Vec<usize> = (0..4)
+            .map(|later| {
+                let mut gba = Gba::new(data.clone());
+                gba.bus.set_exact(exact);
+                gba.bus.idle(later);
+                (0..200).for_each(|_| gba.run_frame());
+                hw_console(&gba).iter().filter(|l| l.contains("PASS")).count()
+            })
+            .collect();
+        assert_eq!(passes[1], 7, "exact {exact}: {passes:?}");
+        assert!(passes.iter().all(|n| *n >= 6), "exact {exact}: {passes:?}");
+    }
+}
+
+/// VBlankIntrWait gives the game back at the same moment wherever the call was made from: the
+/// console is inside its BIOS all the while, not reading the game's own slow memory.
+#[test]
+fn an_interrupt_wait_takes_as_long_from_any_memory() {
+    let took = |wait: u16| {
+        let mut rom = vec![0u8; 0x1000];
+        let mut put = |a: usize, v: u32| rom[a..a + 4].copy_from_slice(&v.to_le_bytes());
+        put(0x0, 0xEF05_0000); // SWI 5 (VBlankIntrWait)
+        put(0x4, 0xEAFF_FFFE); // B .
+        put(0x100, 0xE3A0_0301); // the handler: MOV R0, #$04000000
+        put(0x104, 0xE3A0_1001); // MOV R1, #1
+        put(0x108, 0xE280_2C02); // ADD R2, R0, #$200
+        put(0x10C, 0xE1C2_10B2); // STRH R1, [R2, #2]
+        put(0x110, 0xE140_10B8); // STRH R1, [R0, #-8]
+        put(0x114, 0xE12F_FF1E); // BX LR
+        let mut gba = Gba::new(rom);
+        gba.bus.write16(0x0400_0204, wait);
+        gba.bus.write32(0x0300_7FFC, 0x0800_0100);
+        gba.bus.write16(0x0400_0004, 8);
+        gba.bus.write16(0x0400_0200, 1);
+        gba.bus.write16(0x0400_0208, 1);
+        // From the interrupt to the handler, and from the handler's end to the game.
+        let (mut raised, mut entered, mut left) = (0, 0, 0);
+        for _ in 0..3_000_000 {
+            gba.step();
+            if raised == 0 && gba.bus.peek16(0x0400_0202) & 1 != 0 {
+                raised = gba.bus.now();
+            }
+            match gba.cpu.pc {
+                0x0800_0100 if entered == 0 => entered = gba.bus.now(),
+                0x138 if entered != 0 => left = gba.bus.now(),
+                0x0800_0004 => break,
+                _ => {}
+            }
+        }
+        assert!(raised != 0 && left != 0);
+        (entered - raised, gba.bus.now() - left)
+    };
+    let (slow, fast) = (took(0x0000), took(0x0014));
+    println!("slow {slow:?} fast {fast:?}");
+    // What is left of the difference is the handler's own first reads, and the game's after.
+    assert!(slow.0 - fast.0 <= 8 && slow.1 - fast.1 <= 8, "slow {slow:?} fast {fast:?}");
 }
 
 fn hw_report(exact: bool, not_here: &[&str]) {

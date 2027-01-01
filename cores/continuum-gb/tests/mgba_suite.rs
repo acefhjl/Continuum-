@@ -1,11 +1,11 @@
-//! mGBA's own test suite (https://github.com/mgba-emu/suite), the ROM its author builds and
-//! publishes (`scripts/fetch-test-roms.sh` gets it). Drives its menu with key presses, reads each
-//! part's own `passes` and `totalResults`, and takes the failing lines from the log it keeps in
-//! the cartridge's save memory.
+//! mGBA's own test suite (https://github.com/mgba-emu/suite), built as its author builds it
+//! (`scripts/mgba-suite-build/as-published.sh`, which `scripts/fetch-test-roms.sh` runs). Drives
+//! its menu with key presses, reads each part's own `passes` and `totalResults`, and takes the
+//! failing lines from the log it keeps in the cartridge's save memory.
 //!
-//! The published ROM and not one built here: the expected values were measured on a console with
-//! that ROM, and they count the cycles of its own interrupt handler and library code. One built
-//! with another compiler and a stand-in library misses hundreds of them on a real console too.
+//! Not just any build: the expected values were measured on a console, and they count the cycles
+//! of the ROM's own loops, interrupt handler and library code. One built with another compiler
+//! misses some on a real console too, and one with a stand-in library hundreds.
 //!
 //! `MGBA_SUITE=<part of a name>` runs some of it and prints every failing line.
 
@@ -19,8 +19,9 @@ const KEY_START: u16 = 0x0008;
 const KEY_RIGHT: u16 = 0x0010;
 const KEY_DOWN: u16 = 0x0080;
 
-/// The parts in menu order, and how many of each have to pass.
-const FLOOR: [(&str, u32); 13] = [
+/// The parts in menu order, and how many of each have to pass: everything, on a ROM built with the
+/// compiler its answers were measured with (`scripts/mgba-suite-build/as-published.sh`).
+const PARTS: [(&str, u32); 13] = [
     ("Memory tests", 1552),
     ("I/O read tests", 130),
     ("Timing tests", 2020),
@@ -33,16 +34,20 @@ const FLOOR: [(&str, u32); 13] = [
     ("DMA tests", 1244),
     ("SIO register R/W tests", 90),
     ("SIO timing tests", 8),
-    // The two that fail beside "Hblank" and "Break" at each end can come and go by luck: "Flip"
-    // counts passes of an eight-cycle loop, and the console's figures (135 cycles from the timer
-    // read before it) are not ones that this ROM's loop can give from where it starts, so they
-    // were noted with another build of it. Its cycles are the ones the SIO tests need.
-    ("Misc. edge case tests", 5),
+    ("Misc. edge case tests", 12),
 ];
+/// The last part on the ROM the author's site had: a later compiler than its answers', whose
+/// "Hblank" and "Flip" loops take other cycles, on a console as well.
+const MISC_PUBLISHED: u32 = 6;
 
-fn rom() -> Option<Vec<u8>> {
-    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test-roms/mgba-suite-rom/suite.gba");
-    std::fs::read(p).ok()
+/// The suite built as its author builds it, or else the published ROM. Says whether it is the first.
+fn rom() -> Option<(Vec<u8>, bool)> {
+    let read = |name: &str| std::fs::read(roms().join(name)).ok();
+    read("suite-2026.gba").map(|r| (r, true)).or_else(|| read("suite.gba").map(|r| (r, false)))
+}
+
+fn roms() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test-roms/mgba-suite-rom")
 }
 
 /// Where a part keeps its two counters: `struct TestSuite` in ROM starts with a pointer to the
@@ -94,7 +99,7 @@ fn failures(gba: &Gba) -> Vec<String> {
 }
 
 fn run_part(rom: &[u8], i: usize, exact: bool) -> (u32, u32, Vec<String>) {
-    let (passes, total) = counters(rom, FLOOR[i].0);
+    let (passes, total) = counters(rom, PARTS[i].0);
     let mut gba = Gba::new(rom.to_vec());
     gba.bus.set_exact(exact);
     frames(&mut gba, 60);
@@ -127,30 +132,31 @@ fn mgba_suite_exact() {
 }
 
 fn suite(exact: bool) {
-    let Some(rom) = rom() else {
-        common::skipped("test-roms/mgba-suite-rom/suite.gba not found");
+    let Some((rom, as_built)) = rom() else {
+        common::skipped("no ROM in test-roms/mgba-suite-rom (scripts/mgba-suite-build/as-published.sh builds it)");
         return;
     };
     let only = std::env::var("MGBA_SUITE").ok();
     let rom = &rom;
     let only_ref = &only;
     let results: Vec<_> = std::thread::scope(|s| {
-        let runs: Vec<_> = (0..FLOOR.len())
-            .filter(|i| only_ref.as_ref().is_none_or(|o| FLOOR[*i].0.contains(o.as_str())))
+        let runs: Vec<_> = (0..PARTS.len())
+            .filter(|i| only_ref.as_ref().is_none_or(|o| PARTS[*i].0.contains(o.as_str())))
             .map(|i| (i, s.spawn(move || run_part(rom, i, exact))))
             .collect();
         runs.into_iter().map(|(i, r)| (i, r.join().unwrap())).collect()
     });
     let (mut p, mut t, mut low) = (0, 0, Vec::new());
     for (i, (passes, total, fails)) in &results {
-        let (name, floor) = FLOOR[*i];
+        let (name, all) = PARTS[*i];
+        let floor = if !as_built && *i == PARTS.len() - 1 { MISC_PUBLISHED } else { all };
         println!("MGBA {name}{}: {passes}/{total}", if exact { " (exact)" } else { "" });
         for f in fails {
             println!("  FAIL {f}");
         }
         p += passes;
         t += total;
-        if passes < &floor {
+        if *passes < floor {
             low.push(format!("{name}: {passes}, was {floor}"));
         }
     }
@@ -162,14 +168,16 @@ fn suite(exact: bool) {
 /// same picture as a console shows it. The second number is how many of its 38,400 dots may
 /// differ.
 ///
-/// "Layer toggle 2" is 14 dots off, the first eight on lines 65 and 146: a background switched
-/// on as the line starts shows a tile left over from the last line it was on.
+/// "Layer toggle 2" switches a background on as a line starts, after the map's first read, and the
+/// tile it read lines ago comes out once more. Exact draws that; Standard, which has no such
+/// tile, is off by its 14 dots. When the switch comes is down to the compiler: it takes the ROM
+/// of the day the test was written, and the published one asks 20 cycles later.
 const PICTURES: [(&str, usize); 7] = [
     ("Basic Mode 3", 0),
     ("Basic Mode 4", 0),
     ("Degenerate OBJ transforms", 0),
     ("Layer toggle", 0),
-    ("Layer toggle 2", 14), // 24 with the exact drawer
+    ("Layer toggle 2", 14),
     ("OAM Update Delay", 0),
     ("Window offscreen reset", 0),
 ];
@@ -179,7 +187,7 @@ fn picture_differs(rom: &[u8], i: usize, exact: bool) -> usize {
     gba.bus.ppu.obj_limit = true;
     gba.bus.set_exact(exact);
     frames(&mut gba, 60);
-    for _ in 0..FLOOR.len() {
+    for _ in 0..PARTS.len() {
         press(&mut gba, KEY_DOWN);
     }
     press(&mut gba, KEY_A);
@@ -198,17 +206,20 @@ fn picture_differs(rom: &[u8], i: usize, exact: bool) -> usize {
 
 #[test]
 fn mgba_suite_pictures() {
-    let Some(rom) = rom() else {
-        common::skipped("test-roms/mgba-suite-rom/suite.gba not found");
+    let of_the_day = std::fs::read(roms().join("suite-2024.gba")).ok();
+    let as_written = of_the_day.is_some();
+    let Some(rom) = of_the_day.or_else(|| rom().map(|(r, _)| r)) else {
+        common::skipped("no ROM in test-roms/mgba-suite-rom (scripts/mgba-suite-build/as-published.sh builds it)");
         return;
     };
     let mut worse = Vec::new();
     for (i, (name, standard)) in PICTURES.iter().enumerate() {
         for exact in [false, true] {
-            // Both draw what the program asks for when it asks. Its last write on two of the lines
-            // comes some cycles after the console's, and how many dots that is depends on how the
-            // drawer takes it.
-            let allowed = if exact && *standard > 0 { 24 } else { *standard };
+            let allowed = match (*standard, exact, as_written) {
+                (0, ..) | (_, true, true) => 0,
+                (n, false, _) => n,
+                (_, true, false) => 6,
+            };
             let n = picture_differs(&rom, i, exact);
             let which = if exact { "exact" } else { "standard" };
             println!("MGBA Video {name} ({which}): {}", if n == 0 { "PASS".into() } else { format!("FAIL {n} dots differ") });

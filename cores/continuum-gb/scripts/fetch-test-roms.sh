@@ -114,22 +114,14 @@ fetch_repo() {
   rm -rf "$dir"
   return 1
 }
-# mGBA test suite (mgba-emu/suite, MPL-2.0): BIOS math, DMA, IO, memory, SIO, timers, video. This
-# is the ROM the project itself builds and publishes; tests/mgba_suite.rs runs it and holds its
-# scores. The address always has the newest build, and the scores and the places the runner reads
-# them from belong to this one, so another build is refused.
-SUITE_SHA=8cf68cd31c5468a70aca8a1c5b63dc372fe755c40b446cf6aa6d0fc6e3a1f035
-if ! echo "$SUITE_SHA  mgba-suite-rom/suite.gba" | sha256sum -c --quiet - 2>/dev/null; then
-  mkdir -p mgba-suite-rom
-  if curl -fsSL --retry 3 https://s3.amazonaws.com/mgba/suite-latest.zip -o mgba-suite-rom/suite.zip \
-    && unzip -p mgba-suite-rom/suite.zip '*suite.gba' > mgba-suite-rom/suite.gba \
-    && echo "$SUITE_SHA  mgba-suite-rom/suite.gba" | sha256sum -c --quiet -; then :; else
-    rm -f mgba-suite-rom/suite.gba
-    echo "mGBA suite ROM not downloaded, or a newer build than tests/mgba_suite.rs was written for"
-  fi
-  rm -f mgba-suite-rom/suite.zip
+# mGBA test suite (mgba-emu/suite, MPL-2.0): BIOS math, DMA, IO, memory, SIO, timers, video. Built
+# with its author's own compiler, which its answers go with (see the script). The ROM the project
+# published (s3.amazonaws.com/mgba/suite-latest.zip) has not been there since January 2027; a copy
+# of it in mgba-suite-rom/suite.gba is still used when the built ones are missing.
+if [ ! -s mgba-suite-rom/suite-2026.gba ] || [ ! -s mgba-suite-rom/suite-2024.gba ]; then
+  ../scripts/mgba-suite-build/as-published.sh || echo "mGBA suite not built"
 fi
-# Its source, to build the ROM here instead. It does NOT need devkitARM: scripts/mgba-suite-build/build.sh builds suite.gba with a stock
+# Its source, for a build with other tools, which scores lower. It does NOT need devkitARM: scripts/mgba-suite-build/build.sh builds suite.gba with a stock
 # arm-none-eabi-gcc, carrying its own replacements for libgba (12 scaffold headers, crt0.s,
 # gba.ld and the 3 libgba sources the suite uses), for grit (grit.py) and for gbafix
 # (gbafix.py). Build it once, then run the two runners:
@@ -214,7 +206,7 @@ fetch https://github.com/afska/gba-link-connection/releases/download/v8.0.3/Link
 absent=""
 for f in cpu_instrs.gb instr_timing.gb mem_timing.gb halt_bug.gb oam_bug/oam_bug.gb sound dmg-acid2.gb \
   dmg-acid2-reference.png dmg-acid2-reference-cgb.png cgb-acid2.gbc cgb-acid2-reference.png mts $CSP \
-  fuzzarm/FuzzARM.gba ags-aging/AGBEEG_AGING_CARTRIDGE.gba mgba-suite-rom/suite.gba hw-test sst jsmolka \
+  fuzzarm/FuzzARM.gba ags-aging/AGBEEG_AGING_CARTRIDGE.gba mgba-suite-rom/suite-2026.gba hw-test sst jsmolka \
   alyosha samesuite-apu samesuite-rest mealybug gba-link/LinkWireless_demo.gba homebrew/pong.gba homebrew/wigly-hunt.gba \
   homebrew/sym-merged.gba homebrew/skyland.gba homebrew/voxelburg.gba; do
   [ -s "$f" ] || absent="$absent $f"

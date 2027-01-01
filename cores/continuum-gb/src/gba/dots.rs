@@ -92,6 +92,8 @@ struct Text {
     dots: u16,
     /// Dots left in `dots`, in fours of bits. It goes on below nothing when no tile follows.
     left: i32,
+    /// The last tile row as it was read, which stays until the next one replaces it.
+    held: [u16; 4],
 }
 
 #[derive(Clone, Copy, Default)]
@@ -340,7 +342,9 @@ impl Dots {
         self.windows(from, to, mem.io);
         if self.line < H as u32 {
             self.backgrounds(from + 1, to, mem);
-            self.mix(from, to, mem, out);
+            // Measured (mGBA's "Layer toggle 2"): the dot on a write's own cycle still goes by what
+            // was there before, as the backgrounds' reads do.
+            self.mix(from + 1, to + 1, mem, out);
         }
     }
 
@@ -431,22 +435,30 @@ impl Dots {
                 } else {
                     t.addr += 2;
                 }
+                t.held[usize::from(if bpp8 { 4 } else { 2 } - t.fetches) & 3] = v;
                 t.dots = v;
                 t.left = 4;
                 t.fetches -= 1;
             }
-            let mut i = u32::from(t.dots & bits);
+            let at = c >> 2;
+            let step = at + (hofs & 7);
+            let mut i = if t.left > 0 {
+                u32::from(t.dots & bits)
+            } else {
+                // Measured (mGBA's "Layer toggle 2"): one switched on after the line's first map
+                // read shows the tile it read last, lines ago, until its next.
+                let dot = step.wrapping_sub(1) & 7;
+                u32::from(t.held[(dot * step_bits / 16) as usize] >> (dot * step_bits % 16) & bits)
+            };
             if !bpp8 && i != 0 {
                 i |= t.bank;
             }
             t.dots = t.dots.checked_shr(step_bits).unwrap_or(0);
             t.left -= per;
-            let at = c >> 2;
             // The first is off the left edge, and past the right one it goes on to the line's end.
             if (9..9 + W as u32).contains(&at) {
                 line[(at - 9) as usize & 255] = i;
             }
-            let step = at + (hofs & 7);
             if step & 7 == 0 && step >= 8 && c < FETCH_END {
                 let gx = (hofs >> 3) + (step >> 3) - 1;
                 let gy = y >> 3;
@@ -1101,5 +1113,45 @@ mod tests {
             assert!(g.bus.ppu.frame == other.bus.ppu.frame);
         }
         assert!(g.save_state() == other.save_state());
+    }
+
+    /// A background switched on again after the line's first map read, with what was latched two
+    /// lines before still on: its last tile comes out once more, from the dot of the write.
+    #[test]
+    fn a_background_switched_on_late_shows_the_tile_it_had() {
+        use super::*;
+        let (mut io, mut vram) = (vec![0u8; 0x400], vec![0u8; 0x1_8000]);
+        let (mut pal, oam) = (vec![0u8; 0x400], vec![0u8; 0x400]);
+        for i in 0..16usize {
+            pal[i * 2] = i as u8;
+        }
+        (io[1], io[8], io[9]) = (1, 8, 1); // BG0, tiles at $8000, map at $800
+        for i in 0..1024 {
+            vram[0x800 + i * 2] = 1;
+        }
+        for (y, row) in [0x7654_3217u32, 0x1111_1111, 0xFEDC_BA98].iter().enumerate() {
+            vram[0x8020 + y * 4..0x8024 + y * 4].copy_from_slice(&row.to_le_bytes());
+        }
+        let mut frame = vec![0u32; W * H];
+        let mut d = Dots::default();
+        d.restart(&io, None);
+        let mut now = 0;
+        for line in 0..3 {
+            d.begin_line(line, now, &io);
+            for (at, on) in match line {
+                0 => [(1100, 0), (LINE, 0)],
+                1 => [(LINE, 0), (LINE, 0)],
+                _ => [(50, 1), (LINE, 1)],
+            } {
+                let mem = Mem { io: &io, vram: &vram, pal: &pal, oam: &oam };
+                let mut out = Out { frame: &mut frame, layers: 0xFF, obj_limit: true, draw: true };
+                d.run_to(at, &mem, &mut out);
+                io[1] = on;
+            }
+            now += u64::from(LINE);
+        }
+        let shown: Vec<u32> = frame[2 * W..2 * W + 16].to_vec();
+        let want = [0, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map(to_xrgb);
+        assert_eq!(shown, want);
     }
 }

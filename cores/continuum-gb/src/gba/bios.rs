@@ -601,6 +601,11 @@ fn sound_get_jump_list(bus: &mut Bus, dst: u32) {
 /// states and run-ahead the way the rest of the machine does.
 const WAITING: u32 = 0xCB07_7A17;
 
+/// Whether the processor is inside IntrWait, which on a console is inside the BIOS.
+pub fn is_waiting(cpu: &Cpu) -> bool {
+    cpu.r[3] == WAITING
+}
+
 fn intr_wait(cpu: &mut Cpu, bus: &mut Bus, again: bool) {
     // The BIOS's own copy of acknowledged interrupts lives at $03007FF8 (IWRAM end - 8).
     bus.io[0x208] = 1; // IME
@@ -611,7 +616,16 @@ fn intr_wait(cpu: &mut Cpu, bus: &mut Bus, again: bool) {
         bus.write16(0x0300_7FF8, flags & !want);
     } else if flags & want != 0 {
         bus.write16(0x0300_7FF8, flags & !want);
-        bus.idle(INTR_WAIT_END);
+        // Woken by an interrupt, the console's handler comes back into the BIOS. Here it comes
+        // back to the game's own call, which is read and run again: `INTR_WAIT_END` was measured
+        // with that call in fast memory, so anything slower has to come off.
+        let slow = if again {
+            let (at, word) = (cpu.pc, !cpu.thumb());
+            bus.cost(at, word, false) + 2 * bus.cost(at, word, true) - 3
+        } else {
+            0
+        };
+        bus.idle(INTR_WAIT_END.saturating_sub(slow));
         cpu.r[3] = 0;
         return;
     }

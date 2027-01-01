@@ -179,6 +179,8 @@ fn an_advance_state_from_before_the_timing_was_saved_still_loads() {
     // B . at the cartridge start, so the machine has something to run.
     rom[0..4].copy_from_slice(&0xEAFF_FFFEu32.to_le_bytes());
     let mut g = Gba::new(rom.clone());
+    // Nor did a game that names no save chip have one then.
+    g.bus.save = continuum_gb::gba::save::Save::new(continuum_gb::gba::save::SaveKind::None);
     for _ in 0..3 {
         g.run_frame();
     }

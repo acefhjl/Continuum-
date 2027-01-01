@@ -1,7 +1,7 @@
 //! Cartridge saves: SRAM (32 KiB), Flash 64/128 KiB (with its command protocol and chip IDs) and
 //! EEPROM (512 B or 8 KiB, serial over bit 0, size learned from the first DMA). The type is found
 //! the way the official SDK marks it: an "EEPROM_V", "SRAM_V", "FLASH_V"/"FLASH512_V" or
-//! "FLASH1M_V" string in the ROM.
+//! "FLASH1M_V" string in the ROM. A ROM with none of them gets memory anyway (`unmarked`).
 
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +49,15 @@ impl Save {
             SaveKind::None
         };
         Save::new(kind)
+    }
+
+    /// What to fit to a cartridge with no marker, which a game built without Nintendo's library
+    /// has: flash if the address its commands go to is in there, and otherwise SRAM, which reads
+    /// as $FF like nothing at all until a game writes to it.
+    pub fn unmarked(rom: &[u8]) -> Save {
+        let commands = 0x0E00_5555u32.to_le_bytes();
+        let flash = rom.chunks_exact(4).any(|w| w == commands);
+        Save::new(if flash { SaveKind::Flash128 } else { SaveKind::Sram })
     }
 
     pub fn new(kind: SaveKind) -> Save {
